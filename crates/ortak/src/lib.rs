@@ -172,6 +172,10 @@ pub struct ConfirmRequest { pub title: String, pub detail: String, pub needs_cli
 pub trait Screen: Send + Sync {
     /// Uzun kenar `max_edge`'i gecmez. Window hedefinde yalniz o pencere; baska pencere icerigi asla sizmaz.
     fn capture(&self, target: &Target, max_edge: u32) -> Result<Frame>;
+    /// Yalnizca bolge ve piksel ozetini (hash) dondurur; kucultme ve JPEG kodlama yapmaz.
+    fn capture_hash(&self, target: &Target) -> Result<Option<(Rect, u64)>> {
+        Ok(self.capture(target, 64).ok().map(|f| (f.region, f.hash)))
+    }
     fn monitors(&self) -> Result<Vec<Rect>>;
 }
 /// Her yontem girdi gondermeden once ve uzun islerde her adimda `stop.check()` + epoch denetler; hata halinde basili tuslari birakir.

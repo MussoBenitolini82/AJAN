@@ -1,139 +1,656 @@
 //! Etkilesimli ekran bolgesi kirpma ve soru-cevap (`/kirp [soru]`):
-//! 1) PowerShell WinForms yari saydam tam ekran secici ile kullanicinin surukledigi bolgeyi yakalar.
-//! 2) Goruntuyu diske yazmadan dogrudan MemoryStream -> base64 ile RAM uzerinden alir (sifir disk I/O).
+//! 1) Saf Win32 katmanli yari saydam tam ekran secici ile kullanicinin surukledigi bolgeyi yakalar (sifir PowerShell).
+//! 2) GDI DIB + WinRT BitmapEncoder ile goruntuyu diske yazmadan dogrudan RAM icinde JPEG'e cevirir (sifir disk I/O).
 //! 3) Yerel Ollama Vision (`/api/chat`, base64) ile yorumlar; Ollama kapaliysa veya hata verirse
 //!    otomatik olarak Windows 11 yerlesik WinRT OCR (`crate::goruntu::ekran_ocr_jpeg`) motoruna duser.
 use crate::ayarlar::Ayarlar;
 use serde_json::{json, Value};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-#[cfg(windows)]
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const VARSAYILAN_SORU: &str =
     "Bu seçili ekran bölgesinde ne var? Eğer bir soru, formül veya hata varsa açıkça Türkçe çöz/açıkla.";
 
 #[cfg(windows)]
-const KIRP_BETIK: &str = r#"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-try {
-    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class AjanKirpDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'
-    [void][AjanKirpDpi]::SetProcessDPIAware()
-} catch {}
+/// 32-bit top-down BGRA piksel verisini diske yazmadan WinRT `BitmapEncoder` ile RAM'de JPEG'e cevirir.
+pub(crate) fn bgra_to_jpeg(bgra: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    win_kirp::bgra_to_jpeg_impl(bgra, w, h)
+}
 
-$script:dragging = $false
-$script:startPt = [System.Drawing.Point]::Empty
-$script:endPt = [System.Drawing.Point]::Empty
-$script:status = 'CANCEL'
+#[cfg(windows)]
+mod win_kirp {
+    use std::cell::RefCell;
+    use std::ffi::c_void;
+    use std::ptr;
+    use std::sync::OnceLock;
+    use std::time::Duration;
+    use windows::core::w;
+    use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapEncoder, BitmapPixelFormat};
+    use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+    use windows::Win32::Foundation::{
+        GetLastError, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    };
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
+        GetMessageW, LoadCursorW, PostQuitMessage, SetForegroundWindow, TranslateMessage,
+        CS_HREDRAW, CS_VREDRAW, IDC_CROSS, MSG, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WS_EX_LAYERED,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    };
 
-$form = New-Object System.Windows.Forms.Form
-$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
-$form.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
-$form.TopMost = $true
-$form.Opacity = 0.25
-$form.BackColor = [System.Drawing.Color]::Black
-$form.Cursor = [System.Windows.Forms.Cursors]::Cross
-$form.ShowInTaskbar = $false
-$form.KeyPreview = $true
+    const SM_XVIRTUALSCREEN: i32 = 76;
+    const SM_YVIRTUALSCREEN: i32 = 77;
+    const SM_CXVIRTUALSCREEN: i32 = 78;
+    const SM_CYVIRTUALSCREEN: i32 = 79;
+    const LWA_ALPHA: u32 = 2;
+    const VK_ESCAPE: usize = 0x1B;
+    const BI_RGB: u32 = 0;
+    const DIB_RGB_COLORS: u32 = 0;
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const CAM_SIYAH: u32 = 0x0000_0000;
+    const CAM_CAMGOBEGI: u32 = 0x00FF_FF00;
 
-$prop = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'NonPublic,Instance')
-if ($prop) { $prop.SetValue($form, $true, $null) }
-
-$form.Add_KeyDown({
-    param($s, $e)
-    if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) {
-        $script:status = 'CANCEL'
-        $form.Close()
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct RawWndClassW {
+        style: u32,
+        lpfn_wnd_proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: *mut c_void,
+        h_icon: *mut c_void,
+        h_cursor: *mut c_void,
+        hbr_background: *mut c_void,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
     }
-})
 
-$form.Add_MouseDown({
-    param($s, $e)
-    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
-        $script:dragging = $true
-        $script:startPt = $e.Location
-        $script:endPt = $e.Location
-        $form.Invalidate()
-    } elseif ($e.Button -eq [System.Windows.Forms.MouseButtons]::Right) {
-        $script:status = 'CANCEL'
-        $form.Close()
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct PaintStruct {
+        hdc: *mut c_void,
+        f_erase: i32,
+        rc_paint: RECT,
+        f_restore: i32,
+        f_inc_update: i32,
+        rgb_reserved: [u8; 32],
     }
-})
 
-$form.Add_MouseMove({
-    param($s, $e)
-    if ($script:dragging) {
-        $script:endPt = $e.Location
-        $form.Invalidate()
-    }
-})
-
-$form.Add_Paint({
-    param($s, $e)
-    if ($script:dragging) {
-        $x = [Math]::Min($script:startPt.X, $script:endPt.X)
-        $y = [Math]::Min($script:startPt.Y, $script:endPt.Y)
-        $w = [Math]::Abs($script:endPt.X - $script:startPt.X)
-        $h = [Math]::Abs($script:endPt.Y - $script:startPt.Y)
-        if ($w -gt 1 -and $h -gt 1) {
-            $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::Cyan, 3)
-            $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(70, 0, 255, 255))
-            $e.Graphics.FillRectangle($brush, $x, $y, $w, $h)
-            $e.Graphics.DrawRectangle($pen, $x, $y, $w, $h)
-            $brush.Dispose()
-            $pen.Dispose()
+    impl Default for PaintStruct {
+        fn default() -> Self {
+            Self {
+                hdc: ptr::null_mut(),
+                f_erase: 0,
+                rc_paint: RECT::default(),
+                f_restore: 0,
+                f_inc_update: 0,
+                rgb_reserved: [0u8; 32],
+            }
         }
     }
-})
 
-$form.Add_MouseUp({
-    param($s, $e)
-    if (-not $script:dragging -or $e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
-    $script:dragging = $false
-    $script:endPt = $e.Location
-    $p1 = $form.PointToScreen($script:startPt)
-    $p2 = $form.PointToScreen($script:endPt)
-    $x = [Math]::Min($p1.X, $p2.X)
-    $y = [Math]::Min($p1.Y, $p2.Y)
-    $w = [Math]::Abs($p2.X - $p1.X)
-    $h = [Math]::Abs($p2.Y - $p1.Y)
-    if ($w -lt 15 -or $h -lt 15) {
-        $script:status = 'CANCEL'
-        $form.Close()
-        return
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
     }
-    $form.Hide()
-    [System.Windows.Forms.Application]::DoEvents()
-    Start-Sleep -Milliseconds 60
-    $bmp = New-Object System.Drawing.Bitmap($w, $h)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $ms = New-Object System.IO.MemoryStream
-    try {
-        $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size($w, $h)))
-        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-        $b64 = [Convert]::ToBase64String($ms.ToArray())
-        $script:status = 'OK:' + $b64
-    } finally {
-        $ms.Dispose()
-        $g.Dispose()
-        $bmp.Dispose()
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct BitmapInfo {
+        bmi_header: BitmapInfoHeader,
+        bmi_colors: [u32; 1],
     }
-    $form.Close()
-})
 
-$form.Add_Shown({
-    $form.Activate()
-})
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
+    }
 
-[void]$form.ShowDialog()
-$form.Dispose()
-Write-Output $script:status
-"#;
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassW(lp_wnd_class: *const RawWndClassW) -> u16;
+        fn GetDC(h_wnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(h_wnd: *mut c_void, h_dc: *mut c_void) -> i32;
+        fn SetCapture(h_wnd: *mut c_void) -> *mut c_void;
+        fn ReleaseCapture() -> i32;
+        fn FillRect(h_dc: *mut c_void, lprc: *const RECT, hbr: *mut c_void) -> i32;
+        fn FrameRect(h_dc: *mut c_void, lprc: *const RECT, hbr: *mut c_void) -> i32;
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn SetLayeredWindowAttributes(
+            h_wnd: *mut c_void,
+            cr_key: u32,
+            b_alpha: u8,
+            dw_flags: u32,
+        ) -> i32;
+        fn InvalidateRect(h_wnd: *mut c_void, lp_rect: *const RECT, b_erase: i32) -> i32;
+        fn BeginPaint(h_wnd: *mut c_void, lp_paint: *mut PaintStruct) -> *mut c_void;
+        fn EndPaint(h_wnd: *mut c_void, lp_paint: *const PaintStruct) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+        fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+        fn DeleteObject(ho: *mut c_void) -> i32;
+        fn CreateDIBSection(
+            hdc: *mut c_void,
+            pbmi: *const BitmapInfo,
+            usage: u32,
+            ppv_bits: *mut *mut c_void,
+            h_section: *mut c_void,
+            offset: u32,
+        ) -> *mut c_void;
+        fn BitBlt(
+            hdc: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            hdc_src: *mut c_void,
+            x1: i32,
+            y1: i32,
+            rop: u32,
+        ) -> i32;
+        fn CreateSolidBrush(color: u32) -> *mut c_void;
+        fn GdiFlush() -> i32;
+    }
+
+    #[derive(Default)]
+    struct SecimDurum {
+        dragging: bool,
+        start: (i32, i32),
+        end: (i32, i32),
+        result: Option<(i32, i32, i32, i32)>,
+        done: bool,
+        vx: i32,
+        vy: i32,
+        vw: i32,
+        vh: i32,
+    }
+
+    thread_local! {
+        static SECIM: RefCell<SecimDurum> = RefCell::new(SecimDurum::default());
+    }
+
+    static SINIF_KAYIT: OnceLock<Result<(), String>> = OnceLock::new();
+
+    fn dpi_farkindaligi_ayarla() {
+        unsafe {
+            let user32 = GetModuleHandleW(w!("user32.dll").as_ptr());
+            if user32.is_null() {
+                return;
+            }
+            let proc = GetProcAddress(user32, b"SetThreadDpiAwarenessContext\0".as_ptr());
+            if proc.is_null() {
+                return;
+            }
+            let f: unsafe extern "system" fn(*mut c_void) -> *mut c_void =
+                std::mem::transmute(proc);
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+            let _ = f((-4isize) as *mut c_void);
+        }
+    }
+
+    fn sinif_kaydet() -> Result<(), String> {
+        SINIF_KAYIT
+            .get_or_init(|| unsafe {
+                let hinst = GetModuleHandleW(ptr::null());
+                let hcursor = LoadCursorW(None, IDC_CROSS)
+                    .map(|c| c.0)
+                    .unwrap_or(ptr::null_mut());
+                let hbrush = CreateSolidBrush(CAM_SIYAH);
+                let wc = RawWndClassW {
+                    style: (CS_HREDRAW | CS_VREDRAW).0,
+                    lpfn_wnd_proc: wnd_proc,
+                    cb_cls_extra: 0,
+                    cb_wnd_extra: 0,
+                    h_instance: hinst,
+                    h_icon: ptr::null_mut(),
+                    h_cursor: hcursor,
+                    hbr_background: hbrush,
+                    lpsz_menu_name: ptr::null(),
+                    lpsz_class_name: w!("AjanKirpSecici").as_ptr(),
+                };
+                if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                    if !hbrush.is_null() {
+                        let _ = DeleteObject(hbrush);
+                    }
+                    return Err("Kırpma pencere sınıfı kaydedilemedi.".into());
+                }
+                Ok(())
+            })
+            .clone()
+    }
+
+    #[inline]
+    fn fare_nokta(lp: LPARAM) -> (i32, i32) {
+        (i32::from(lp.0 as i16), i32::from((lp.0 >> 16) as i16))
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_LBUTTONDOWN => {
+                let pt = fare_nokta(lp);
+                let baslat = SECIM.with(|s| {
+                    let mut d = s.borrow_mut();
+                    if d.done {
+                        return false;
+                    }
+                    d.dragging = true;
+                    d.start = pt;
+                    d.end = pt;
+                    true
+                });
+                if baslat {
+                    let _ = SetCapture(hwnd.0);
+                    let _ = InvalidateRect(hwnd.0, ptr::null(), 0);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let pt = fare_nokta(lp);
+                let ciz = SECIM.with(|s| {
+                    let mut d = s.borrow_mut();
+                    if d.dragging && !d.done {
+                        d.end = pt;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if ciz {
+                    let _ = InvalidateRect(hwnd.0, ptr::null(), 0);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let pt = fare_nokta(lp);
+                let bitir = SECIM.with(|s| {
+                    let mut d = s.borrow_mut();
+                    if !d.dragging || d.done {
+                        return false;
+                    }
+                    d.dragging = false;
+                    d.end = pt;
+                    let min_x = d.start.0.min(d.end.0).clamp(0, d.vw);
+                    let max_x = d.start.0.max(d.end.0).clamp(0, d.vw);
+                    let min_y = d.start.1.min(d.end.1).clamp(0, d.vh);
+                    let max_y = d.start.1.max(d.end.1).clamp(0, d.vh);
+                    let w = max_x - min_x;
+                    let h = max_y - min_y;
+                    if w >= 15 && h >= 15 {
+                        d.result = Some((min_x + d.vx, min_y + d.vy, w, h));
+                    } else {
+                        d.result = None;
+                    }
+                    d.done = true;
+                    true
+                });
+                if bitir {
+                    let _ = ReleaseCapture();
+                    let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_RBUTTONDOWN => {
+                let (iptal, surukluyordu) = SECIM.with(|s| {
+                    let mut d = s.borrow_mut();
+                    if d.done {
+                        return (false, false);
+                    }
+                    let suruk = d.dragging;
+                    d.dragging = false;
+                    d.result = None;
+                    d.done = true;
+                    (true, suruk)
+                });
+                if iptal {
+                    if surukluyordu {
+                        let _ = ReleaseCapture();
+                    }
+                    let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wp.0 == VK_ESCAPE => {
+                let (iptal, surukluyordu) = SECIM.with(|s| {
+                    let mut d = s.borrow_mut();
+                    if d.done {
+                        return (false, false);
+                    }
+                    let suruk = d.dragging;
+                    d.dragging = false;
+                    d.result = None;
+                    d.done = true;
+                    (true, suruk)
+                });
+                if iptal {
+                    if surukluyordu {
+                        let _ = ReleaseCapture();
+                    }
+                    let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_PAINT => {
+                let cizim = SECIM.with(|s| {
+                    let d = s.borrow();
+                    d.dragging.then_some((d.start, d.end))
+                });
+                let mut ps = PaintStruct::default();
+                let hdc = BeginPaint(hwnd.0, &mut ps);
+                if !hdc.is_null() {
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    let siyah = CreateSolidBrush(CAM_SIYAH);
+                    if !siyah.is_null() {
+                        let _ = FillRect(hdc, &client, siyah);
+                        let _ = DeleteObject(siyah);
+                    }
+                    if let Some((a, b)) = cizim {
+                        let left = a.0.min(b.0);
+                        let right = a.0.max(b.0);
+                        let top = a.1.min(b.1);
+                        let bottom = a.1.max(b.1);
+                        if right - left > 2 && bottom - top > 2 {
+                            let cam = CreateSolidBrush(CAM_CAMGOBEGI);
+                            if !cam.is_null() {
+                                let dis = RECT { left, top, right, bottom };
+                                let _ = FrameRect(hdc, &dis, cam);
+                                let ic1 = RECT {
+                                    left: left + 1,
+                                    top: top + 1,
+                                    right: right - 1,
+                                    bottom: bottom - 1,
+                                };
+                                let _ = FrameRect(hdc, &ic1, cam);
+                                if right - left > 4 && bottom - top > 4 {
+                                    let ic2 = RECT {
+                                        left: left + 2,
+                                        top: top + 2,
+                                        right: right - 2,
+                                        bottom: bottom - 2,
+                                    };
+                                    let _ = FrameRect(hdc, &ic2, cam);
+                                }
+                                let _ = DeleteObject(cam);
+                            }
+                        }
+                    }
+                    let _ = EndPaint(hwnd.0, &ps);
+                }
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+
+    fn ekran_bolge_bgra(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
+        if w <= 0 || h <= 0 {
+            return Err("Geçersiz kırpma boyutu.".into());
+        }
+        let bayt_sayisi = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| "Kırpma bellek boyutu taşması.".to_string())?;
+
+        unsafe {
+            let screen_dc = GetDC(ptr::null_mut());
+            if screen_dc.is_null() {
+                return Err("Masaüstü ekran DC alınamadı.".into());
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc.is_null() {
+                let _ = ReleaseDC(ptr::null_mut(), screen_dc);
+                return Err("Bellek DC oluşturulamadı.".into());
+            }
+
+            let bmi = BitmapInfo {
+                bmi_header: BitmapInfoHeader {
+                    bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    bi_width: w,
+                    bi_height: -h,
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    bi_compression: BI_RGB,
+                    bi_size_image: 0,
+                    bi_x_pels_per_meter: 0,
+                    bi_y_pels_per_meter: 0,
+                    bi_clr_used: 0,
+                    bi_clr_important: 0,
+                },
+                bmi_colors: [0],
+            };
+
+            let mut bits: *mut c_void = ptr::null_mut();
+            let hbm = CreateDIBSection(
+                mem_dc,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut bits,
+                ptr::null_mut(),
+                0,
+            );
+            if hbm.is_null() || bits.is_null() {
+                if !hbm.is_null() {
+                    let _ = DeleteObject(hbm);
+                }
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(ptr::null_mut(), screen_dc);
+                return Err("DIB bölümü oluşturulamadı.".into());
+            }
+
+            let old = SelectObject(mem_dc, hbm);
+            let ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, x, y, SRCCOPY);
+            let _ = GdiFlush();
+
+            let sonuc = if ok != 0 {
+                let mut buf = vec![0u8; bayt_sayisi];
+                ptr::copy_nonoverlapping(bits as *const u8, buf.as_mut_ptr(), bayt_sayisi);
+                for px in buf.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+                Ok(buf)
+            } else {
+                Err("Ekran bölgesi kopyalanamadı (BitBlt).".into())
+            };
+
+            let _ = SelectObject(mem_dc, old);
+            let _ = DeleteObject(hbm);
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(ptr::null_mut(), screen_dc);
+            sonuc
+        }
+    }
+
+    fn bgra_to_jpeg_winrt(bgra: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+        let stream = InMemoryRandomAccessStream::new()
+            .map_err(|e| format!("JPEG bellek akışı oluşturulamadı: {e}"))?;
+        let jpeg_id = BitmapEncoder::JpegEncoderId()
+            .map_err(|e| format!("JPEG kodlayıcı kimliği alınamadı: {e}"))?;
+        let encoder = BitmapEncoder::CreateAsync(jpeg_id, &stream)
+            .map_err(|e| format!("JPEG kodlayıcı başlatılamadı: {e}"))?
+            .get()
+            .map_err(|e| format!("JPEG kodlayıcı oluşturulamadı: {e}"))?;
+        encoder
+            .SetPixelData(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Ignore,
+                w,
+                h,
+                96.0,
+                96.0,
+                bgra,
+            )
+            .map_err(|e| format!("Piksel verisi aktarılamadı: {e}"))?;
+        encoder
+            .FlushAsync()
+            .map_err(|e| format!("JPEG kodlama başlatılamadı: {e}"))?
+            .get()
+            .map_err(|e| format!("JPEG kodlama hatası: {e}"))?;
+        let size = stream
+            .Size()
+            .map_err(|e| format!("JPEG boyutu okunamadı: {e}"))? as usize;
+        if size == 0 || size > u32::MAX as usize {
+            return Err("Geçersiz JPEG çıktı boyutu.".into());
+        }
+        stream
+            .Seek(0)
+            .map_err(|e| format!("JPEG akışı sıfırlanamadı: {e}"))?;
+        let reader = DataReader::CreateDataReader(&stream)
+            .map_err(|e| format!("JPEG okuyucu oluşturulamadı: {e}"))?;
+        reader
+            .LoadAsync(size as u32)
+            .map_err(|e| format!("JPEG okuma başlatılamadı: {e}"))?
+            .get()
+            .map_err(|e| format!("JPEG okuma hatası: {e}"))?;
+        let mut out = vec![0u8; size];
+        reader
+            .ReadBytes(&mut out)
+            .map_err(|e| format!("JPEG baytları okunamadı: {e}"))?;
+        let _ = reader.DetachStream();
+        Ok(out)
+    }
+
+    pub(super) fn bgra_to_jpeg_impl(bgra: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+        if w == 0 || h == 0 {
+            return Err("Geçersiz görüntü boyutu.".into());
+        }
+        let beklenen = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| "Görüntü boyutu taşması.".to_string())?;
+        if bgra.len() < beklenen {
+            return Err("Eksik BGRA piksel verisi.".into());
+        }
+        let dilim = &bgra[..beklenen];
+
+        std::thread::scope(|s| {
+            let isci = s.spawn(move || {
+                let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+                let res = bgra_to_jpeg_winrt(dilim, w, h);
+                if com_ok {
+                    unsafe { CoUninitialize() };
+                }
+                res
+            });
+            isci.join()
+                .map_err(|_| "JPEG kodlama iş parçacığı sonlandı.".to_string())
+                .and_then(|r| r)
+        })
+    }
+
+    fn bolge_kirp_ic() -> Result<Option<Vec<u8>>, String> {
+        dpi_farkindaligi_ayarla();
+        let (vx, vy, vw, vh) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        if vw <= 0 || vh <= 0 {
+            return Err("Sanal ekran boyutları okunamadı.".into());
+        }
+
+        sinif_kaydet()?;
+
+        SECIM.with(|s| {
+            *s.borrow_mut() = SecimDurum {
+                dragging: false,
+                start: (0, 0),
+                end: (0, 0),
+                result: None,
+                done: false,
+                vx,
+                vy,
+                vw,
+                vh,
+            };
+        });
+
+        let hinst = unsafe { GetModuleHandleW(ptr::null()) };
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+                w!("AjanKirpSecici"),
+                w!(""),
+                WS_POPUP | WS_VISIBLE,
+                vx,
+                vy,
+                vw,
+                vh,
+                HWND::default(),
+                None,
+                HINSTANCE(hinst),
+                None,
+            )
+        }
+        .map_err(|e| format!("Kırpma katmanı oluşturulamadı: {e}"))?;
+
+        unsafe {
+            let _ = SetLayeredWindowAttributes(hwnd.0, 0, 75, LWA_ALPHA);
+            let _ = SetForegroundWindow(hwnd);
+        }
+
+        let mut msg = MSG::default();
+        unsafe {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        let secim = SECIM.with(|s| s.borrow().result);
+        let Some((x, y, w, h)) = secim else {
+            return Ok(None);
+        };
+
+        std::thread::sleep(Duration::from_millis(30));
+
+        let bgra = ekran_bolge_bgra(x, y, w, h)?;
+        let jpeg = super::bgra_to_jpeg(&bgra, w as u32, h as u32)?;
+        if jpeg.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(jpeg))
+        }
+    }
+
+    pub(super) fn bolge_kirp() -> Result<Option<Vec<u8>>, String> {
+        let handle = std::thread::Builder::new()
+            .name("ajan-kirp".into())
+            .spawn(bolge_kirp_ic)
+            .map_err(|e| format!("Kırpma iş parçacığı başlatılamadı: {e}"))?;
+        handle
+            .join()
+            .map_err(|_| "Kırpma iş parçacığı beklenmedik biçimde sonlandı.".to_string())?
+    }
+}
 
 /// Kullaniciya tam ekran secici acar, secilen bolgeyi kirpip yerel Ollama Vision (veya yerel OCR) ile yorumlar.
 pub fn kirp_ve_sor(ayar: &Ayarlar, soru: &str) -> Result<String, String> {
@@ -166,37 +683,12 @@ pub fn kirp_ve_sor(ayar: &Ayarlar, soru: &str) -> Result<String, String> {
     ))
 }
 
-/// Ekran bolgesi yakalar (Windows: sifir-disk RAM ici WinForms, macOS: `screencapture -i`).
+/// Ekran bolgesi yakalar (Windows: saf Win32 katmanli secici + RAM ici WinRT JPEG, macOS: `screencapture -i`).
 /// Iptal veya cok kucuk secimde `Ok(None)` doner.
 fn bolge_kirp() -> Result<Option<Vec<u8>>, String> {
     #[cfg(windows)]
     {
-        let out = Command::new("powershell.exe")
-            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", KIRP_BETIK])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("Kırpma aracı başlatılamadı: {e}"))?;
-
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("Kırpma aracı hatası: {}", err.trim()));
-        }
-
-        let durum = String::from_utf8_lossy(&out.stdout);
-        let son_satir = durum.lines().rev().find(|l| !l.trim().is_empty()).map(str::trim);
-        let Some(b64) = son_satir.and_then(|s| s.strip_prefix("OK:")) else {
-            return Ok(None);
-        };
-        if b64.is_empty() {
-            return Ok(None);
-        }
-        let veri = base64_decode(b64)?;
-        if veri.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(veri))
-        }
+        win_kirp::bolge_kirp()
     }
     #[cfg(target_os = "macos")]
     {
@@ -280,62 +772,6 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
-    fn deger(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let temiz: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if temiz.is_empty() {
-        return Ok(Vec::new());
-    }
-    if temiz.len() % 4 != 0 {
-        return Err("Geçersiz base64 uzunluğu.".into());
-    }
-    let mut out = Vec::with_capacity(temiz.len() / 4 * 3);
-    for (idx, chunk) in temiz.chunks_exact(4).enumerate() {
-        let son_blok = idx + 1 == temiz.len() / 4;
-        let b0 = deger(chunk[0]).ok_or_else(|| "Geçersiz base64 karakteri.".to_string())?;
-        let b1 = deger(chunk[1]).ok_or_else(|| "Geçersiz base64 karakteri.".to_string())?;
-        let pad2 = chunk[2] == b'=';
-        let pad3 = chunk[3] == b'=';
-        if pad2 && !pad3 {
-            return Err("Geçersiz base64 dolgu karakteri.".into());
-        }
-        if (pad2 || pad3) && !son_blok {
-            return Err("Geçersiz base64 dolgu konumu.".into());
-        }
-        let b2 = if pad2 {
-            0
-        } else {
-            deger(chunk[2]).ok_or_else(|| "Geçersiz base64 karakteri.".to_string())?
-        };
-        let b3 = if pad3 {
-            0
-        } else {
-            deger(chunk[3]).ok_or_else(|| "Geçersiz base64 karakteri.".to_string())?
-        };
-        let n = ((b0 as u32) << 18) | ((b1 as u32) << 12) | ((b2 as u32) << 6) | (b3 as u32);
-        out.push(((n >> 16) & 0xFF) as u8);
-        if !pad2 {
-            out.push(((n >> 8) & 0xFF) as u8);
-        }
-        if !pad3 {
-            out.push((n & 0xFF) as u8);
-        }
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,23 +800,18 @@ mod tests {
         assert_eq!(ollama_chat_url("http://127.0.0.1:11434"), "http://127.0.0.1:11434/api/chat");
     }
 
+    #[cfg(windows)]
     #[test]
-    fn base64_roundtrip_ve_gecersiz_girdi() {
-        let ornekler: &[&[u8]] = &[
-            b"",
-            b"f",
-            b"fo",
-            b"foo",
-            b"kirp",
-            &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46],
-        ];
-        for &veri in ornekler {
-            let kodlu = base64_encode(veri);
-            assert_eq!(base64_decode(&kodlu).unwrap(), veri);
+    fn bgra_to_jpeg_gecerli_jpeg_uretir() {
+        let mut bgra = vec![0u8; 8 * 8 * 4];
+        for px in bgra.chunks_exact_mut(4) {
+            px[0] = 255; // B
+            px[1] = 180; // G
+            px[2] = 40; // R
+            px[3] = 255; // A
         }
-        assert!(base64_decode("abc").is_err());
-        assert!(base64_decode("ab!d").is_err());
-        assert!(base64_decode("ab=c").is_err());
-        assert!(base64_decode("aa==aaaa").is_err());
+        let jpeg = bgra_to_jpeg(&bgra, 8, 8).expect("BGRA -> JPEG kodlaması başarılı olmalı");
+        assert!(jpeg.len() > 2, "JPEG verisi boş olmamalı");
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "Geçerli JPEG SOI başlığı (FF D8) olmalı");
     }
 }

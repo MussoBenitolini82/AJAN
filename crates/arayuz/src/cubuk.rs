@@ -10,7 +10,8 @@ use crate::{Status, UiEvent};
 use ortak::{Mode, Rect, Result};
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc;
-use windows::core::{w, PCWSTR};
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
@@ -18,6 +19,7 @@ use windows::Win32::System::Memory::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use wry::WebViewExtWindows;
 
 pub(crate) const CLASS: PCWSTR = w!("Ajan.Arayuz.Cubuk");
 const MAX_TEXT: usize = 8000;
@@ -52,6 +54,7 @@ struct WebHost {
     rx: mpsc::Receiver<String>,
     width_dp: Cell<i32>,
     height_dp: Cell<i32>,
+    suspended: Cell<bool>,
 }
 
 const WEB_W_MINI_DP: i32 = 248;
@@ -290,8 +293,46 @@ impl Bar {
                 rx,
                 width_dp: Cell::new(WEB_W_MINI_DP),
                 height_dp: Cell::new(WEB_H_MINI_DP),
+                suspended: Cell::new(false),
             });
         }
+    }
+
+    /// Gizliyken WebView2 islemcisini dusuk bellek moduna alip askiya alir.
+    fn suspend_web(&self) {
+        let Some(ref web) = *self.web.borrow() else { return };
+        if web.suspended.replace(true) {
+            return;
+        }
+        let _ = web.view.set_visible(false);
+        let _ = web.view.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+        if let Some(wv3) = unsafe { web.view.controller().CoreWebView2() }
+            .ok()
+            .and_then(|c| c.cast::<ICoreWebView2_3>().ok())
+        {
+            let handler = webview2_com::TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
+            unsafe {
+                let _ = wv3.TrySuspend(&handler);
+            }
+        }
+    }
+
+    /// Gosterilmeden once askidaki WebView2'yi uyandirip normal bellek moduna dondurur.
+    fn resume_web(&self) {
+        let Some(ref web) = *self.web.borrow() else { return };
+        if !web.suspended.replace(false) {
+            return;
+        }
+        if let Some(wv3) = unsafe { web.view.controller().CoreWebView2() }
+            .ok()
+            .and_then(|c| c.cast::<ICoreWebView2_3>().ok())
+        {
+            unsafe {
+                let _ = wv3.Resume();
+            }
+        }
+        let _ = web.view.set_memory_usage_level(wry::MemoryUsageLevel::Normal);
+        let _ = web.view.set_visible(true);
     }
 
     fn web_dims(&self, dpi: u32) -> Option<(i32, i32)> {
@@ -330,6 +371,9 @@ impl Bar {
 
     pub(crate) fn sync_web(&self, app: &App) {
         let Some(ref web) = *self.web.borrow() else { return };
+        if web.suspended.get() {
+            return;
+        }
         let status = match app.view() {
             Status::Ready => "ready",
             Status::Working => "working",
@@ -650,6 +694,7 @@ impl Bar {
                 let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, 0, 0, flags);
             }
         }
+        self.resume_web();
         self.sync_web(app);
         self.update_ambient(true);
         if focus && !app.cfg.offscreen {
@@ -682,6 +727,7 @@ impl Bar {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
+            self.suspend_web();
             self.hover.set(None);
         }
     }

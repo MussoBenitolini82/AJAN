@@ -10,15 +10,8 @@
 
 use crate::ayarlar::Ayarlar;
 use serde_json::{json, Value};
-#[cfg(windows)]
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
-#[cfg(windows)]
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const USER_AGENT: &str = "Mozilla/5.0";
 const EN_COK_METIN_KARAKTER: usize = 6_000;
 const ONIZLEME_KARAKTER: usize = 600;
@@ -184,44 +177,11 @@ pub fn youtube_id_cikar(url: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// HTTP indirme (curl.exe)
+// HTTP indirme (WinHTTP)
 // ---------------------------------------------------------------------------
 
 fn html_indir(url: &str) -> Result<String, String> {
-    #[cfg(windows)]
-    let curl = "curl.exe";
-    #[cfg(not(windows))]
-    let curl = "curl";
-
-    let mut cmd = Command::new(curl);
-    cmd.args([
-        "--silent",
-        "--location",
-        "--max-time",
-        "15",
-        "-A",
-        USER_AGENT,
-        url,
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-    #[cfg(windows)]
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Sayfa indirilemedi (curl): {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            format!("Sayfa indirilemedi: {url}")
-        } else {
-            format!("Sayfa indirilemedi ({url}): {err}")
-        });
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    crate::winhttp::get_text(url, USER_AGENT, Duration::from_secs(15))
 }
 
 // ---------------------------------------------------------------------------

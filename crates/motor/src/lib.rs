@@ -304,10 +304,18 @@ impl Engine {
             Target::Monitor(_) => None,
         };
         let timed = |t: Instant| t.elapsed().as_millis() as u64;
-        let ((frame, capture_ms), (list, list_ms)) = std::thread::scope(|s| {
+        let ((cap, capture_ms), (list, list_ms)) = std::thread::scope(|s| {
             let cap = s.spawn(|| {
                 let t = Instant::now();
-                (self.parts.screen.capture(&target, edge), timed(t))
+                let r = if image {
+                    self.parts.screen.capture(&target, edge).map(|f| {
+                        let hash = f.hash;
+                        (Some(f), Some(hash))
+                    })
+                } else {
+                    self.parts.screen.capture_hash(&target).map(|h| (None, h.map(|(_, hash)| hash)))
+                };
+                (r, timed(t))
             });
             let list = s.spawn(|| {
                 let t = Instant::now();
@@ -329,10 +337,10 @@ impl Engine {
             }
         }
         let mut notes = vec![];
-        let (frame, mut elements) = match (frame, list) {
+        let ((frame, hash), mut elements) = match (cap, list) {
             (Err(e), Err(_)) => return Err(e),
             (f, l) => (
-                f.map_err(|e| notes.push(format!("goruntu yok: {e}"))).ok(),
+                f.map_err(|e| notes.push(format!("goruntu yok: {e}"))).unwrap_or((None, None)),
                 l.map_err(|e| notes.push(format!("oge listesi yok: {e}"))).unwrap_or_default(),
             ),
         };
@@ -341,7 +349,6 @@ impl Engine {
             e.value = None;
         }
         let view = frame.as_ref().map(|f| View { region: f.region, width: f.width, height: f.height });
-        let hash = frame.as_ref().map(|f| f.hash);
         let hwnd = window.as_ref().map(|w| w.hwnd);
 
         let mut st = lock(&self.state);
@@ -395,8 +402,8 @@ impl Engine {
             }
             let Ok(Target::Window(w)) = self.pick(pick) else { continue };
             let hwnd = w.hwnd;
-            let Ok(f) = self.parts.screen.capture(&Target::Window(w), MIN_EDGE) else { continue };
-            let now = Some((hwnd, f.hash));
+            let Ok(Some((_, h))) = self.parts.screen.capture_hash(&Target::Window(w)) else { continue };
+            let now = Some((hwnd, h));
             moved |= now != before;
             if now == last && (moved || start.elapsed() >= SETTLE_QUIET) {
                 return;

@@ -35,6 +35,7 @@ pub struct Cekirdek {
     havuz: Arc<model::Havuz>,
     _hatirlatici: crate::hatirlat::Hatirlatici,
     _pano_izleyici: crate::panolar::PanoIzleyici,
+    _dosya_izleyici: crate::hafiza::DosyaIzleyici,
     _guard: Arc<Guard>,
 }
 impl Cekirdek {
@@ -167,7 +168,8 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
         hatirlat_ui.notify(msj);
     }));
     let _pano_izleyici = crate::panolar::PanoIzleyici::baslat();
-    Ok(Cekirdek { engine, ui, cikis, stop, ses, mesgul, isler: is_tx, havuz, _hatirlatici, _pano_izleyici, _guard: guard })
+    let _dosya_izleyici = crate::hafiza::DosyaIzleyici::baslat(ayar.clone());
+    Ok(Cekirdek { engine, ui, cikis, stop, ses, mesgul, isler: is_tx, havuz, _hatirlatici, _pano_izleyici, _dosya_izleyici, _guard: guard })
 }
 
 /// Yaniti stderr'e yazar; icerik yazilmaz.

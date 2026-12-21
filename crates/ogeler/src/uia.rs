@@ -424,7 +424,42 @@ fn dugum(e: &IUIAutomationElement, ust: Option<usize>) -> Dugum {
     }
 }
 
-/// Yerel onbellekte gezer; parola alaninin altina hic inmez.
+/// Etkilesimli alt oge tasimayan saf yaprak UIA turleri.
+fn yaprak_tur(tur: i32) -> bool {
+    let t = UIA_CONTROLTYPE_ID(tur);
+    t == UIA_TextControlTypeId
+        || t == UIA_ImageControlTypeId
+        || t == UIA_SeparatorControlTypeId
+        || t == UIA_ThumbControlTypeId
+        || t == UIA_ProgressBarControlTypeId
+}
+
+/// Bos alanli, odaksiz, parolasiz ve etkilesimsiz saf yaprak dugum listeye hic eklenmez.
+fn atlanir_yaprak(d: &Dugum) -> bool {
+    let t = UIA_CONTROLTYPE_ID(d.tip);
+    !d.parola
+        && !d.odakli
+        && d.rect.is_empty()
+        && (t == UIA_TextControlTypeId
+            || t == UIA_ImageControlTypeId
+            || t == UIA_SeparatorControlTypeId
+            || t == UIA_ThumbControlTypeId)
+        && !d.invoke
+        && !d.toggle
+        && !d.select
+        && d.acilir.is_none()
+        && !d.deger
+}
+
+/// Alt dugumlere inilmeli mi? Parola, saf yaprak, kapali dugum ve derinlik siniri budanir.
+fn inilir(d: &Dugum, derin: usize) -> bool {
+    !d.parola
+        && derin < EN_DERIN
+        && !yaprak_tur(d.tip)
+        && d.acilir != Some(ExpandCollapseState_Collapsed.0)
+}
+
+/// Yerel onbellekte gezer; parola, saf yaprak ve kapali alt agaclara inmez.
 fn topla(
     e: IUIAutomationElement,
     ust: Option<usize>,
@@ -436,10 +471,13 @@ fn topla(
         return;
     }
     let yeni = dugum(&e, ust);
-    let parola = yeni.parola;
+    if atlanir_yaprak(&yeni) {
+        return;
+    }
+    let inis = inilir(&yeni, derin);
     let ben = d.len();
     d.push(yeni);
-    let cocuklar = (!parola && derin < EN_DERIN).then(|| unsafe { e.GetCachedChildren() }.ok()).flatten();
+    let cocuklar = inis.then(|| unsafe { e.GetCachedChildren() }.ok()).flatten();
     out.push(e);
     if let Some(c) = cocuklar {
         for i in 0..unsafe { c.Length() }.unwrap_or(0) {
@@ -633,5 +671,48 @@ mod tests {
         assert!(bos_belge(&v));
         v.push(d(Some(1), 50020));
         assert!(!bos_belge(&v));
+    }
+
+    #[test]
+    fn yaprak_tur_ve_budama_mantigi() {
+        for yaprak in [
+            UIA_TextControlTypeId.0,
+            UIA_ImageControlTypeId.0,
+            UIA_SeparatorControlTypeId.0,
+            UIA_ThumbControlTypeId.0,
+            UIA_ProgressBarControlTypeId.0,
+        ] {
+            assert!(yaprak_tur(yaprak), "yaprak olmali: {yaprak}");
+        }
+        for kap in [
+            UIA_DocumentControlTypeId.0,
+            UIA_PaneControlTypeId.0,
+            UIA_WindowControlTypeId.0,
+            UIA_GroupControlTypeId.0,
+            UIA_ListControlTypeId.0,
+            UIA_ButtonControlTypeId.0,
+            UIA_MenuItemControlTypeId.0,
+            UIA_ListItemControlTypeId.0,
+            UIA_EditControlTypeId.0,
+            UIA_ComboBoxControlTypeId.0,
+        ] {
+            assert!(!yaprak_tur(kap), "yaprak olmamali: {kap}");
+        }
+
+        let kap_dugum = Dugum { tip: UIA_GroupControlTypeId.0, ..Default::default() };
+        assert!(inilir(&kap_dugum, 0));
+        assert!(!inilir(&kap_dugum, EN_DERIN));
+        assert!(!inilir(&Dugum { parola: true, ..kap_dugum.clone() }, 0));
+        assert!(!inilir(&Dugum { acilir: Some(ExpandCollapseState_Collapsed.0), ..kap_dugum.clone() }, 0));
+        assert!(inilir(&Dugum { acilir: Some(ExpandCollapseState_Expanded.0), ..kap_dugum.clone() }, 0));
+        assert!(!inilir(&Dugum { tip: UIA_TextControlTypeId.0, ..Default::default() }, 0));
+
+        let bos_metin = Dugum { tip: UIA_TextControlTypeId.0, ..Default::default() };
+        assert!(atlanir_yaprak(&bos_metin));
+        assert!(!atlanir_yaprak(&Dugum { parola: true, ..bos_metin.clone() }));
+        assert!(!atlanir_yaprak(&Dugum { odakli: true, ..bos_metin.clone() }));
+        assert!(!atlanir_yaprak(&Dugum { invoke: true, ..bos_metin.clone() }));
+        assert!(!atlanir_yaprak(&Dugum { rect: Rect { x: 0, y: 0, w: 10, h: 10 }, ..bos_metin }));
+        assert!(!atlanir_yaprak(&Dugum { tip: UIA_ButtonControlTypeId.0, ..Default::default() }));
     }
 }

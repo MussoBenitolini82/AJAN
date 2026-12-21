@@ -32,6 +32,7 @@ mod sohbet;
 mod sozluk;
 mod tarayici;
 mod temizlik;
+mod winhttp;
 mod yerel_http;
 mod zaman_cizelgesi;
 

@@ -5,11 +5,11 @@ use crate::ayarlar::Ayarlar;
 use flate2::read::ZlibDecoder;
 use guvenlik::fold;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -17,6 +17,7 @@ const EN_COK_DOSYA: usize = 800;
 const EN_BUYUK_DOSYA: u64 = 2 * 1024 * 1024;
 const EN_COK_METIN: usize = 4_000;
 const EN_COK_OKUMA_ISPARCACIGI: usize = 6;
+const EMBED_TOPLU_BOYUT: usize = 16;
 const IKILI_SIHIR: &[u8; 5] = b"AJIX\x01";
 const ATLA_KLASOR: &[&str] = &[
     ".git", ".obsidian", ".venv", "node_modules", "target", "target-ses", "target-yeni",
@@ -122,7 +123,6 @@ pub fn indeksle(ayar: &Ayarlar) -> Result<String, String> {
     let gpu_var = crate::api::ollama_hazir(&ayar.ollama_url);
     let mut yeni = Vec::with_capacity(dosyalar.len());
     let mut okunacaklar: Vec<(PathBuf, String, u64)> = Vec::new();
-    let mut bekleyen: Vec<usize> = Vec::new();
     let mut vektorlu = 0usize;
 
     for dosya in dosyalar {
@@ -154,7 +154,7 @@ pub fn indeksle(ayar: &Ayarlar) -> Result<String, String> {
             .clamp(1, EN_COK_OKUMA_ISPARCACIGI)
             .min(okunacaklar.len());
 
-        let okunanlar: Vec<Kayit> = if is_sayisi <= 1 {
+        let mut okunanlar: Vec<Kayit> = if is_sayisi <= 1 {
             okunacaklar
                 .iter()
                 .filter_map(|(dosya, anahtar, degisim)| {
@@ -206,42 +206,30 @@ pub fn indeksle(ayar: &Ayarlar) -> Result<String, String> {
             })
         };
 
-        for kayit in okunanlar {
-            let idx = yeni.len();
-            yeni.push(kayit);
-            if gpu_var {
-                bekleyen.push(idx);
-            }
-        }
-    }
-
-    // Yerel GPU uzerinde 32'li toplu (batch) embedding — tek tek istekten ~25x hizli.
-    if gpu_var && !bekleyen.is_empty() {
-        for grup in bekleyen.chunks(32) {
-            let metinler: Vec<&str> = grup.iter().map(|&i| yeni[i].ozet.as_str()).collect();
-            if let Some(vektorler) = embed_toplu(&ayar.ollama_url, &ayar.ollama_embed_model, &metinler) {
-                for (&i, mut v) in grup.iter().zip(vektorler) {
-                    if !v.is_empty() {
-                        l2_normalize(&mut v);
-                        yeni[i].vektor = v;
-                        vektorlu += 1;
+        // Yerel GPU uzerinde EMBED_TOPLU_BOYUT'lu toplu (batch) embedding (basarisizsa tekil yedekli).
+        if gpu_var {
+            for grup in okunanlar.chunks_mut(EMBED_TOPLU_BOYUT) {
+                let metinler: Vec<String> = grup.iter().map(|k| k.ozet.clone()).collect();
+                if let Ok(vektorler) =
+                    ollama_embed_batch(&ayar.ollama_url, &ayar.ollama_embed_model, &metinler)
+                {
+                    for (kayit, mut v) in grup.iter_mut().zip(vektorler) {
+                        if !v.is_empty() {
+                            l2_normalize(&mut v);
+                            kayit.vektor = v;
+                            vektorlu += 1;
+                        }
                     }
                 }
             }
         }
+
+        yeni.extend(okunanlar);
     }
 
     let toplam = yeni.len();
     let ind = Indeks { embed_model: ayar.ollama_embed_model.clone(), kayitlar: yeni };
-    if let Some(ust) = yol.parent() {
-        let _ = std::fs::create_dir_all(ust);
-    }
-    let veri = kodla_ikili(&ind);
-    let veri_len = veri.len() as u64;
-    std::fs::write(&yol, &veri).map_err(|e| format!("İndeks yazılamadı: {e}"))?;
-    let (mtime, len) = dosya_meta(&yol).unwrap_or((0, veri_len));
-    let mut onbellek = INDEKS_ONBELLEK.lock().unwrap_or_else(|e| e.into_inner());
-    *onbellek = Some((yol, mtime, len, Arc::new(ind)));
+    kaydet_indeks(&yol, ind)?;
 
     if vektorlu > 0 {
         Ok(format!("{toplam} dosya indekslendi ({vektorlu} tanesi yerel GPU vektörlü)."))
@@ -266,7 +254,7 @@ pub fn ara(ayar: &Ayarlar, sorgu: &str, adet: usize) -> Result<Vec<Eslesme>, Str
     }
 
     let sorgu_vec = if ind.kayitlar.iter().any(|k| !k.vektor.is_empty()) && crate::api::ollama_hazir(&ayar.ollama_url) {
-        embed_al(&ayar.ollama_url, &ayar.ollama_embed_model, sorgu).map(|mut v| {
+        ollama_embed(&ayar.ollama_url, &ayar.ollama_embed_model, sorgu).map(|mut v| {
             l2_normalize(&mut v);
             v
         })
@@ -392,6 +380,19 @@ fn yukle_indeks_onbellekli(yol: &Path) -> Arc<Indeks> {
     ind
 }
 
+fn kaydet_indeks(yol: &Path, ind: Indeks) -> Result<(), String> {
+    if let Some(ust) = yol.parent() {
+        let _ = std::fs::create_dir_all(ust);
+    }
+    let veri = kodla_ikili(&ind);
+    let veri_len = veri.len() as u64;
+    std::fs::write(yol, &veri).map_err(|e| format!("İndeks yazılamadı: {e}"))?;
+    let (mtime, len) = dosya_meta(yol).unwrap_or((0, veri_len));
+    let mut onbellek = INDEKS_ONBELLEK.lock().unwrap_or_else(|e| e.into_inner());
+    *onbellek = Some((yol.to_path_buf(), mtime, len, Arc::new(ind)));
+    Ok(())
+}
+
 fn yukle_indeks(yol: &Path) -> Indeks {
     if let Ok(b) = std::fs::read(yol) {
         return coz_ikili(&b).unwrap_or_default();
@@ -492,6 +493,19 @@ fn coz_ikili(veri: &[u8]) -> Option<Indeks> {
     Some(Indeks { embed_model, kayitlar })
 }
 
+fn atlanacak_ad_mi(ad: &str) -> bool {
+    ad.starts_with('.') || ATLA_KLASOR.iter().any(|k| ad.eq_ignore_ascii_case(k))
+}
+
+fn desteklenen_uzanti_mi(yol: &Path) -> bool {
+    let uz = yol
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    UZANTILAR.contains(&uz.as_str())
+}
+
 fn tara(klasor: &Path, derinlik: usize, cikti: &mut Vec<PathBuf>) {
     if derinlik > 4 || cikti.len() >= EN_COK_DOSYA {
         return;
@@ -504,17 +518,14 @@ fn tara(klasor: &Path, derinlik: usize, cikti: &mut Vec<PathBuf>) {
         let yol = entry.path();
         let ad = entry.file_name();
         let ad_s = ad.to_string_lossy();
-        if ad_s.starts_with('.') || ATLA_KLASOR.iter().any(|k| ad_s.eq_ignore_ascii_case(k)) {
+        if atlanacak_ad_mi(&ad_s) {
             continue;
         }
         if yol.is_dir() {
             tara(&yol, derinlik + 1, cikti);
-        } else if yol.is_file() {
-            let uz = yol.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-            if UZANTILAR.contains(&uz.as_str()) {
-                if std::fs::metadata(&yol).is_ok_and(|m| m.len() <= EN_BUYUK_DOSYA) {
-                    cikti.push(yol);
-                }
+        } else if yol.is_file() && desteklenen_uzanti_mi(&yol) {
+            if std::fs::metadata(&yol).is_ok_and(|m| m.len() <= EN_BUYUK_DOSYA) {
+                cikti.push(yol);
             }
         }
     }
@@ -651,11 +662,47 @@ fn parca_sec(ozet: &str, kelimeler: &[&str]) -> String {
     govde.chars().take(100).collect()
 }
 
-fn embed_al(ollama_url: &str, model: &str, metin: &str) -> Option<Vec<f32>> {
-    embed_toplu(ollama_url, model, &[metin]).and_then(|mut v| v.pop())
+fn batch_embed_yaniti_coz(v: &Value, beklenen: usize) -> Option<Vec<Vec<f32>>> {
+    let arr = v.get("embeddings")?.as_array()?;
+    if arr.len() != beklenen {
+        return None;
+    }
+    let mut sonuc = Vec::with_capacity(arr.len());
+    for item in arr {
+        let ic = item.as_array()?;
+        if ic.is_empty() {
+            return None;
+        }
+        let mut vec = Vec::with_capacity(ic.len());
+        for x in ic {
+            let n = x.as_f64()?;
+            vec.push(n as f32);
+        }
+        sonuc.push(vec);
+    }
+    Some(sonuc)
 }
 
-fn embed_toplu(ollama_url: &str, model: &str, metinler: &[&str]) -> Option<Vec<Vec<f32>>> {
+fn ollama_embed(ollama_url: &str, model: &str, metin: &str) -> Option<Vec<f32>> {
+    let taban = ollama_url.trim_end_matches('/').trim_end_matches("/v1");
+    let url = format!("{taban}/api/embed");
+    let girdi: String = metin.chars().take(1200).collect();
+    let govde = json!({
+        "model": model,
+        "input": girdi
+    });
+    let v = crate::yerel_http::post_json(&url, &govde, Duration::from_secs(30)).ok()?;
+    batch_embed_yaniti_coz(&v, 1).and_then(|mut vs| vs.pop())
+}
+
+fn ollama_embed_batch(
+    ollama_url: &str,
+    model: &str,
+    metinler: &[String],
+) -> Result<Vec<Vec<f32>>, String> {
+    if metinler.is_empty() {
+        return Ok(Vec::new());
+    }
     let taban = ollama_url.trim_end_matches('/').trim_end_matches("/v1");
     let url = format!("{taban}/api/embed");
     let girdiler: Vec<String> = metinler.iter().map(|m| m.chars().take(1200).collect()).collect();
@@ -663,19 +710,33 @@ fn embed_toplu(ollama_url: &str, model: &str, metinler: &[&str]) -> Option<Vec<V
         "model": model,
         "input": girdiler
     });
-    let v = crate::yerel_http::post_json(&url, &govde, Duration::from_secs(45)).ok()?;
-    let arr = v["embeddings"].as_array()?;
-    let mut sonuc = Vec::with_capacity(arr.len());
-    for item in arr {
-        let vec: Vec<f32> = item
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|x| x.as_f64().map(|n| n as f32))
-            .collect();
-        sonuc.push(vec);
+    let toplu_hata = match crate::yerel_http::post_json(&url, &govde, Duration::from_secs(60)) {
+        Ok(v) => {
+            if let Some(vektorler) = batch_embed_yaniti_coz(&v, metinler.len()) {
+                return Ok(vektorler);
+            }
+            "Toplu embedding yanıtı beklenen biçimde değil".to_string()
+        }
+        Err(e) => e,
+    };
+
+    // Toplu istek basarisizsa veya sekli uymuyorsa tek tek ollama_embed ile devam et.
+    let mut yedek = Vec::with_capacity(metinler.len());
+    let mut basarili = false;
+    for m in metinler {
+        match ollama_embed(ollama_url, model, m) {
+            Some(vec) => {
+                basarili = true;
+                yedek.push(vec);
+            }
+            None => yedek.push(Vec::new()),
+        }
     }
-    (!sonuc.is_empty()).then_some(sonuc)
+    if basarili {
+        Ok(yedek)
+    } else {
+        Err(toplu_hata)
+    }
 }
 
 /// Vektoru birim L2 uzunluguna normalize eder (norm ~= 0 ise degistirmez).
@@ -737,6 +798,475 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     let kesisim = a.intersection(b).count() as f32;
     let birlesim = (a.len() + b.len()) as f32 - kesisim;
     if birlesim > 0.0 { kesisim / birlesim } else { 0.0 }
+}
+
+/// Yapilandirilmis arama klasorlerini arka planda izleyip degisen dosyalari artimli indeksler.
+pub struct DosyaIzleyici {
+    dur: Arc<AtomicBool>,
+}
+
+impl DosyaIzleyici {
+    pub fn baslat(ayar: Ayarlar) -> Self {
+        let dur = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        {
+            let dur_klon = Arc::clone(&dur);
+            let _ = std::thread::Builder::new()
+                .name("hafiza-izleyici".into())
+                .spawn(move || win_izleyici::izleyici_dongusu(ayar, dur_klon));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = ayar;
+        }
+        Self { dur }
+    }
+}
+
+impl Drop for DosyaIzleyici {
+    fn drop(&mut self) {
+        self.dur.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(any(windows, test))]
+fn bildirim_kayitlarini_coz(veri: &[u8]) -> Vec<PathBuf> {
+    let mut yollar = Vec::new();
+    let mut offset = 0usize;
+    while offset + 12 <= veri.len() {
+        let next_offset = u32::from_le_bytes([
+            veri[offset],
+            veri[offset + 1],
+            veri[offset + 2],
+            veri[offset + 3],
+        ]) as usize;
+        let _action = u32::from_le_bytes([
+            veri[offset + 4],
+            veri[offset + 5],
+            veri[offset + 6],
+            veri[offset + 7],
+        ]);
+        let ad_bayt = u32::from_le_bytes([
+            veri[offset + 8],
+            veri[offset + 9],
+            veri[offset + 10],
+            veri[offset + 11],
+        ]) as usize;
+
+        let ad_bas = offset + 12;
+        let Some(ad_son) = ad_bas.checked_add(ad_bayt) else {
+            break;
+        };
+        if ad_son > veri.len() {
+            break;
+        }
+        let utf16: Vec<u16> = veri[ad_bas..ad_son]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let goreli = String::from_utf16_lossy(&utf16);
+        if !goreli.is_empty() {
+            yollar.push(PathBuf::from(goreli));
+        }
+
+        if next_offset == 0 {
+            break;
+        }
+        let Some(yeni_offset) = offset.checked_add(next_offset) else {
+            break;
+        };
+        if yeni_offset <= offset || yeni_offset >= veri.len() {
+            break;
+        }
+        offset = yeni_offset;
+    }
+    yollar
+}
+
+#[cfg(windows)]
+fn artimli_guncelle(ayar: &Ayarlar, degisenler: &HashSet<PathBuf>) {
+    if degisenler.is_empty() {
+        return;
+    }
+    let Some(yol) = indeks_yolu() else {
+        return;
+    };
+    if !yol.exists() || !crate::api::ollama_hazir(&ayar.ollama_url) {
+        return;
+    }
+
+    let mevcut = yukle_indeks_onbellekli(&yol);
+    let mut kayit_harita: HashMap<String, Kayit> = mevcut
+        .kayitlar
+        .iter()
+        .cloned()
+        .map(|k| (k.yol.clone(), k))
+        .collect();
+    let mut degisti = false;
+    let mut okunacaklar: Vec<(PathBuf, String, u64)> = Vec::new();
+
+    for dosya in degisenler {
+        let anahtar = dosya.to_string_lossy().to_string();
+        let meta = match std::fs::metadata(dosya) {
+            Ok(m) if m.is_file() && m.len() <= EN_BUYUK_DOSYA => m,
+            _ => {
+                if kayit_harita.remove(&anahtar).is_some() {
+                    degisti = true;
+                }
+                continue;
+            }
+        };
+        let degisim = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        okunacaklar.push((dosya.clone(), anahtar, degisim));
+    }
+
+    let mut okunanlar: Vec<Kayit> = okunacaklar
+        .iter()
+        .filter_map(|(dosya, anahtar, degisim)| {
+            let ozet = dosya_metni(dosya)?;
+            Some(Kayit {
+                yol: anahtar.clone(),
+                degisim: *degisim,
+                ozet,
+                vektor: Vec::new(),
+            })
+        })
+        .collect();
+
+    for grup in okunanlar.chunks_mut(EMBED_TOPLU_BOYUT) {
+        let metinler: Vec<String> = grup.iter().map(|k| k.ozet.clone()).collect();
+        if let Ok(vektorler) =
+            ollama_embed_batch(&ayar.ollama_url, &ayar.ollama_embed_model, &metinler)
+        {
+            for (kayit, mut v) in grup.iter_mut().zip(vektorler) {
+                if !v.is_empty() {
+                    l2_normalize(&mut v);
+                    kayit.vektor = v;
+                }
+            }
+        }
+    }
+
+    for kayit in okunanlar {
+        kayit_harita.insert(kayit.yol.clone(), kayit);
+        degisti = true;
+    }
+
+    if !degisti {
+        return;
+    }
+
+    let embed_model = if mevcut.embed_model.is_empty() {
+        ayar.ollama_embed_model.clone()
+    } else {
+        mevcut.embed_model.clone()
+    };
+    let ind = Indeks {
+        embed_model,
+        kayitlar: kayit_harita.into_values().collect(),
+    };
+    let _ = kaydet_indeks(&yol, ind);
+}
+
+#[cfg(windows)]
+mod win_izleyici {
+    use super::{
+        artimli_guncelle, atlanacak_ad_mi, bildirim_kayitlarini_coz, desteklenen_uzanti_mi,
+        taranacak_klasorler,
+    };
+    use crate::ayarlar::Ayarlar;
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
+    const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const FILE_SHARE_READ: u32 = 0x0001;
+    const FILE_SHARE_WRITE: u32 = 0x0002;
+    const FILE_SHARE_DELETE: u32 = 0x0004;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 0x0000_0001;
+    const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x0000_0010;
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+    const AZAMI_IZLENEN_KLASOR: usize = 64;
+    const BEKLEME_MS: u32 = 500;
+    const DEBOUNCE_SURE: Duration = Duration::from_secs(5);
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        h_event: *mut c_void,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *mut c_void,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: *mut c_void,
+        ) -> *mut c_void;
+
+        fn ReadDirectoryChangesW(
+            directory: *mut c_void,
+            buffer: *mut c_void,
+            buffer_length: u32,
+            watch_subtree: i32,
+            notify_filter: u32,
+            bytes_returned: *mut u32,
+            overlapped: *mut Overlapped,
+            completion_routine: *mut c_void,
+        ) -> i32;
+
+        fn GetOverlappedResult(
+            file: *mut c_void,
+            overlapped: *mut Overlapped,
+            bytes_transferred: *mut u32,
+            wait: i32,
+        ) -> i32;
+
+        fn CreateEventW(
+            event_attributes: *mut c_void,
+            manual_reset: i32,
+            initial_state: i32,
+            name: *const u16,
+        ) -> *mut c_void;
+
+        fn ResetEvent(event: *mut c_void) -> i32;
+
+        fn WaitForMultipleObjects(
+            count: u32,
+            handles: *const *mut c_void,
+            wait_all: i32,
+            milliseconds: u32,
+        ) -> u32;
+
+        fn CancelIoEx(file: *mut c_void, overlapped: *mut Overlapped) -> i32;
+
+        fn CloseHandle(object: *mut c_void) -> i32;
+
+        fn GetCurrentThread() -> *mut c_void;
+
+        fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
+    }
+
+    struct IzlenenKlasor {
+        kok: PathBuf,
+        dir_handle: *mut c_void,
+        event_handle: *mut c_void,
+        overlapped: Box<Overlapped>,
+        buf: Box<[u32]>,
+        beklemede: bool,
+    }
+
+    impl IzlenenKlasor {
+        fn ac(kok: PathBuf) -> Option<Self> {
+            let mut wide: Vec<u16> = kok.as_os_str().encode_wide().collect();
+            wide.push(0);
+
+            let dir_handle = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    FILE_LIST_DIRECTORY,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    std::ptr::null_mut(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+                    std::ptr::null_mut(),
+                )
+            };
+            if dir_handle.is_null() || dir_handle == INVALID_HANDLE_VALUE {
+                return None;
+            }
+
+            let event_handle = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+            if event_handle.is_null() {
+                unsafe {
+                    let _ = CloseHandle(dir_handle);
+                }
+                return None;
+            }
+
+            let mut izlenen = Self {
+                kok,
+                dir_handle,
+                event_handle,
+                overlapped: Box::new(Overlapped {
+                    internal: 0,
+                    internal_high: 0,
+                    offset: 0,
+                    offset_high: 0,
+                    h_event: event_handle,
+                }),
+                buf: vec![0u32; 2048].into_boxed_slice(),
+                beklemede: false,
+            };
+
+            if !izlenen.dinlemeyi_baslat() {
+                return None;
+            }
+            Some(izlenen)
+        }
+
+        fn dinlemeyi_baslat(&mut self) -> bool {
+            unsafe {
+                let _ = ResetEvent(self.event_handle);
+                self.overlapped.internal = 0;
+                self.overlapped.internal_high = 0;
+                self.overlapped.offset = 0;
+                self.overlapped.offset_high = 0;
+                self.overlapped.h_event = self.event_handle;
+
+                let ok = ReadDirectoryChangesW(
+                    self.dir_handle,
+                    self.buf.as_mut_ptr() as *mut c_void,
+                    (self.buf.len() * std::mem::size_of::<u32>()) as u32,
+                    1,
+                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE,
+                    std::ptr::null_mut(),
+                    self.overlapped.as_mut() as *mut Overlapped,
+                    std::ptr::null_mut(),
+                );
+                self.beklemede = ok != 0;
+                self.beklemede
+            }
+        }
+    }
+
+    impl Drop for IzlenenKlasor {
+        fn drop(&mut self) {
+            unsafe {
+                if self.beklemede {
+                    let ov_ptr = self.overlapped.as_mut() as *mut Overlapped;
+                    if CancelIoEx(self.dir_handle, ov_ptr) != 0 {
+                        let mut transferred = 0u32;
+                        let _ = GetOverlappedResult(self.dir_handle, ov_ptr, &mut transferred, 1);
+                    }
+                    self.beklemede = false;
+                }
+                if !self.event_handle.is_null() {
+                    let _ = CloseHandle(self.event_handle);
+                }
+                if !self.dir_handle.is_null() && self.dir_handle != INVALID_HANDLE_VALUE {
+                    let _ = CloseHandle(self.dir_handle);
+                }
+            }
+        }
+    }
+
+    fn izlenen_goreli_uygun_mu(goreli: &Path) -> bool {
+        if !desteklenen_uzanti_mi(goreli) {
+            return false;
+        }
+        for bilesen in goreli.components() {
+            if let Component::Normal(ad) = bilesen {
+                if atlanacak_ad_mi(&ad.to_string_lossy()) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn izleyici_dongusu(ayar: Ayarlar, dur: Arc<AtomicBool>) {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        }
+        if dur.load(Ordering::SeqCst) {
+            return;
+        }
+
+        let klasorler = taranacak_klasorler(&ayar);
+        if klasorler.is_empty() {
+            return;
+        }
+
+        let mut izlenenler: Vec<IzlenenKlasor> = klasorler
+            .into_iter()
+            .take(AZAMI_IZLENEN_KLASOR)
+            .filter_map(IzlenenKlasor::ac)
+            .collect();
+        if izlenenler.is_empty() {
+            return;
+        }
+
+        let mut handles: Vec<*mut c_void> = izlenenler.iter().map(|k| k.event_handle).collect();
+        let mut bekleyen: HashSet<PathBuf> = HashSet::new();
+        let mut son_degisim: Option<Instant> = None;
+
+        while !dur.load(Ordering::SeqCst) {
+            if handles.is_empty() {
+                break;
+            }
+            let ret = unsafe {
+                WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, BEKLEME_MS)
+            };
+            if dur.load(Ordering::SeqCst) {
+                break;
+            }
+
+            if ret < handles.len() as u32 {
+                let idx = ret as usize;
+                let mut transferred = 0u32;
+                let ok = {
+                    let k = &mut izlenenler[idx];
+                    k.beklemede = false;
+                    unsafe {
+                        GetOverlappedResult(
+                            k.dir_handle,
+                            k.overlapped.as_mut() as *mut Overlapped,
+                            &mut transferred,
+                            0,
+                        )
+                    }
+                };
+                if ok != 0 && transferred > 0 {
+                    let k = &izlenenler[idx];
+                    let bayt_len =
+                        (transferred as usize).min(k.buf.len() * std::mem::size_of::<u32>());
+                    let bayt = unsafe {
+                        std::slice::from_raw_parts(k.buf.as_ptr() as *const u8, bayt_len)
+                    };
+                    for goreli in bildirim_kayitlarini_coz(bayt) {
+                        if izlenen_goreli_uygun_mu(&goreli) {
+                            bekleyen.insert(k.kok.join(goreli));
+                            son_degisim = Some(Instant::now());
+                        }
+                    }
+                }
+                if !izlenenler[idx].dinlemeyi_baslat() {
+                    izlenenler.remove(idx);
+                    handles = izlenenler.iter().map(|k| k.event_handle).collect();
+                }
+            } else if ret != WAIT_TIMEOUT {
+                break;
+            }
+
+            if !bekleyen.is_empty() && son_degisim.is_some_and(|t| t.elapsed() >= DEBOUNCE_SURE) {
+                let degisenler = std::mem::take(&mut bekleyen);
+                son_degisim = None;
+                artimli_guncelle(&ayar, &degisenler);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -859,5 +1389,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!res.is_empty());
         assert!(res[0].yol.contains("fizik_notlari.md"));
+    }
+
+    #[test]
+    fn batch_embed_yaniti_cozulur() {
+        let gecerli = json!({
+            "embeddings": [
+                [0.1, 0.2, 0.3],
+                [-0.5, 0.75, 1.0]
+            ]
+        });
+        let vecs = batch_embed_yaniti_coz(&gecerli, 2).expect("2'li toplu yanıt çözülmeli");
+        assert_eq!(vecs.len(), 2);
+        assert_eq!(vecs[0].len(), 3);
+        assert!((vecs[0][0] - 0.1).abs() < 1e-5);
+        assert!((vecs[1][1] - 0.75).abs() < 1e-5);
+
+        // Yanlis uzunluk None donmeli.
+        assert!(batch_embed_yaniti_coz(&gecerli, 3).is_none());
+        assert!(batch_embed_yaniti_coz(&gecerli, 1).is_none());
+
+        // Bos ic vektor None donmeli.
+        let bos_ic = json!({
+            "embeddings": [
+                [0.1, 0.2],
+                []
+            ]
+        });
+        assert!(batch_embed_yaniti_coz(&bos_ic, 2).is_none());
+
+        // Eksik alan None donmeli.
+        assert!(batch_embed_yaniti_coz(&json!({}), 1).is_none());
+    }
+
+    #[test]
+    fn dosya_izleyici_temiz_durur() {
+        let izleyici = DosyaIzleyici::baslat(Ayarlar::default());
+        let dur = Arc::clone(&izleyici.dur);
+        assert!(!dur.load(Ordering::SeqCst));
+        drop(izleyici);
+        assert!(dur.load(Ordering::SeqCst));
+
+        // FILE_NOTIFY_INFORMATION ikili kayit cozumleyici dogrulamasi.
+        let mut buf = Vec::new();
+        let ad1: Vec<u16> = "not.md".encode_utf16().collect();
+        let ad1_len = (ad1.len() * 2) as u32;
+        let rec1_len = (12 + ad1_len + 3) & !3;
+        buf.extend_from_slice(&rec1_len.to_le_bytes());
+        buf.extend_from_slice(&3u32.to_le_bytes());
+        buf.extend_from_slice(&ad1_len.to_le_bytes());
+        for u in &ad1 {
+            buf.extend_from_slice(&u.to_le_bytes());
+        }
+        buf.resize(rec1_len as usize, 0);
+
+        let ad2: Vec<u16> = "alt\\rapor.txt".encode_utf16().collect();
+        let ad2_len = (ad2.len() * 2) as u32;
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&ad2_len.to_le_bytes());
+        for u in &ad2 {
+            buf.extend_from_slice(&u.to_le_bytes());
+        }
+
+        let yollar = bildirim_kayitlarini_coz(&buf);
+        assert_eq!(yollar, vec![PathBuf::from("not.md"), PathBuf::from("alt\\rapor.txt")]);
     }
 }

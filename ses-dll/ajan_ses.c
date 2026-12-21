@@ -95,9 +95,9 @@ API struct whisper_context *ajan_yukle(const char *yol, int gpu) {
 /* 16 kHz tek kanal float ses. Donus: yazilan bayt (UTF-8, NUL dahil degil), hata: -1. */
 API int ajan_yaziya(struct whisper_context *c, const float *ses, int n, int is, char *cikti, int sigar) {
     if (!c || !ses || n <= 0 || !cikti || sigar <= 0 || !g_whisper) return -1;
-    /* GPU (CUDA/Metal) uzerinde Beam Search (5) dusuk gecikmeyle calisir ve Turkce dogrulugu belirgin artirir. */
+    /* GPU (CUDA/Metal) uzerinde Beam Search (3) dusuk gecikmeyle calisir ve Turkce+Ingilizce dogrulugu korur. */
     struct whisper_full_params *p = p_full_params(WHISPER_SAMPLING_BEAM_SEARCH);
-    p->beam_search.beam_size = 5;
+    p->beam_search.beam_size = 3;
     p->language = "tr";
     p->initial_prompt =
         "Türkçe ve İngilizce karışık bilgisayar komutları: Ajan, Riot Games, Riot Client, League of Legends, "
@@ -108,7 +108,7 @@ API int ajan_yaziya(struct whisper_context *c, const float *ses, int n, int is, 
     p->n_threads = is > 0 ? is : 6;
     p->no_context = true;
     p->no_timestamps = true;
-    p->single_segment = false;
+    p->single_segment = (n <= 16000 * 15);
     p->print_progress = false;
     p->print_realtime = false;
     p->print_timestamps = false;
@@ -116,7 +116,7 @@ API int ajan_yaziya(struct whisper_context *c, const float *ses, int n, int is, 
     p->suppress_blank = true;
     p->suppress_nst = true;
     p->temperature = 0.0f;
-    p->temperature_inc = 0.2f;
+    p->temperature_inc = 0.0f;
     p->no_speech_thold = 0.65f;
     p->entropy_thold = 2.4f;
     p->logprob_thold = -1.0f;

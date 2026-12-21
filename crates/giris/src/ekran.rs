@@ -56,23 +56,43 @@ impl Screen for GdiScreen {
                 encode(&dib, part, region, max_edge)
             }
             Target::Window(w) => {
-                if let Some(frame) = try_dxgi_window(w, max_edge)? {
+                if let Some(frame) = try_dxgi_window_with(w, |buf, stride, part, seen| {
+                    encode_bgra(buf, stride, part, seen, max_edge)
+                })? {
                     return Ok(frame);
                 }
-                // Ayri parcacik: pencere donarsa cagiran en cok WINDOW_TIMEOUT bekler.
-                let (tx, rx) = mpsc::sync_channel(1);
                 let w = w.clone();
-                std::thread::Builder::new()
-                    .name("giris-pencere".into())
-                    .spawn(move || {
-                        let _ = tx.send(capture_window(&w, max_edge));
-                    })
-                    .map_err(|e| Error::Os(e.to_string()))?;
-                match rx.recv_timeout(WINDOW_TIMEOUT) {
-                    Ok(r) => r,
-                    Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::Timeout),
-                    Err(_) => Err(Error::Os("pencere yakalama parcacigi coktu".into())),
+                run_window_thread(move || capture_window(&w, max_edge))
+            }
+        }
+    }
+
+    fn capture_hash(&self, target: &Target) -> Result<Option<(Rect, u64)>> {
+        match target {
+            Target::Monitor(index) => {
+                let _px = PhysicalPixels::enter()?;
+                let region = *monitor_rects()?
+                    .get(*index as usize)
+                    .ok_or_else(|| Error::NotFound(format!("monitor {index}")))?;
+                let part = Rect { x: 0, y: 0, ..region };
+                if let Some(hash) = dxgi::capture_region(region, part, |buf, stride| {
+                    hash_bgra(buf, stride, part)
+                }) {
+                    return Ok(Some((region, hash)));
                 }
+                let dib = Dib::new(region.w, region.h)?;
+                unsafe { BitBlt(dib.dc, 0, 0, region.w, region.h, dib.screen, region.x, region.y, SRCCOPY) }
+                    .map_err(|e| os_err("BitBlt", e))?;
+                Ok(Some((region, hash_bgra(dib.pixels(), dib.w * 4, part))))
+            }
+            Target::Window(w) => {
+                if let Some(res) = try_dxgi_window_with(w, |buf, stride, part, seen| {
+                    Ok((seen, hash_bgra(buf, stride, part)))
+                })? {
+                    return Ok(Some(res));
+                }
+                let w = w.clone();
+                run_window_thread(move || capture_window_hash(&w))
             }
         }
     }
@@ -165,9 +185,28 @@ fn rects_intersect(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 }
 
+fn run_window_thread<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    // Ayri parcacik: pencere donarsa cagiran en cok WINDOW_TIMEOUT bekler.
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("giris-pencere".into())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .map_err(|e| Error::Os(e.to_string()))?;
+    match rx.recv_timeout(WINDOW_TIMEOUT) {
+        Ok(r) => r,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::Timeout),
+        Err(_) => Err(Error::Os("pencere yakalama parcacigi coktu".into())),
+    }
+}
+
 /// On plandaki ve ustu baska bir surecin penceresiyle ortulmeyen pencereyi DXGI ile yakalar.
 /// Herhangi bir belirsizlikte `Ok(None)` doner ve `PrintWindow` yedegine dusulur.
-fn try_dxgi_window(w: &WindowInfo, max_edge: u32) -> Result<Option<Frame>> {
+fn try_dxgi_window_with<T>(
+    w: &WindowInfo,
+    f: impl FnOnce(&[u8], usize, Rect, Rect) -> Result<T>,
+) -> Result<Option<T>> {
     let _px = PhysicalPixels::enter()?;
     let hwnd = same_window(w)?;
     if unsafe { IsHungAppWindow(hwnd) }.as_bool() {
@@ -214,18 +253,16 @@ fn try_dxgi_window(w: &WindowInfo, max_edge: u32) -> Result<Option<Frame>> {
     let Some(part) = dxgi::translate_to_monitor(m, seen) else {
         return Ok(None);
     };
-    let Some(Ok(frame)) = dxgi::capture_region(m, part, |buf, stride| {
-        encode_bgra(buf, stride, part, seen, max_edge)
-    }) else {
+    let Some(Ok(out)) = dxgi::capture_region(m, part, |buf, stride| f(buf, stride, part, seen)) else {
         return Ok(None);
     };
     if window_rects(same_window(w)?)?.1 != seen {
         return Ok(None);
     }
-    Ok(Some(frame))
+    Ok(Some(out))
 }
 
-fn capture_window(w: &WindowInfo, max_edge: u32) -> Result<Frame> {
+fn capture_window_dib(w: &WindowInfo) -> Result<(Dib, Rect, Rect)> {
     let _px = PhysicalPixels::enter()?;
     let hwnd = same_window(w)?;
     if unsafe { IsHungAppWindow(hwnd) }.as_bool() {
@@ -253,7 +290,18 @@ fn capture_window(w: &WindowInfo, max_edge: u32) -> Result<Frame> {
     let sy = |v: i32| (i64::from(v) * i64::from(drawn.1) / i64::from(full.h)) as i32;
     let (x, y) = (sx(seen.x - full.x), sy(seen.y - full.y));
     let (right, bottom) = (sx(seen.x - full.x + seen.w), sy(seen.y - full.y + seen.h));
-    encode(&dib, Rect { x, y, w: (right - x).max(1), h: (bottom - y).max(1) }, seen, max_edge)
+    let part = Rect { x, y, w: (right - x).max(1), h: (bottom - y).max(1) };
+    Ok((dib, part, seen))
+}
+
+fn capture_window(w: &WindowInfo, max_edge: u32) -> Result<Frame> {
+    let (dib, part, seen) = capture_window_dib(w)?;
+    encode(&dib, part, seen, max_edge)
+}
+
+fn capture_window_hash(w: &WindowInfo) -> Result<Option<(Rect, u64)>> {
+    let (dib, part, seen) = capture_window_dib(w)?;
+    Ok(Some((seen, hash_bgra(dib.pixels(), dib.w * 4, part))))
 }
 
 /// DPI bilmeyen pencereyi PrintWindow olceklemeden, mantiksal boyutunda sol uste cizer.
@@ -274,6 +322,21 @@ fn drawn_size(hwnd: HWND, dib: &Dib) -> (i32, i32) {
     }
 }
 
+static SON_JPEG: std::sync::Mutex<Option<(u64, u32, Rect, u32, u32, Vec<u8>)>> =
+    std::sync::Mutex::new(None);
+
+fn hash_bgra(data: &[u8], stride: usize, part: Rect) -> u64 {
+    View {
+        data,
+        stride,
+        x: part.x as usize,
+        y: part.y as usize,
+        w: part.w as usize,
+        h: part.h as usize,
+    }
+    .hash()
+}
+
 /// `part`: DIB icindeki alan; `region`: bunun ekrandaki fiziksel yeri.
 fn encode(dib: &Dib, part: Rect, region: Rect, max_edge: u32) -> Result<Frame> {
     encode_bgra(dib.pixels(), dib.w * 4, part, region, max_edge)
@@ -288,6 +351,15 @@ fn encode_bgra(data: &[u8], stride: usize, part: Rect, region: Rect, max_edge: u
         w: part.w as usize,
         h: part.h as usize,
     };
+    let hash = view.hash();
+    {
+        let guard = SON_JPEG.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((h, e, r, w, ht, jpeg)) = guard.as_ref() {
+            if *h == hash && *e == max_edge && *r == region {
+                return Ok(Frame { jpeg: jpeg.clone(), width: *w, height: *ht, region, hash });
+            }
+        }
+    }
     // JPEG'in kendi siniri 65535.
     let (w, h) = fit(view.w, view.h, (max_edge as usize).min(65_535));
     let small = view.scaled(w, h);
@@ -295,7 +367,11 @@ fn encode_bgra(data: &[u8], stride: usize, part: Rect, region: Rect, max_edge: u
     Encoder::new(&mut jpeg, JPEG_QUALITY)
         .encode(&small, w as u16, h as u16, ColorType::Bgra)
         .map_err(|e| Error::Os(format!("jpeg: {e}")))?;
-    Ok(Frame { jpeg, width: w as u32, height: h as u32, region, hash: view.hash() })
+    {
+        let mut guard = SON_JPEG.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((hash, max_edge, region, w as u32, h as u32, jpeg.clone()));
+    }
+    Ok(Frame { jpeg, width: w as u32, height: h as u32, region, hash })
 }
 
 /// Ustten alta 32 bit DIB. DC'ler yalniz sahibi olan parcacikta kullanilir.
@@ -384,5 +460,51 @@ impl Drop for Dib {
                 ReleaseDC(None, self.screen);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_bgra_onbellek_ayni_karede_yeniden_kodlamaz() {
+        let (w, h) = (16i32, 16i32);
+        let stride = w as usize * 4;
+        let mut buf = vec![0u8; stride * h as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = y * stride + x * 4;
+                buf[i] = (x * 15) as u8;
+                buf[i + 1] = (y * 15) as u8;
+                buf[i + 2] = ((x + y) * 7) as u8;
+                buf[i + 3] = 255;
+            }
+        }
+        let part = Rect { x: 0, y: 0, w, h };
+        let region = Rect { x: 100, y: 200, w, h };
+
+        let f1 = encode_bgra(&buf, stride, part, region, 16).unwrap();
+        let f2 = encode_bgra(&buf, stride, part, region, 16).unwrap();
+        assert!(!f1.jpeg.is_empty());
+        assert_eq!(f1.hash, f2.hash);
+        assert_eq!(f1.width, f2.width);
+        assert_eq!(f1.height, f2.height);
+        assert_eq!(f1.region, f2.region);
+        assert_eq!(f1.jpeg, f2.jpeg);
+
+        // Farkli max_edge yeni kodlama uretir.
+        let f3 = encode_bgra(&buf, stride, part, region, 8).unwrap();
+        assert_eq!(f3.hash, f1.hash);
+        assert_eq!((f3.width, f3.height), (8, 8));
+        assert_ne!(f3.jpeg, f1.jpeg);
+
+        // Farkli pikseller yeni kare uretir.
+        for b in &mut buf[..stride * 4] {
+            *b ^= 0xFF;
+        }
+        let f4 = encode_bgra(&buf, stride, part, region, 16).unwrap();
+        assert_ne!(f4.hash, f1.hash);
+        assert_ne!(f4.jpeg, f1.jpeg);
     }
 }

@@ -12,6 +12,7 @@ raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 wry = { version = "0.47", default-features = false }
+webview2-com = "0.33"
 windows = { workspace = true, features = [
     "Foundation_Numerics",
     "Win32_Foundation",

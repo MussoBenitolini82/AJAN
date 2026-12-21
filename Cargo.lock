@@ -35,6 +35,7 @@ dependencies = [
  "ortak",
  "raw-window-handle",
  "serde_json",
+ "webview2-com",
  "windows",
  "wry",
 ]

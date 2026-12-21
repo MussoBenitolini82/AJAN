@@ -1,11 +1,10 @@
 //! Dogrudan HTTP API dongusu: Ollama, OpenAI-uyumlu (LM Studio, OpenRouter, DeepSeek) ve Gemini REST API.
-//! Windows'ta yerlesik `curl.exe` ile calisir; ek ag kutuphanesi gerektirmez.
+//! Windows'ta yerlesik WinHTTP API ile calisir; ek ag kutuphanesi gerektirmez.
 use crate::ayarlar::Ayarlar;
 use crate::model::Son;
 use motor::Engine;
 use ortak::{GuardState, StopToken};
 use serde_json::{json, Map, Value};
-use std::io::Write;
 use std::net::TcpStream;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -68,7 +67,9 @@ pub fn ollama_baslat_gerekirse(ayar: &Ayarlar) {
                 .map(|kok| kok.join("modeller").join("ollama"))
         });
     let mut cmd = Command::new(&yol);
-    cmd.arg("serve");
+    cmd.arg("serve")
+        .env("OLLAMA_FLASH_ATTENTION", "1")
+        .env("OLLAMA_KV_CACHE_TYPE", "q8_0");
     if let Some(ref m) = modeller {
         let _ = std::fs::create_dir_all(m);
         cmd.env("OLLAMA_MODELS", m);
@@ -511,27 +512,9 @@ fn metni_sona_cevir(m: &str) -> Son {
 }
 
 fn http_post_json(url: &str, basliklar: &[(String, String)], govde: &Value) -> Result<Value, String> {
-    let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    cmd.args(["--silent", "--show-error", "--max-time", "120", "-X", "POST", url, "--data-binary", "@-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    for (k, v) in basliklar {
-        cmd.args(["-H", &format!("{k}: {v}")]);
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("curl.exe başlatılamadı: {e}"))?;
     let veri = serde_json::to_vec(govde).map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&veri).map_err(|e| format!("İstek gönderilemedi: {e}"))?;
-    }
-    let out = child.wait_with_output().map_err(|e| format!("API yanıtı okunamadı: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("API bağlantı hatası: {}", err.trim()));
-    }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("API JSON çözülemedi: {e}"))
+    let out = crate::winhttp::post_json(url, basliklar, &veri, Duration::from_secs(120))?;
+    serde_json::from_slice(&out).map_err(|e| format!("API JSON çözülemedi: {e}"))
 }
 
 #[cfg(test)]
