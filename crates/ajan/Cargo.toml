@@ -1,0 +1,27 @@
+[package]
+name = "ajan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ortak.workspace = true
+giris.workspace = true
+ogeler.workspace = true
+guvenlik.workspace = true
+komut.workspace = true
+karar.workspace = true
+ses.workspace = true
+arayuz.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+flate2 = "1"
+motor = { path = "../motor" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Foundation", "Foundation_Collections", "Graphics_Imaging", "Media_Ocr", "Storage_Streams",
+    "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_System_Pipes",
+    "Win32_System_JobObjects", "Win32_Security", "Win32_System_IO", "Win32_System_Threading",
+    "Win32_System_Console", "Win32_System_Com",
+] }

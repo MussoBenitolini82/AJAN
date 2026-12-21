@@ -1,0 +1,155 @@
+//! macOS / Unix arayuz arka ucu: yerel bildirim, onay penceresi ve etkilesimli komut dongusu.
+use crate::{Mark, Shape, Status, UiConfig, UiEvent, UiParts};
+use ortak::{Confirm, ConfirmRequest, Element, GuardState, Mode, Result, StopToken};
+use std::io::{BufRead, Write};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+fn osascript_kacis(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ")
+}
+
+struct Inner {
+    events: mpsc::Sender<UiEvent>,
+    stop: StopToken,
+    mode: Mutex<Mode>,
+    status: Mutex<Status>,
+}
+
+#[derive(Clone)]
+pub struct Ui(Arc<Inner>);
+
+impl Ui {
+    pub fn start(parts: UiParts) -> Result<Ui> {
+        Self::start_with(parts, UiConfig::default())
+    }
+
+    pub fn start_with(parts: UiParts, cfg: UiConfig) -> Result<Ui> {
+        let (tx, rx) = mpsc::channel::<UiEvent>();
+        let on_event = parts.on_event;
+        std::thread::Builder::new()
+            .name("arayuz-olay".into())
+            .spawn(move || {
+                for ev in rx {
+                    on_event(ev);
+                }
+            })
+            .map_err(|e| ortak::Error::Os(e.to_string()))?;
+        Ok(Ui(Arc::new(Inner {
+            events: tx,
+            stop: parts.stop,
+            mode: Mutex::new(cfg.mode),
+            status: Mutex::new(Status::Ready),
+        })))
+    }
+
+    pub fn shutdown(&self) {}
+
+    pub fn show_bar(&self) {
+        let tx = self.0.events.clone();
+        let _ = std::thread::Builder::new().name("ajan-cli".into()).spawn(move || {
+            println!("AJAN (macOS/Unix komut modu). Cikmak icin `quit` yazin.");
+            let stdin = std::io::stdin();
+            let mut stdout = std::io::stdout();
+            loop {
+                print!("> ");
+                let _ = stdout.flush();
+                let mut satir = String::new();
+                match stdin.lock().read_line(&mut satir) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let t = satir.trim();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        if t == "quit" || t == "exit" {
+                            let _ = tx.send(UiEvent::Quit);
+                            break;
+                        }
+                        let _ = tx.send(UiEvent::Command(t.to_string()));
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn hide_bar(&self) {}
+    pub fn yield_focus(&self) {}
+
+    pub fn set_status(&self, s: Status) {
+        *self.0.status.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    }
+
+    pub fn say(&self, text: &str) {
+        if !text.trim().is_empty() {
+            println!("{text}");
+        }
+    }
+
+    pub fn notify(&self, text: &str) {
+        println!("{text}");
+        #[cfg(target_os = "macos")]
+        {
+            let kisa: String = text.chars().take(180).collect();
+            let betik = format!(
+                "display notification \"{}\" with title \"AJAN\"",
+                osascript_kacis(&kisa)
+            );
+            let _ = std::process::Command::new("osascript").args(["-e", &betik]).output();
+        }
+    }
+
+    pub fn set_mode(&self, m: Mode) {
+        *self.0.mode.lock().unwrap_or_else(|e| e.into_inner()) = m;
+    }
+
+    pub fn set_chat_mode(&self, _on: bool) {}
+    pub fn set_hotkey(&self, _combo: Option<&str>) {}
+    pub fn hotkey_error(&self) -> Option<String> {
+        None
+    }
+    pub fn capture_excluded(&self) -> bool {
+        false
+    }
+    pub fn last_show(&self) -> Option<Duration> {
+        None
+    }
+    pub fn show_target(&self, _at: impl Into<Mark>, _label: &str) -> Duration {
+        Duration::ZERO
+    }
+    pub fn show_numbers(&self, _elements: &[Element]) {}
+    pub fn hide_numbers(&self) {}
+    pub fn draw(&self, _shapes: Vec<Shape>) {}
+    pub fn clear(&self) {}
+}
+
+impl Confirm for Ui {
+    fn ask(&self, req: &ConfirmRequest, stop: &StopToken, _timeout: Duration) -> bool {
+        if stop.state() == GuardState::Stopped || self.0.stop.state() == GuardState::Stopped {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Instant::now();
+            let baslik = osascript_kacis(&req.title);
+            let detay = osascript_kacis(&req.detail);
+            let betik = format!(
+                "button returned of (display dialog \"{detay}\" with title \"{baslik}\" buttons {{\"Reddet\", \"İzin Ver\"}} default button \"Reddet\" giving up after 55)"
+            );
+            std::process::Command::new("osascript")
+                .args(["-e", &betik])
+                .output()
+                .ok()
+                .is_some_and(|o| {
+                    o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "İzin Ver"
+                })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (req, Instant::now());
+            false
+        }
+    }
+}

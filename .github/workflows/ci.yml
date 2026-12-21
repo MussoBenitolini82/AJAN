@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  windows:
+    name: Windows (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unit tests (library crates)
+        run: cargo test -p ortak -p guvenlik -p komut -p karar -p motor -p ses --lib
+      - name: Run unit tests (ajan)
+        run: cargo test -p ajan --bin ajan
+      - name: Build release binary
+        run: cargo build --release -p ajan
+
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace unit tests
+        run: cargo test -p ortak -p guvenlik -p komut -p karar -p motor -p giris -p ogeler -p arayuz -p ses --lib
+      - name: Run ajan unit tests
+        run: cargo test -p ajan --bin ajan
+      - name: Build release binary
+        run: cargo build --release -p ajan

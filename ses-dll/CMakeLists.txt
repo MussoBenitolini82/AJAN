@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(ajan_ses C CXX)
+# Disaridan calisma zamani DLL'i gerektirmesin.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../ucuncu/whisper.cpp whisper EXCLUDE_FROM_ALL)
+add_library(ajan_ses SHARED ajan_ses.c)
+target_link_libraries(ajan_ses PRIVATE whisper)

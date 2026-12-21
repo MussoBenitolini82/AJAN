@@ -1,0 +1,8 @@
+[package]
+name = "karar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+guvenlik.workspace = true

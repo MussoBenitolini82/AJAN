@@ -1,0 +1,1393 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+  :root {
+    --amb-r: 56;
+    --amb-g: 189;
+    --amb-b: 248;
+    --bg-glass: linear-gradient(135deg, rgba(125, 211, 252, 0.14) 0%, rgba(196, 181, 253, 0.11) 50%, rgba(110, 231, 183, 0.10) 100%);
+    --shell-base: rgba(12, 16, 26, 0.08);
+    --mini-base: rgba(12, 16, 26, 0.03);
+    --bg-panel: rgba(12, 16, 26, 0.08);
+    --text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
+    --surface: rgba(255, 255, 255, 0.14);
+    --surface-hover: rgba(255, 255, 255, 0.24);
+    --border: rgba(255, 255, 255, 0.12);
+    --border-hi: rgba(255, 255, 255, 0.28);
+    --text: #FFFFFF;
+    --dim: rgba(248, 250, 255, 0.80);
+    --user-bg: rgba(255, 255, 255, 0.20);
+    --ai-bg: rgba(255, 255, 255, 0.13);
+    --code-bg: rgba(0, 0, 0, 0.35);
+    --primary-bg: #FFFFFF;
+    --primary-fg: #0D0D0F;
+    --accent: #38BDF8;
+    --ok: #34D399;
+    --warn: #FBBF24;
+    --stop: #FB7185;
+    --listen: #C084FC;
+  }
+  [data-theme="light"] {
+    --bg-glass: linear-gradient(135deg, rgba(186, 230, 253, 0.24) 0%, rgba(233, 213, 255, 0.20) 50%, rgba(167, 243, 208, 0.18) 100%);
+    --shell-base: rgba(255, 255, 255, 0.18);
+    --mini-base: rgba(255, 255, 255, 0.08);
+    --bg-panel: rgba(255, 255, 255, 0.14);
+    --text-shadow: 0 1px 4px rgba(255, 255, 255, 0.55);
+    --surface: rgba(0, 0, 0, 0.055);
+    --surface-hover: rgba(0, 0, 0, 0.10);
+    --border: rgba(0, 0, 0, 0.085);
+    --border-hi: rgba(0, 0, 0, 0.18);
+    --text: #111113;
+    --dim: rgba(17, 17, 19, 0.54);
+    --user-bg: rgba(0, 0, 0, 0.08);
+    --ai-bg: rgba(255, 255, 255, 0.72);
+    --code-bg: rgba(0, 0, 0, 0.07);
+    --primary-bg: #111113;
+    --primary-fg: #FFFFFF;
+    --accent: #0284C7;
+    --ok: #059669;
+    --warn: #D97706;
+    --stop: #E11D48;
+    --listen: #7C3AED;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    width: 100%; height: 100%;
+    background: transparent;
+    font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--text);
+    text-shadow: var(--text-shadow);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .frame {
+    width: 100%; height: 100%;
+    padding: 0;
+    background: transparent;
+  }
+  .frame.working .shell {
+    background:
+      radial-gradient(125% 95% at 12% 0%, rgba(56, 189, 248, 0.24), transparent 62%),
+      radial-gradient(110% 90% at 88% 100%, rgba(129, 140, 248, 0.22), transparent 62%),
+      radial-gradient(85% 75% at 50% 50%, rgba(52, 211, 153, 0.14), transparent 68%),
+      var(--bg-glass);
+    box-shadow:
+      inset 0 0 0 1.5px rgba(125, 211, 252, 0.65),
+      inset 0 0 30px rgba(99, 102, 241, 0.22);
+  }
+  .frame.listening .shell {
+    background:
+      radial-gradient(125% 95% at 15% 0%, rgba(192, 132, 252, 0.26), transparent 62%),
+      radial-gradient(110% 90% at 85% 100%, rgba(56, 189, 248, 0.22), transparent 62%),
+      radial-gradient(80% 75% at 52% 45%, rgba(244, 114, 182, 0.14), transparent 68%),
+      var(--bg-glass);
+    box-shadow:
+      inset 0 0 0 1.5px rgba(216, 180, 254, 0.68),
+      inset 0 0 30px rgba(192, 132, 252, 0.22);
+    animation: listenGlow 2.2s ease-in-out infinite;
+  }
+  .frame.stopped .shell {
+    box-shadow:
+      inset 0 0 0 1.5px rgba(251, 113, 133, 0.72),
+      inset 0 0 24px rgba(251, 113, 133, 0.18);
+  }
+  @keyframes listenGlow {
+    0%, 100% {
+      box-shadow:
+        inset 0 0 0 1.5px rgba(216, 180, 254, 0.68),
+        inset 0 0 28px rgba(192, 132, 252, 0.22);
+    }
+    50% {
+      box-shadow:
+        inset 0 0 0 1.5px rgba(125, 211, 252, 0.72),
+        inset 0 0 34px rgba(56, 189, 248, 0.24);
+    }
+  }
+
+  .shell {
+    width: 100%; height: 100%;
+    background:
+      radial-gradient(125% 95% at 12% 0%, rgba(var(--amb-r), var(--amb-g), var(--amb-b), 0.20), transparent 64%),
+      radial-gradient(100% 85% at 88% 12%, rgba(192, 132, 252, 0.15), transparent 60%),
+      radial-gradient(95% 85% at 82% 100%, rgba(52, 211, 153, 0.13), transparent 62%),
+      var(--shell-base);
+    border-radius: 0;
+    box-shadow:
+      inset 0 1px 14px rgba(255, 255, 255, 0.18),
+      inset 0 0 28px rgba(var(--amb-r), var(--amb-g), var(--amb-b), 0.14);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: background .45s ease, box-shadow .45s ease;
+  }
+  .shell.mini-mode {
+    background:
+      radial-gradient(120% 95% at 14% 0%, rgba(var(--amb-r), var(--amb-g), var(--amb-b), 0.16), transparent 62%),
+      radial-gradient(100% 85% at 88% 100%, rgba(192, 132, 252, 0.13), transparent 60%),
+      var(--mini-base);
+    box-shadow:
+      inset 0 1px 12px rgba(255, 255, 255, 0.18),
+      inset 0 0 20px rgba(var(--amb-r), var(--amb-g), var(--amb-b), 0.10);
+  }
+
+  .mini-bubble {
+    display: none;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px 8px 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12.5px;
+    line-height: 1.42;
+    color: var(--text);
+    max-height: 112px;
+    overflow-y: auto;
+    cursor: pointer;
+    animation: msgIn .16s ease-out;
+  }
+  .mini-bubble.open { display: flex; }
+  .mini-bubble-txt { flex: 1; min-width: 0; word-wrap: break-word; }
+  .mini-bubble-txt.status { color: var(--dim); font-size: 12px; }
+  .mini-bubble-close {
+    width: 18px; height: 18px; flex-shrink: 0;
+    border: none; border-radius: 999px;
+    background: var(--surface); color: var(--dim);
+    font-size: 12px; line-height: 18px; text-align: center;
+    cursor: pointer;
+  }
+  .mini-bubble-close:hover { background: var(--surface-hover); color: var(--text); }
+
+  /* Upper Expandable Panel (grows UPWARD above the anchored bottom pill!) */
+  .drawer {
+    display: none;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .drawer.open { display: flex; }
+
+  /* Clean Minimal Header */
+  .hdr {
+    height: 40px;
+    min-height: 40px;
+    padding: 0 10px 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+    cursor: grab;
+  }
+  .hdr:active { cursor: grabbing; }
+  .hdr-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .hdr-title {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .app-pill {
+    display: none;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--dim);
+    font-size: 11px;
+    max-width: 150px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .app-pill.on { display: inline-flex; }
+  .hdr-acts {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    cursor: default;
+  }
+  .hbtn {
+    width: 28px; height: 28px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--dim);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all .14s ease;
+  }
+  .hbtn:hover { background: var(--surface-hover); color: var(--text); }
+  .hbtn.active { background: rgba(192, 132, 252, 0.22); color: var(--listen); }
+  .hbtn svg { width: 14px; height: 14px; stroke-width: 1.9; }
+
+  /* Messages */
+  .msgs {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .msgs::-webkit-scrollbar { width: 4px; }
+  .msgs::-webkit-scrollbar-thumb { background: var(--border-hi); border-radius: 99px; }
+
+  .empty {
+    margin: auto 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .empty-title { font-size: 13px; color: var(--dim); }
+  .quick-row { display: flex; flex-wrap: wrap; gap: 7px; }
+  .qchip {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all .15s;
+  }
+  .qchip:hover { background: var(--surface-hover); border-color: var(--border-hi); transform: translateY(-1px); }
+
+  .msg {
+    max-width: 92%;
+    font-size: 13.5px;
+    line-height: 1.56;
+    user-select: text;
+    word-wrap: break-word;
+    animation: msgIn .18s ease-out;
+    position: relative;
+  }
+  @keyframes msgIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .msg.user {
+    align-self: flex-end;
+    background: var(--user-bg);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 18px;
+    border-bottom-right-radius: 4px;
+    white-space: pre-wrap;
+  }
+  .msg.ai {
+    align-self: flex-start;
+    color: var(--text);
+    background: var(--ai-bg);
+    border: 1px solid var(--border);
+    padding: 9px 30px 9px 14px;
+    border-radius: 18px;
+    border-bottom-left-radius: 5px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    backdrop-filter: blur(8px);
+  }
+  .msg.ai .copy-btn { top: 6px; right: 6px; }
+  .msg.ai code {
+    font-family: "Cascadia Code", "Consolas", monospace;
+    font-size: 12px;
+    background: var(--code-bg);
+    padding: 1.5px 5px;
+    border-radius: 5px;
+  }
+  .file-link {
+    font-family: "Cascadia Code", "Consolas", monospace;
+    font-size: 11.5px;
+    color: var(--accent);
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    padding: 1.5px 7px;
+    border-radius: 6px;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background .14s, border-color .14s;
+  }
+  .file-link:hover { background: var(--surface-hover); border-color: var(--accent); text-decoration: underline; }
+  .msg.ai ul { padding-left: 18px; margin: 4px 0; }
+  .msg.ai li { margin: 2px 0; }
+  .meta-badge {
+    display: inline-block;
+    margin-left: 8px;
+    font-size: 10.5px;
+    color: var(--dim);
+    opacity: 0.78;
+  }
+  .copy-btn {
+    position: absolute;
+    top: 2px; right: 0;
+    width: 22px; height: 22px;
+    border: none; border-radius: 6px;
+    background: transparent;
+    color: var(--dim);
+    cursor: pointer;
+    opacity: 0;
+    display: flex; align-items: center; justify-content: center;
+    transition: opacity .14s, background .14s, color .14s;
+  }
+  .msg.ai:hover .copy-btn { opacity: 1; }
+  .copy-btn:hover { background: var(--surface); color: var(--text); }
+  .copy-btn svg { width: 12px; height: 12px; }
+
+  .msg.status {
+    align-self: flex-start;
+    color: var(--dim);
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pulse-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+    animation: breathe 1s infinite;
+  }
+
+  /* Slash Command Menu */
+  .slash-menu {
+    display: none;
+    flex-direction: column;
+    padding: 6px;
+    gap: 2px;
+    border-top: 1px solid var(--border);
+  }
+  .slash-menu.open { display: flex; }
+  .sitem {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    border-radius: 9px;
+    cursor: pointer;
+    font-size: 12.5px;
+  }
+  .sitem:hover, .sitem.sel { background: var(--surface-hover); }
+  .sitem code { font-family: inherit; font-weight: 600; color: var(--accent); }
+  .sitem span { font-size: 11.5px; color: var(--dim); }
+
+  /* Settings & History Panes */
+  .settings, .hist-pane {
+    display: none;
+    flex-direction: column;
+    gap: 9px;
+    padding: 14px 16px;
+    flex: 1;
+    overflow-y: auto;
+  }
+  .settings.open, .hist-pane.open { display: flex; }
+  .srow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12.5px;
+  }
+  .srow select, .srow input[type="text"] {
+    width: 200px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    color: var(--text);
+    padding: 5px 9px;
+    font-family: inherit;
+    font-size: 12px;
+    outline: none;
+  }
+  .srow select option { background: #1c1c1e; color: #f5f5f7; }
+  .srow input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+  .sactions { display: flex; justify-content: flex-end; gap: 8px; margin-top: auto; padding-top: 6px; }
+  .sbtn {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 550;
+    padding: 6px 14px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .sbtn.primary { background: var(--primary-bg); color: var(--primary-fg); border-color: transparent; }
+
+  .hrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 11px;
+    border-radius: 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  .hinfo { min-width: 0; flex: 1; }
+  .hreq { font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hmeta { font-size: 11px; color: var(--dim); margin-top: 2px; }
+  .hrun {
+    border: 1px solid var(--border);
+    background: var(--surface-hover);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 550;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .hrun:hover { background: var(--primary-bg); color: var(--primary-fg); border-color: transparent; }
+
+  /* Mini Resting Pill (216x44) — clicks open the full bar */
+  .mini {
+    height: 44px;
+    width: 100%;
+    padding: 0 8px 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+  }
+  .mini.hidden { display: none; }
+  .mini-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .mini-label {
+    font-size: 13px;
+    font-weight: 550;
+    letter-spacing: -0.01em;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .mini-dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--ok);
+    flex-shrink: 0;
+  }
+  .mini-dot.guide { background: var(--accent); }
+  .mini-acts { display: flex; align-items: center; gap: 3px; }
+  .bar.hidden { display: none; }
+
+  /* Anchored Bottom Floating Input Bar (54px) */
+  .bar {
+    height: 54px;
+    min-height: 54px;
+    padding: 0 9px 0 13px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: grab;
+  }
+  .bar:active { cursor: grabbing; }
+
+  .emblem {
+    width: 26px; height: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--text);
+    opacity: 0.92;
+    cursor: pointer;
+    transition: transform .2s ease, color .2s ease;
+  }
+  .emblem:hover { transform: scale(1.10); }
+  .emblem svg { width: 19px; height: 19px; }
+  .emblem.working { color: var(--accent); animation: spin 3s linear infinite; }
+  .emblem.listening { color: var(--listen); animation: breathe 1s ease-in-out infinite; }
+  .emblem.paused { color: var(--warn); }
+  .emblem.stopped { color: var(--stop); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes breathe {
+    0%, 100% { transform: scale(0.92); opacity: 0.8; }
+    50% { transform: scale(1.16); opacity: 1; }
+  }
+
+  .input-wrap { flex: 1; display: flex; align-items: center; min-width: 0; cursor: text; }
+  input {
+    width: 100%;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 14.5px;
+    font-weight: 420;
+    letter-spacing: -0.01em;
+    line-height: 22px;
+    user-select: text;
+  }
+  input::placeholder { color: var(--dim); }
+
+  .wave {
+    display: none;
+    align-items: center;
+    gap: 2.5px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: rgba(192, 132, 252, 0.18);
+    flex-shrink: 0;
+  }
+  .wave.on { display: flex; }
+  .wave span {
+    width: 2.5px; height: 5px; border-radius: 99px;
+    background: rgb(var(--amb-r), var(--amb-g), var(--amb-b));
+    box-shadow: 0 0 8px rgba(var(--amb-r), var(--amb-g), var(--amb-b), 0.65);
+    animation: eq 0.6s ease-in-out infinite;
+  }
+  .wave span:nth-child(2) { animation-delay: 0.10s; }
+  .wave span:nth-child(3) { animation-delay: 0.22s; }
+  .wave span:nth-child(4) { animation-delay: 0.34s; }
+  .wave span:nth-child(5) { animation-delay: 0.16s; }
+  @keyframes eq { 0%, 100% { height: 4px; opacity: 0.45; } 50% { height: 14px; opacity: 1; } }
+
+  .mode-pill {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 550;
+    height: 28px;
+    padding: 0 10px 0 8px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: all .15s ease;
+  }
+  .mode-pill:hover { background: var(--surface-hover); border-color: var(--border-hi); }
+  .mode-pill svg { width: 13px; height: 13px; color: var(--ok); }
+  .mode-pill.guide svg { color: var(--accent); }
+  .mode-pill.other svg { color: var(--warn); }
+
+  .actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; cursor: default; }
+  .cbtn {
+    width: 34px; height: 34px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--dim);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all .15s ease;
+  }
+  .cbtn:hover { background: var(--surface); color: var(--text); }
+  .cbtn:active { transform: scale(0.90); }
+  .cbtn svg { width: 16px; height: 16px; stroke-width: 2; }
+  .cbtn.on-listen { background: var(--listen); color: #fff; }
+  .cbtn.primary { background: var(--primary-bg); color: var(--primary-fg); }
+  .cbtn.primary:hover { opacity: 0.88; background: var(--primary-bg); color: var(--primary-fg); }
+  .cbtn.primary.dimmed { background: var(--surface); color: var(--dim); }
+  .cbtn.stop-btn { background: var(--primary-bg); color: var(--primary-fg); }
+  .cbtn.resume-btn { background: var(--ok); color: #052016; }
+</style>
+</head>
+<body>
+<div class="frame" id="frame">
+  <div class="shell mini-mode" id="shell">
+    <!-- Upper Expandable Panel -->
+    <div class="drawer" id="drawer">
+      <div class="hdr" id="dragHdr">
+        <div class="hdr-left">
+          <span class="hdr-title">Ajan</span>
+          <span class="app-pill" id="appPill" title="Aktif pencere"></span>
+        </div>
+        <div class="hdr-acts">
+          <button class="hbtn" id="btnChat" type="button" title="Sürekli dinleme (eller serbest)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/></svg>
+          </button>
+          <button class="hbtn" id="btnHist" type="button" title="Geçmiş & Tekrarla">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          </button>
+          <button class="hbtn" id="btnClearOverlay" type="button" title="Ekrandaki çizimleri temizle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20H7L3 16l9-9 8 8-4 5"/><path d="M6 11l7 7"/></svg>
+          </button>
+          <button class="hbtn" id="btnSettings" type="button" title="Ayarlar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+          <button class="hbtn" id="btnTheme" type="button" title="Koyu / Açık tema">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18z" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <button class="hbtn" id="btnCollapse" type="button" title="Daralt (Esc)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="msgs" id="msgs">
+        <div class="empty" id="emptyState">
+          <div class="empty-title">Ne yapalım? Hızlı komutlar için <b style="color:var(--text)">/</b> yaz:</div>
+          <div class="quick-row" id="quickRow">
+            <button class="qchip" type="button" data-q="/gor">Ekranda ne var?</button>
+            <button class="qchip" type="button" data-q="/oku">Ekranı oku</button>
+            <button class="qchip" type="button" data-q="/vram">VRAM durumu</button>
+            <button class="qchip" type="button" id="qClip">Panoyu özetle</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="hist-pane" id="histPane"></div>
+
+      <div class="settings" id="settingsPane">
+        <div class="srow">
+          <label for="sProvider">Varsayılan model</label>
+          <select id="sProvider">
+            <option value="claude">Claude (Abonelik)</option>
+            <option value="hibrit">Hibrit (Yerel GPU + Claude)</option>
+            <option value="gemini">Gemini (Antigravity)</option>
+            <option value="ollama">Ollama (Yerel)</option>
+            <option value="api">OpenAI Uyumlu API</option>
+            <option value="gemini-api">Gemini REST API</option>
+          </select>
+        </div>
+        <div class="srow">
+          <label for="sWarm">Claude sürecini açık tut (hızlı)</label>
+          <input id="sWarm" type="checkbox" checked />
+        </div>
+        <div class="srow">
+          <label for="sChatAuto">Açılışta sürekli dinleme</label>
+          <input id="sChatAuto" type="checkbox" />
+        </div>
+        <div class="srow">
+          <label for="sWake">Uyandırma sözcüğü</label>
+          <input id="sWake" type="text" placeholder="ör. ajan (boş = kapalı)" />
+        </div>
+        <div class="srow">
+          <label for="sOllama">Ollama modeli</label>
+          <input id="sOllama" type="text" placeholder="qwen3:4b" />
+        </div>
+        <div class="sactions">
+          <button class="sbtn" id="btnVramFree" type="button" title="Ollama modellerini GPU VRAM'den temizle">VRAM Boşalt</button>
+          <button class="sbtn" id="btnRawJson" type="button">JSON</button>
+          <button class="sbtn" id="btnSettingsBack" type="button">Geri</button>
+          <button class="sbtn primary" id="btnSettingsSave" type="button">Kaydet</button>
+        </div>
+      </div>
+
+      <div class="slash-menu" id="slashMenu"></div>
+    </div>
+
+    <!-- Compact Floating Speech Cloud above Mini Pill (never takes over screen) -->
+    <div class="mini-bubble" id="miniBubble" title="Tam sohbeti açmak için tıkla">
+      <div class="mini-bubble-txt" id="miniBubbleTxt"></div>
+      <button class="mini-bubble-close" id="btnMiniBubbleClose" type="button" title="Kapat">×</button>
+    </div>
+
+    <!-- Compact Aesthetic Resting Pill (248x44) -->
+    <div class="mini" id="miniBar" title="Tıkla: Ajan'a sor">
+      <div class="mini-left">
+        <div class="emblem" id="miniEmblem">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+            <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>
+          </svg>
+        </div>
+        <span class="mini-label" id="miniLabel">Ajan</span>
+        <span class="mini-dot" id="miniDot"></span>
+      </div>
+      <div class="mini-acts">
+        <button class="cbtn" id="btnMiniChat" type="button" style="width:28px;height:28px;" title="Sürekli konuşma aç / kapat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" style="width:14px;height:14px;">
+            <path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/>
+          </svg>
+        </button>
+        <button class="cbtn" id="btnMiniMic" type="button" style="width:28px;height:28px;" title="Konuş">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px;">
+            <rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><line x1="12" y1="18" x2="12" y2="22"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Anchored Bottom Skydive Bar (opens when clicked) -->
+    <div class="bar hidden" id="dragBar">
+      <div class="emblem" id="emblem" title="Sohbeti aç / daralt">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+          <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>
+        </svg>
+      </div>
+
+      <div class="input-wrap">
+        <input id="cmd" type="text" placeholder="Ajan'a sor… (komutlar: /)" autocomplete="off" spellcheck="false" />
+      </div>
+
+      <div class="wave" id="wave">
+        <span></span><span></span><span></span><span></span><span></span>
+      </div>
+
+      <button class="mode-pill" id="btnMode" type="button" title="Göster (ekranda işaretle) ↔ Yap (uygula)">
+        <svg id="icMode" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+        </svg>
+        <span id="modeLabel">Yap</span>
+      </button>
+
+      <div class="actions">
+        <button class="cbtn" id="btnMic" type="button" title="Konuş (tıkla ya da basılı tut)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><line x1="12" y1="18" x2="12" y2="22"/>
+          </svg>
+        </button>
+        <button class="cbtn primary dimmed" id="btnMain" type="button" title="Gönder">
+          <svg id="icMain" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const post = (obj) => window.ipc && window.ipc.postMessage(JSON.stringify(obj));
+const $ = (id) => document.getElementById(id);
+
+let state = { status: "ready", mode: "drive", chat_mode: false, dark: true, active_app: "" };
+let viewMode = "mini"; // "mini" (216x44) | "bar" (540x54) | "drawer" (540x410)
+let drawerOpen = false;
+let activeTab = "chat";
+let history = [];
+let histIdx = -1;
+let micDownAt = 0;
+let lastSentAt = 0;
+let clipAction = "";
+let miniMoved = false;
+let miniBubbleTimer = null;
+let miniResizeRaf = 0;
+let lastMiniBubbleH = 0;
+let pendingStatus = null;
+let statusRaf = 0;
+let pendingAmbient = null;
+let ambientRaf = 0;
+let lastAmbKey = "";
+
+function cancelPendingStatus() {
+  if (statusRaf) { cancelAnimationFrame(statusRaf); statusRaf = 0; }
+  pendingStatus = null;
+}
+
+function flushStatus() {
+  statusRaf = 0;
+  const text = pendingStatus;
+  pendingStatus = null;
+  if (!text) return;
+  addMsg("status", text);
+}
+
+function flushAmbient() {
+  ambientRaf = 0;
+  const a = pendingAmbient;
+  pendingAmbient = null;
+  if (!a) return;
+  // Rengi hafif canlandir ki camda ve konusma dalgasinda zengin gorunsun.
+  const boost = (c, avg) => Math.max(40, Math.min(250, Math.round(avg + (c - avg) * 1.45)));
+  const avg = (a.r + a.g + a.b) / 3;
+  const r = boost(a.r, avg), g = boost(a.g, avg), b = boost(a.b, avg);
+  const key = r + "," + g + "," + b;
+  if (key === lastAmbKey) return;
+  lastAmbKey = key;
+  const root = document.documentElement.style;
+  root.setProperty("--amb-r", r);
+  root.setProperty("--amb-g", g);
+  root.setProperty("--amb-b", b);
+}
+
+const SLASH_CMDS = [
+  { cmd: "/ara ", desc: "Yerel semantik dosya/not ara", fill: true },
+  { cmd: "/ac ", desc: "Son aramadaki N. dosyayı aç (ör. /ac 1)", fill: true },
+  { cmd: "/oku", desc: "Ekrandaki metni yerel OCR ile oku" },
+  { cmd: "/gor ", desc: "Ekranı yerel Vision ile yorumla", fill: true },
+  { cmd: "/kirp ", desc: "Ekran bölgesi kırpıp yerel Vision'a sor", fill: true },
+  { cmd: "/dosya ", desc: "PDF/görsel/kod dosyasını analiz et", fill: true },
+  { cmd: "/rehber ", desc: "Adım adım etkileşimli rehber başlat", fill: true },
+  { cmd: "/sonraki", desc: "Aktif rehberde sonraki adıma geç" },
+  { cmd: "/duzenle ", desc: "Klasörü türlere göre düzenle (onizle | geri-al)", fill: true },
+  { cmd: "/gorsel ", desc: "Görsel dönüştür/küçült (png|jpg|kucult)", fill: true },
+  { cmd: "/zaman", desc: "Eylem zaman çizelgesi" },
+  { cmd: "/geri", desc: "Son dosya düzenlemesini geri al" },
+  { cmd: "/makro ", desc: "Geçmiş kaydını kalıcı beceriye çevir", fill: true },
+  { cmd: "/indeksle", desc: "Dosya/not arama indeksini yenile" },
+  { cmd: "/sekmeler", desc: "Açık tarayıcı sekmelerini listele (CDP)" },
+  { cmd: "/youtube ", desc: "YouTube videosunu 5 maddede özetle", fill: true },
+  { cmd: "/sayfa ", desc: "Web sayfasını 5 maddede özetle", fill: true },
+  { cmd: "/beceri", desc: "Kayıtlı görev becerilerini gör/ekle" },
+  { cmd: "/sozluk", desc: "Kişisel ses sözlüğü & otomatik düzeltme" },
+  { cmd: "/panolar", desc: "Son 20 pano geçmişi (geri kopyala)" },
+  { cmd: "/baslangic", desc: "Windows açılışta otomatik başlatma" },
+  { cmd: "/cevir", desc: "Seçili metni anında çevir (TR ↔ EN)" },
+  { cmd: "/ozetle", desc: "Seçili metni 3 maddede özetle" },
+  { cmd: "/acikla", desc: "Seçili metni basitçe açıkla" },
+  { cmd: "/not ", desc: "Not dosyasına hızlı not ekle", fill: true },
+  { cmd: "/rutin", desc: "Çalışma rutinlerini gör/başlat" },
+  { cmd: "/hatirlat ", desc: "Zamanlayıcı/hatırlatıcı kur (ör. 25 dk mola)", fill: true },
+  { cmd: "/vram", desc: "Canlı GPU VRAM ve yüklü modeller" },
+  { cmd: "/vram bosalt", desc: "GPU VRAM'i tek tıkla boşalt" },
+  { cmd: "/sistem", desc: "CPU, RAM, GPU sıcaklık, pil ve disk sağlığı" },
+  { cmd: "/sesnot", desc: "Sesli not kaydet → özetle → not dosyasına ekle" },
+  { cmd: "/goster", desc: "Göster (Rehber) modu — ekranda işaretle" },
+  { cmd: "/yap", desc: "Yap (Sürüş) modu — doğrudan uygula" },
+  { cmd: "/sohbet", desc: "Eller serbest sürekli dinleme" },
+  { cmd: "/gecmis", desc: "Son görevler ve tek tıkla tekrarla" },
+  { cmd: "/pano", desc: "Panodaki metni özetle" },
+  { cmd: "/ayarlar", desc: "Model, hız ve uyandırma ayarları" },
+  { cmd: "/tema", desc: "Koyu / Açık cam teması" },
+  { cmd: "/temizle", desc: "Sohbeti ve çizimleri temizle" },
+  { cmd: "/dur", desc: "Çalışan görevi durdur" },
+];
+
+// Hafif, guvenli Markdown -> HTML (XSS korumali)
+function renderMd(raw) {
+  const esc = raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  let html = esc
+    .replace(/`([A-Za-z]:\\[^`]+)`/g, '<button class="file-link" type="button" data-path="$1" title="Açmak için tıkla">$1</button>')
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  const lines = html.split("\n");
+  let out = "", inUl = false;
+  for (const l of lines) {
+    if (/^\s*[-*•]\s+/.test(l)) {
+      if (!inUl) { out += "<ul>"; inUl = true; }
+      out += "<li>" + l.replace(/^\s*[-*•]\s+/, "") + "</li>";
+    } else {
+      if (inUl) { out += "</ul>"; inUl = false; }
+      out += (out && !out.endsWith("</ul>") ? "<br>" : "") + l;
+    }
+  }
+  if (inUl) out += "</ul>";
+  return out;
+}
+
+// Akici pencere surukleme (WebView2 yakalama gecikmesi olmadan)
+let dragStart = null;
+function attachDrag(el) {
+  el.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.target.closest("button, input, .emblem")) return;
+    dragStart = { x: e.screenX, y: e.screenY };
+    miniMoved = false;
+  });
+}
+attachDrag($("dragBar"));
+attachDrag($("dragHdr"));
+$("miniBar").addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || e.target.closest("button")) return;
+  dragStart = { x: e.screenX, y: e.screenY };
+  miniMoved = false;
+});
+window.addEventListener("mousemove", (e) => {
+  if (!dragStart) return;
+  const dx = e.screenX - dragStart.x;
+  const dy = e.screenY - dragStart.y;
+  if (dx !== 0 || dy !== 0) {
+    miniMoved = true;
+    dragStart = { x: e.screenX, y: e.screenY };
+    post({ type: "move", dx, dy });
+  }
+});
+window.addEventListener("mouseup", () => {
+  if (dragStart) { dragStart = null; post({ type: "move_end" }); }
+  if (micDownAt) {
+    const elapsed = Date.now() - micDownAt;
+    micDownAt = 0;
+    if (elapsed >= 350) post({ type: "mic_hold_end" });
+  }
+});
+
+function setTab(tab) {
+  activeTab = tab;
+  $("msgs").style.display = tab === "chat" ? "flex" : "none";
+  $("settingsPane").classList.toggle("open", tab === "settings");
+  $("histPane").classList.toggle("open", tab === "history");
+  $("btnSettings").classList.toggle("active", tab === "settings");
+  $("btnHist").classList.toggle("active", tab === "history");
+  if (tab !== "chat" && !drawerOpen) setDrawer(true);
+  if (tab === "settings") post({ type: "load_settings" });
+  if (tab === "history") post({ type: "load_history" });
+}
+
+function hideMiniBubble() {
+  if (miniBubbleTimer) { clearTimeout(miniBubbleTimer); miniBubbleTimer = null; }
+  if (miniResizeRaf) { cancelAnimationFrame(miniResizeRaf); miniResizeRaf = 0; }
+  lastMiniBubbleH = 0;
+  $("miniBubble").classList.remove("open");
+  if (viewMode === "mini") post({ type: "resize", width: 248, height: 44 });
+}
+
+function scheduleMiniBubbleResize(force) {
+  if (miniResizeRaf) {
+    if (!force) return;
+    cancelAnimationFrame(miniResizeRaf);
+  }
+  miniResizeRaf = requestAnimationFrame(() => {
+    miniResizeRaf = 0;
+    if (viewMode !== "mini") return;
+    const b = $("miniBubble");
+    if (!b.classList.contains("open")) return;
+    const bh = Math.min(114, Math.max(36, b.scrollHeight + 4));
+    if (force || bh !== lastMiniBubbleH) {
+      lastMiniBubbleH = bh;
+      post({ type: "resize", width: 340, height: 44 + bh });
+    }
+  });
+}
+
+function showMiniBubble(text, isStatus) {
+  if (viewMode !== "mini") return;
+  if (miniBubbleTimer) { clearTimeout(miniBubbleTimer); miniBubbleTimer = null; }
+  const b = $("miniBubble");
+  const t = $("miniBubbleTxt");
+  const wasOpen = b.classList.contains("open");
+  t.className = "mini-bubble-txt" + (isStatus ? " status" : "");
+  if (isStatus) {
+    if (t.textContent !== text) t.textContent = text;
+  } else {
+    t.innerHTML = renderMd(text);
+  }
+  b.classList.add("open");
+  scheduleMiniBubbleResize(!wasOpen || !isStatus);
+  if (!isStatus) {
+    miniBubbleTimer = setTimeout(() => hideMiniBubble(), 14000);
+  }
+}
+
+function setView(mode) {
+  viewMode = mode;
+  drawerOpen = mode === "drawer";
+  if (mode !== "mini") {
+    if (miniBubbleTimer) { clearTimeout(miniBubbleTimer); miniBubbleTimer = null; }
+    if (miniResizeRaf) { cancelAnimationFrame(miniResizeRaf); miniResizeRaf = 0; }
+    lastMiniBubbleH = 0;
+    $("miniBubble").classList.remove("open");
+  }
+  $("shell").classList.toggle("mini-mode", mode === "mini");
+  $("miniBar").classList.toggle("hidden", mode !== "mini");
+  $("dragBar").classList.toggle("hidden", mode === "mini");
+  $("drawer").classList.toggle("open", mode === "drawer");
+  if (mode !== "drawer") {
+    activeTab = "chat";
+    $("settingsPane").classList.remove("open");
+    $("histPane").classList.remove("open");
+    $("msgs").style.display = "flex";
+    $("btnSettings").classList.remove("active");
+    $("btnHist").classList.remove("active");
+    $("slashMenu").classList.remove("open");
+  }
+  if (mode === "mini") {
+    post({ type: "resize", width: 248, height: 44 });
+  } else if (mode === "bar") {
+    post({ type: "resize", width: 540, height: 54 });
+    setTimeout(() => $("cmd").focus(), 30);
+  } else {
+    post({ type: "resize", width: 540, height: 410 });
+  }
+}
+
+function setDrawer(open) {
+  setView(open ? "drawer" : "mini");
+}
+
+function updateSlashMenu() {
+  const v = $("cmd").value.trim().toLowerCase();
+  const menu = $("slashMenu");
+  if (!v.startsWith("/")) { menu.classList.remove("open"); return; }
+  const matches = SLASH_CMDS.filter((c) => c.cmd.startsWith(v));
+  if (!matches.length) { menu.classList.remove("open"); return; }
+  menu.innerHTML = "";
+  matches.slice(0, 5).forEach((c, idx) => {
+    const row = document.createElement("div");
+    row.className = "sitem" + (idx === 0 ? " sel" : "");
+    row.innerHTML = `<code>${c.cmd}</code><span>${c.desc}</span>`;
+    row.onclick = () => {
+      $("cmd").value = c.cmd;
+      if (c.fill) { menu.classList.remove("open"); $("cmd").focus(); updateMainBtn(); }
+      else sendText(c.cmd);
+    };
+    menu.appendChild(row);
+  });
+  menu.classList.add("open");
+  if (!drawerOpen) setDrawer(true);
+}
+
+function addMsg(role, text) {
+  if (!text) return;
+  const empty = $("emptyState");
+  if (empty) empty.style.display = "none";
+  const msgs = $("msgs");
+  if (role === "status") {
+    const last = msgs.lastElementChild;
+    if (last && last.classList.contains("msg") && last.classList.contains("status")) {
+      if (last.lastChild.textContent !== text) {
+        last.lastChild.textContent = text;
+      }
+    } else {
+      const oldSt = msgs.querySelector(".msg.status");
+      if (oldSt) oldSt.remove();
+      const d = document.createElement("div");
+      d.className = "msg status";
+      d.innerHTML = '<span class="pulse-dot"></span><span></span>';
+      d.lastChild.textContent = text;
+      msgs.appendChild(d);
+    }
+  } else {
+    const oldSt = msgs.querySelector(".msg.status");
+    if (oldSt) oldSt.remove();
+    if (role === "ai") {
+      const d = document.createElement("div");
+      d.className = "msg ai";
+      const span = document.createElement("span");
+      span.innerHTML = renderMd(text);
+      d.appendChild(span);
+      if (lastSentAt > 0) {
+        const sec = ((Date.now() - lastSentAt) / 1000).toFixed(1);
+        lastSentAt = 0;
+        const b = document.createElement("span");
+        b.className = "meta-badge";
+        b.textContent = sec + " sn";
+        d.appendChild(b);
+      }
+      const cp = document.createElement("button");
+      cp.className = "copy-btn";
+      cp.title = "Kopyala";
+      cp.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+      cp.onclick = () => navigator.clipboard && navigator.clipboard.writeText(text);
+      d.appendChild(cp);
+      msgs.appendChild(d);
+    } else {
+      const d = document.createElement("div");
+      d.className = "msg " + role;
+      d.textContent = text;
+      msgs.appendChild(d);
+    }
+  }
+  if (viewMode === "mini") {
+    showMiniBubble(text, role === "status");
+  } else if (!drawerOpen) {
+    setDrawer(true);
+  }
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+function updateMainBtn() {
+  const b = $("btnMain");
+  const hasText = $("cmd").value.trim().length > 0;
+  b.className = "cbtn";
+  if (state.status === "stopped") {
+    b.classList.add("resume-btn");
+    b.title = "Devam et";
+    $("icMain").innerHTML = '<polygon points="7 4 19 12 7 20 7 4" fill="currentColor" stroke="none"/>';
+  } else if (state.status === "working") {
+    b.classList.add("stop-btn");
+    b.title = "Durdur (iki kez Esc)";
+    $("icMain").innerHTML = '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>';
+  } else {
+    b.classList.add("primary");
+    if (!hasText) b.classList.add("dimmed");
+    b.title = hasText ? "Gönder (Enter)" : "Yaz ve Enter'a bas";
+    $("icMain").innerHTML = '<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>';
+  }
+}
+
+function sendText(v) {
+  v = (v || "").trim();
+  if (!v) return;
+  $("slashMenu").classList.remove("open");
+  const low = v.toLowerCase();
+  if (low === "/goster" || low === "/göster") { $("cmd").value = ""; post({ type: "mode", mode: "guide" }); updateMainBtn(); return; }
+  if (low === "/yap") { $("cmd").value = ""; post({ type: "mode", mode: "drive" }); updateMainBtn(); return; }
+  if (low === "/sohbet") { $("cmd").value = ""; post({ type: "chat_toggle" }); updateMainBtn(); return; }
+  if (low === "/ayarlar") { $("cmd").value = ""; setTab("settings"); updateMainBtn(); return; }
+  if (low === "/gecmis" || low === "/geçmiş") { $("cmd").value = ""; setTab("history"); updateMainBtn(); return; }
+  if (low === "/tema") { $("cmd").value = ""; post({ type: "toggle_theme" }); updateMainBtn(); return; }
+  if (low === "/pano") { $("cmd").value = ""; clipAction = "özetle"; post({ type: "read_clipboard" }); updateMainBtn(); return; }
+  if (low === "/dur") { $("cmd").value = ""; post({ type: "stop" }); updateMainBtn(); return; }
+  if (low === "/temizle") {
+    cancelPendingStatus();
+    $("cmd").value = "";
+    $("msgs").querySelectorAll(".msg").forEach((n) => n.remove());
+    const empty = $("emptyState");
+    if (empty) empty.style.display = "flex";
+    post({ type: "clear_overlay" });
+    post({ type: "clear_chat" });
+    setDrawer(false);
+    updateMainBtn();
+    return;
+  }
+  cancelPendingStatus();
+  if (activeTab !== "chat") setTab("chat");
+  history.push(v);
+  histIdx = history.length;
+  lastSentAt = Date.now();
+  $("cmd").value = "";
+  addMsg("user", v);
+  updateMainBtn();
+  post({ type: "command", text: v });
+}
+
+$("btnMiniBubbleClose").addEventListener("click", (e) => {
+  e.stopPropagation();
+  hideMiniBubble();
+});
+$("miniBubble").addEventListener("click", (e) => {
+  if (e.target.closest("button")) return;
+  setView("drawer");
+});
+$("miniBar").addEventListener("click", (e) => {
+  if (miniMoved || e.target.closest("button")) return;
+  setView("bar");
+});
+$("btnMiniChat").addEventListener("click", (e) => {
+  e.stopPropagation();
+  post({ type: "chat_toggle" });
+});
+$("btnMiniMic").addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  e.stopPropagation();
+  if (state.status === "listening") { micDownAt = 0; post({ type: "mic_toggle" }); return; }
+  micDownAt = Date.now();
+  post({ type: "mic_hold_start" });
+});
+
+$("emblem").addEventListener("click", () => setView(drawerOpen ? "mini" : "drawer"));
+$("btnCollapse").addEventListener("click", () => setView("mini"));
+$("btnMode").addEventListener("click", () => post({ type: "mode", mode: state.mode === "drive" ? "guide" : "drive" }));
+$("btnChat").addEventListener("click", () => post({ type: "chat_toggle" }));
+$("btnHist").addEventListener("click", () => setTab(activeTab === "history" ? "chat" : "history"));
+$("btnClearOverlay").addEventListener("click", () => post({ type: "clear_overlay" }));
+$("btnSettings").addEventListener("click", () => setTab(activeTab === "settings" ? "chat" : "settings"));
+$("btnTheme").addEventListener("click", () => post({ type: "toggle_theme" }));
+$("btnSettingsBack").addEventListener("click", () => setTab("chat"));
+$("btnRawJson").addEventListener("click", () => post({ type: "settings" }));
+$("btnVramFree").addEventListener("click", () => { setTab("chat"); sendText("/vram bosalt"); });
+$("btnSettingsSave").addEventListener("click", () => {
+  const wake = $("sWake").value.trim();
+  const ollama = $("sOllama").value.trim() || "qwen3:4b";
+  post({
+    type: "save_settings",
+    data: {
+      saglayici: $("sProvider").value,
+      claude_acik_tut: $("sWarm").checked,
+      sohbet_modu: $("sChatAuto").checked,
+      uyandirma: wake ? wake : null,
+      ollama_model: ollama,
+    },
+  });
+  setTab("chat");
+});
+
+document.querySelectorAll(".qchip[data-q]").forEach((el) => {
+  el.addEventListener("click", () => sendText(el.getAttribute("data-q")));
+});
+$("msgs").addEventListener("click", (e) => {
+  const btn = e.target.closest(".file-link");
+  if (btn && btn.dataset.path) {
+    post({ type: "open_file", path: btn.dataset.path });
+  }
+});
+$("qClip").addEventListener("click", () => { clipAction = "özetle"; post({ type: "read_clipboard" }); });
+
+$("btnMic").addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  if (state.status === "listening") { micDownAt = 0; post({ type: "mic_toggle" }); return; }
+  micDownAt = Date.now();
+  post({ type: "mic_hold_start" });
+});
+
+$("btnMain").addEventListener("click", () => {
+  if (state.status === "stopped") post({ type: "resume" });
+  else if (state.status === "working") post({ type: "stop" });
+  else sendText($("cmd").value);
+});
+
+$("cmd").addEventListener("input", () => { updateMainBtn(); updateSlashMenu(); });
+window.addEventListener("dragover", (e) => { e.preventDefault(); });
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  const txt = e.dataTransfer && e.dataTransfer.getData("text/plain");
+  const yol = (f && f.path) || (txt && /^[A-Za-z]:\\/.test(txt.trim()) ? txt.trim() : "");
+  if (yol) {
+    if (viewMode === "mini") setView("bar");
+    $("cmd").value = `/dosya "${yol}" `;
+    $("cmd").focus();
+    updateMainBtn();
+  }
+});
+$("cmd").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); sendText($("cmd").value); }
+  else if (e.key === "Escape") { e.preventDefault(); if (viewMode !== "mini") setView("mini"); else post({ type: "hide" }); }
+  else if (e.key === "ArrowUp" && history.length) {
+    e.preventDefault();
+    histIdx = Math.max(0, histIdx - 1);
+    $("cmd").value = history[histIdx] || "";
+    updateMainBtn();
+  } else if (e.key === "ArrowDown" && history.length) {
+    e.preventDefault();
+    histIdx = Math.min(history.length, histIdx + 1);
+    $("cmd").value = history[histIdx] || "";
+    updateMainBtn();
+  }
+});
+
+window.ajanState = function(s) {
+  state = Object.assign(state, s);
+  document.documentElement.setAttribute("data-theme", state.dark ? "dark" : "light");
+  $("frame").className = "frame " + state.status;
+  $("emblem").className = "emblem " + state.status;
+  $("miniEmblem").className = "emblem " + state.status;
+  $("btnMiniMic").classList.toggle("on-listen", state.status === "listening");
+  $("btnMiniChat").classList.toggle("active", !!state.chat_mode);
+  $("btnMiniChat").style.color = state.chat_mode ? "var(--accent)" : "";
+  $("btnMiniChat").style.background = state.chat_mode ? "rgba(56, 189, 248, 0.22)" : "";
+  $("miniDot").className = "mini-dot" + (state.mode === "guide" ? " guide" : "");
+  $("miniLabel").textContent =
+    state.status === "listening" ? "Dinliyorum…" :
+    state.status === "working" ? "Çalışıyor…" : "Ajan";
+  $("wave").classList.toggle("on", state.status === "listening");
+  $("btnMic").classList.toggle("on-listen", state.status === "listening");
+  $("btnChat").classList.toggle("active", !!state.chat_mode);
+
+  const mp = $("btnMode");
+  mp.className = "mode-pill" + (state.mode === "guide" ? " guide" : (state.mode !== "drive" ? " other" : ""));
+  $("modeLabel").textContent =
+    state.mode === "guide" ? "Göster" :
+    state.mode === "dry" ? "Deneme" :
+    state.mode === "bg" ? "Arka" : "Yap";
+  $("icMode").innerHTML = state.mode === "guide"
+    ? '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'
+    : '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>';
+
+  const ap = $("appPill");
+  if (state.active_app) { ap.textContent = state.active_app; ap.classList.add("on"); }
+  else { ap.classList.remove("on"); }
+
+  if (Array.isArray(state.chips) && state.chips.length) {
+    const row = $("quickRow");
+    if (row) {
+      row.innerHTML = "";
+      state.chips.forEach((c) => {
+        const btn = document.createElement("button");
+        btn.className = "qchip";
+        btn.type = "button";
+        btn.textContent = c.etiket;
+        btn.onclick = () => {
+          if (c.komut.endsWith(" ")) {
+            $("cmd").value = c.komut;
+            $("cmd").focus();
+            updateMainBtn();
+          } else if (c.komut === "/pano") {
+            clipAction = "özetle";
+            post({ type: "read_clipboard" });
+          } else {
+            sendText(c.komut);
+          }
+        };
+        row.appendChild(btn);
+      });
+    }
+  }
+
+  $("cmd").placeholder = state.status === "working"
+    ? "Yönlendirmek için yaz…"
+    : (state.mode === "guide" ? "Neyi göstereyim?…" : "Ajan'a sor… (komutlar: /)");
+  updateMainBtn();
+};
+
+window.ajanSay = function(text, isFinal) {
+  if (!text) return;
+  if (text.startsWith("Duydum: ")) {
+    cancelPendingStatus();
+    lastSentAt = Date.now();
+    addMsg("user", text.slice(8));
+  } else if (isFinal) {
+    cancelPendingStatus();
+    addMsg("ai", text);
+  } else {
+    pendingStatus = text;
+    if (!statusRaf) statusRaf = requestAnimationFrame(flushStatus);
+  }
+};
+
+window.ajanSettings = function(a) {
+  if (!a) return;
+  $("sProvider").value = a.saglayici || "claude";
+  $("sWarm").checked = a.claude_acik_tut !== false;
+  $("sChatAuto").checked = !!a.sohbet_modu;
+  $("sWake").value = a.uyandirma || "";
+  $("sOllama").value = a.ollama_model || "qwen3:4b";
+};
+
+window.ajanHistory = function(items) {
+  const pane = $("histPane");
+  pane.innerHTML = "";
+  if (!items || !items.length) {
+    pane.innerHTML = '<div class="empty-title" style="margin:auto;text-align:center;">Henüz kayıtlı görev yok.</div>';
+    return;
+  }
+  items.forEach((it) => {
+    const row = document.createElement("div");
+    row.className = "hrow";
+    const info = document.createElement("div");
+    info.className = "hinfo";
+    const req = document.createElement("div");
+    req.className = "hreq";
+    req.textContent = it.istek || "(eylem)";
+    const meta = document.createElement("div");
+    meta.className = "hmeta";
+    meta.textContent = `${it.tur || "model"} · ${((it.sure_ms || 0) / 1000).toFixed(1)} sn · ${it.sonuc || ""}`;
+    info.appendChild(req);
+    info.appendChild(meta);
+    const btn = document.createElement("button");
+    btn.className = "hrun";
+    btn.textContent = "Tekrarla";
+    btn.onclick = () => {
+      if (it.istek && it.istek !== "[gizlendi]") { setTab("chat"); sendText(it.istek); }
+    };
+    row.appendChild(info);
+    row.appendChild(btn);
+    pane.appendChild(row);
+  });
+};
+
+window.ajanClipboard = function(text) {
+  const t = (text || "").trim();
+  if (!t) { addMsg("ai", "Panoda metin yok."); return; }
+  const kes = t.length > 1500 ? t.slice(0, 1500) + "…" : t;
+  sendText(`Panodaki şu metni kısaca ${clipAction || "özetle"}:\n"${kes}"`);
+};
+
+window.ajanAmbient = function(a) {
+  if (!a) return;
+  pendingAmbient = a;
+  if (!ambientRaf) ambientRaf = requestAnimationFrame(flushAmbient);
+};
+
+window.ajanFocus = function() {
+  if (viewMode !== "mini") $("cmd").focus();
+};
+</script>
+</body>
+</html>

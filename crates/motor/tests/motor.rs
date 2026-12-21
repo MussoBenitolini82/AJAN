@@ -1,0 +1,798 @@
+mod ortam;
+use motor::*;
+use ortak::*;
+use ortam::*;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::time::Duration;
+
+fn stale(o: &ActOutcome, i: usize) -> bool {
+    matches!(err(o, i), Error::Stale(_))
+}
+fn blocked(o: &ActOutcome, i: usize) -> bool {
+    matches!(err(o, i), Error::Blocked(_))
+}
+fn typed(s: &str) -> Action {
+    Action::Type { text: s.into() }
+}
+fn press(s: &str) -> Action {
+    Action::Key { combo: s.into() }
+}
+
+#[test]
+fn ogeyle_basar_ve_yeni_ekran_dondurur() {
+    let k = kit(Mode::Drive);
+    let o = k.go(vec![click(1), click(2)]);
+    assert!(o.ok(), "{o:?}");
+    assert_eq!(k.fake.sent(), ["oge Kaydet Invoke -", "tik 60,60 Left 1"]);
+    let n = o.observation.unwrap();
+    assert!(n.id == 2 && n.frame.is_some() && !n.unchanged);
+    assert_eq!(k.fake.with(|w| (w.active.clone(), w.released)), (vec![true, false], 0));
+}
+
+#[test]
+fn durulma_ust_siniri() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.animate = true);
+    let o = k.go(vec![click(1)]);
+    assert!(o.ok() && (350..900).contains(&o.settle_ms), "{}", o.settle_ms);
+}
+
+#[test]
+fn kullanici_ortada_durdurur() {
+    let k = kit(Mode::Drive);
+    let s = k.stop.clone();
+    k.fake.with(|w| w.on_send = Some(Box::new(move |_| s.stop())));
+    let o = k.go(vec![click(1), click(2), click(2)]);
+    assert_eq!(o.steps[0].status, StepStatus::Done);
+    assert_eq!(err(&o, 1), &Error::Stopped);
+    assert_eq!(o.steps[2].status, StepStatus::Skipped);
+    assert_eq!(k.fake.sent().len(), 1);
+    assert!(o.observation.is_none());
+    assert_eq!(k.fake.with(|w| (w.released, *w.active.last().unwrap())), (1, false));
+    // Durdurulmusken bakis yok; devam ettirilince eski id gecersiz.
+    assert!(matches!(k.engine.observe(&ObserveOptions::default()), Err(Error::Stopped)));
+    k.stop.resume_by_user();
+    assert!(stale(&k.engine.act(Some(1), vec![click(1)]), 0));
+}
+
+#[test]
+fn kisa_duraklama_da_partiyi_bitirir() {
+    let k = kit(Mode::Drive);
+    let s = k.stop.clone();
+    k.fake.with(|w| {
+        w.on_send = Some(Box::new(move |_| {
+            s.pause();
+            s.clear_pause();
+        }))
+    });
+    assert_eq!(err(&k.go(vec![click(1), click(2)]), 1), &Error::Paused);
+    assert_eq!(k.fake.sent().len(), 1);
+}
+
+#[test]
+fn bekleme_durdurulur() {
+    let k = kit(Mode::Drive);
+    let s = k.stop.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        s.stop();
+    });
+    let o = k.engine.act(None, vec![Action::Wait { ms: 5000 }]);
+    t.join().unwrap();
+    assert_eq!(err(&o, 0), &Error::Stopped);
+    assert!(o.total_ms < 4000, "{}", o.total_ms);
+}
+
+#[test]
+fn eski_ve_bilinmeyen_id() {
+    let k = kit(Mode::Drive);
+    let a = k.look().id;
+    let b = k.look().id;
+    assert!(b > a);
+    for id in [Some(a), Some(99), None] {
+        let o = k.engine.act(id, vec![Action::Wait { ms: 0 }, typed("x")]);
+        assert!(stale(&o, 1) && o.steps[0].status == StepStatus::Skipped);
+        assert!(o.observation.is_some(), "yeni ekran ayni cevapta");
+    }
+    assert!(k.fake.sent().is_empty());
+}
+
+#[test]
+fn id_istemeyenler() {
+    let k = kit(Mode::Drive);
+    let o = k.engine.act(
+        None,
+        vec![
+            Action::OpenApp { name: "hesap".into() },
+            Action::OpenUrl { url: "https://a.b".into() },
+            Action::FocusWindow { hwnd: 2 },
+        ],
+    );
+    assert!(o.ok());
+    assert_eq!(k.fake.sent(), ["ac hesap", "adres https://a.b", "one 2"]);
+    assert_eq!(o.observation.unwrap().window.unwrap().hwnd, 2);
+}
+
+#[test]
+fn bakis_ile_eylem_arasinda_degisim() {
+    type Change = fn(&mut World);
+    let cases: [(Change, Action); 10] = [
+        (|w| w.front = Some(2), click(1)),
+        (|w| w.front = None, typed("x")),
+        (|w| w.win(1).pid += 1, click(1)),
+        (|w| w.win(1).start_time += 1, click(1)),
+        (|w| w.windows.clear(), click(1)),
+        (|w| w.elements.clear(), click(1)),
+        (|w| w.elements[0].name = "Sil".into(), click(1)),
+        // Pencere kaydi: nokta artik baska yeri gosterir.
+        (|w| w.win(1).rect.x += 5, point(20, 60)),
+        // Noktadaki oge kaydi.
+        (|w| w.elements[1].rect.y += 300, point(20, 60)),
+        // Araya baska uygulamanin penceresi girdi (odak almadan).
+        (|w| w.windows.reverse(), point(20, 60)),
+    ];
+    for (i, (change, a)) in cases.into_iter().enumerate() {
+        let k = kit(Mode::Drive);
+        let id = k.look().id;
+        k.fake.with(change);
+        let o = k.engine.act(Some(id), vec![a]);
+        assert!(stale(&o, 0), "{i}: {o:?}");
+        assert!(k.fake.sent().is_empty(), "{i}");
+    }
+}
+
+#[test]
+fn oge_canli_yerinden_tiklanir() {
+    let k = kit(Mode::Drive);
+    let id = k.look().id;
+    k.fake.with(|w| w.elements[1].rect.x = 300);
+    assert!(k.engine.act(Some(id), vec![click(2)]).ok());
+    assert_eq!(k.fake.sent(), ["tik 350,60 Left 1"]);
+}
+
+#[test]
+fn devre_disi_oge() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.elements[0].enabled = false);
+    assert!(matches!(err(&k.go(vec![click(1)]), 0), Error::Unsupported(_)));
+    assert!(k.fake.sent().is_empty());
+}
+
+#[test]
+fn nokta_pencere_disinda() {
+    let k = kit(Mode::Drive);
+    assert!(stale(&k.go(vec![point(1000, 5)]), 0));
+    assert!(stale(&k.go(vec![Action::Drag { from: (20, 60), to: (-1, 5) }]), 0));
+    assert!(stale(&k.go(vec![Action::Scroll { dx: 0, dy: 1, at: Some((5000, 5)) }]), 0));
+    assert!(k.fake.sent().is_empty());
+}
+
+#[test]
+fn nokta_altindaki_oge_riske_girer() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.elements[1].name = "Sil".into());
+    assert!(blocked(&k.go(vec![point(20, 60)]), 0));
+    assert!(blocked(&k.go(vec![click(2)]), 0));
+    // Suruklemenin birakildigi yer de sayilir.
+    assert!(blocked(&k.go(vec![Action::Drag { from: (500, 500), to: (20, 60) }]), 0));
+    // Odaktaki parola alani.
+    k.fake.with(|w| {
+        let mut e = w.elements[2].clone();
+        e.password = true;
+        w.focused = Some(e);
+    });
+    assert!(blocked(&k.go(vec![typed("x")]), 0));
+    assert!(k.fake.sent().is_empty());
+}
+
+fn confirm_kit() -> Kit {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.elements[0].name = "Onayli".into());
+    k
+}
+
+#[test]
+fn onay_verilir() {
+    let k = confirm_kit();
+    let s = k.stop.clone();
+    // Gercek nobet gibi: fare yalniz `active` iken duraklatir; soru acikken kapali olmali.
+    k.fake.with(|w| {
+        w.on_confirm = Some(Box::new(move |w| {
+            if *w.active.last().unwrap() {
+                s.pause();
+            }
+        }))
+    });
+    let o = k.go(vec![click(1), click(2)]);
+    assert!(o.ok(), "{o:?}");
+    assert_eq!(k.fake.with(|w| w.active.clone()), [true, false, true, false]);
+    let q = k.fake.with(|w| w.asked.clone());
+    assert_eq!(q.len(), 1);
+    for part in ["notepad.exe", "\"Not\"", "\"Onayli\" düğmesi", "sol düğmeyle tıklanacak", "kaydetme"] {
+        assert!(q[0].detail.contains(part), "{}", q[0].detail);
+    }
+}
+
+#[test]
+fn onay_reddi() {
+    let k = confirm_kit();
+    k.fake.with(|w| w.approve = false);
+    let o = k.go(vec![click(1), click(2)]);
+    assert_eq!(err(&o, 0), &Error::Denied);
+    assert_eq!(o.steps[1].status, StepStatus::Skipped);
+    assert!(k.fake.sent().is_empty() && o.observation.is_none());
+    // Hicbir sey degismedi: id gecerli kalir.
+    assert!(k.engine.act(Some(1), vec![click(2)]).ok());
+}
+
+#[test]
+fn onay_acikken_ekran_degisir() {
+    type Change = fn(&mut World);
+    let cases: [Change; 7] = [
+        |w| w.front = Some(2),
+        |w| w.win(1).title = "Baska sekme".into(),
+        |w| w.win(1).pid += 1,
+        |w| w.win(1).elevated = true,
+        |w| w.elements.clear(),
+        |w| w.elements[0].name = "Sil".into(),
+        |w| w.elements[0].acts.clear(),
+    ];
+    for (i, c) in cases.into_iter().enumerate() {
+        let k = confirm_kit();
+        k.fake.with(|w| w.on_confirm = Some(Box::new(c)));
+        let o = k.go(vec![click(1)]);
+        assert!(stale(&o, 0) || blocked(&o, 0), "{i}: {o:?}");
+        assert!(k.fake.sent().is_empty(), "{i}");
+        assert_eq!(k.fake.with(|w| w.asked.len()), 1, "{i}");
+    }
+}
+
+#[test]
+fn bilinmeyen_noktada_pikseller_degisirse_onay_duser() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.on_confirm = Some(Box::new(|w| w.hash += 1)));
+    assert!(stale(&k.go(vec![point(500, 500)]), 0));
+    assert!(k.fake.sent().is_empty());
+    assert!(k.go(vec![point(500, 500)]).ok());
+}
+
+#[test]
+fn onay_acikken_durdurma_ve_iptal() {
+    let k = confirm_kit();
+    let s = k.stop.clone();
+    k.fake.with(|w| {
+        w.confirm_blocks = true;
+        w.on_confirm = Some(Box::new(move |_| s.stop()));
+    });
+    let o = k.go(vec![click(1)]);
+    assert!(err(&o, 0) == &Error::Stopped && o.total_ms < 2000);
+    assert!(k.fake.sent().is_empty());
+
+    let k = confirm_kit();
+    let id = k.look().id;
+    let opts = ActOptions::default();
+    let c = opts.cancel.clone();
+    k.fake.with(|w| {
+        w.confirm_blocks = true;
+        w.on_confirm = Some(Box::new(move |_| c.cancel()));
+    });
+    let o = k.engine.act_with(Some(id), vec![click(1)], &opts);
+    assert!(blocked(&o, 0) && o.total_ms < 2000);
+    assert!(k.fake.sent().is_empty());
+}
+
+#[test]
+fn invoke_belirsizse_tekrar_tiklanmaz() {
+    for e in [Error::Timeout, Error::Os("x".into()), Error::Stale("x".into())] {
+        let k = kit(Mode::Drive);
+        k.fake.with(|w| w.act_error = Some(e.clone()));
+        let o = k.go(vec![click(1), click(2)]);
+        assert_eq!(err(&o, 0), &e);
+        assert_eq!(k.fake.sent(), ["denendi Invoke"]);
+        assert_eq!(o.steps[0].message.contains("belirsiz"), !matches!(e, Error::Stale(_)));
+    }
+    // Desteklenmiyor = hic yapilmadi: fareyle surer.
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.act_error = Some(Error::Unsupported("x".into())));
+    assert!(k.go(vec![click(1)]).ok());
+    assert_eq!(k.fake.sent(), ["denendi Invoke", "tik 60,20 Left 1"]);
+}
+
+#[test]
+fn yonetici_penceresi() {
+    for mode in [Mode::Drive, Mode::Guide, Mode::DryRun] {
+        let k = kit(mode);
+        k.fake.with(|w| w.win(1).elevated = true);
+        let o = k.go(vec![click(1)]);
+        assert!(blocked(&o, 0) && o.steps[0].message.contains("yonetici"));
+        k.fake.with(|w| w.win(2).elevated = true);
+        assert!(blocked(&k.go(vec![Action::FocusWindow { hwnd: 2 }]), 0));
+        assert!(k.fake.sent().is_empty());
+    }
+}
+
+#[test]
+fn deneme_ve_rehber_hicbir_sey_gondermez() {
+    for mode in [Mode::DryRun, Mode::Guide] {
+        let k = kit(mode);
+        k.fake.with(|w| w.elements[0].name = "Onayli".into());
+        let o = k.go(vec![
+            click(1),
+            click(2),
+            point(20, 60),
+            Action::SetText { no: 4, text: "a".into() },
+            typed("b"),
+            press("enter"),
+            Action::Scroll { dx: 0, dy: 1, at: None },
+            Action::Drag { from: (20, 60), to: (30, 60) },
+            Action::OpenApp { name: "x".into() },
+            Action::OpenUrl { url: "https://x.y".into() },
+            Action::FocusWindow { hwnd: 2 },
+        ]);
+        assert!(o.steps.iter().all(|s| s.status == StepStatus::Planned), "{o:?}");
+        assert!(o.steps[0].message.contains("onay gerekir"));
+        let n = k.fake.with(|w| (w.sent.len(), w.asked.len(), w.released, w.active.len()));
+        assert_eq!(n, (0, 0, 0, 0));
+        assert!(o.observation.is_none());
+        // Engellenecek sey denemede de engelli gorunur.
+        k.fake.with(|w| w.elements[0].name = "Sil".into());
+        assert!(blocked(&k.go(vec![click(1)]), 0));
+    }
+}
+
+fn only(mode: Mode) -> Kit {
+    kit_cfg(Config { only_app: Some("Notepad".into()), ..config(mode) })
+}
+
+#[test]
+fn tek_uygulama_sizdirmaz() {
+    let k = only(Mode::Drive);
+    k.fake.with(|w| w.front = Some(2));
+    assert_eq!(k.look().window.unwrap().hwnd, 1);
+    assert!(k.engine.windows().unwrap().iter().all(|w| w.hwnd == 1));
+    let opt = ObserveOptions { window: Some(2), ..Default::default() };
+    let e = k.engine.observe(&opt).unwrap_err().to_string();
+    assert!(!e.contains("gizli") && !e.contains("Banka"));
+    for a in [
+        Action::FocusWindow { hwnd: 2 },
+        Action::OpenApp { name: "gizli".into() },
+        Action::OpenUrl { url: "https://x.y".into() },
+        click(1), // pencere onde degil
+    ] {
+        assert!(!k.go(vec![a]).ok());
+    }
+    k.fake.with(|w| w.front = Some(1));
+    for c in ["win+r", "alt+tab", "Ctrl + Esc"] {
+        assert!(blocked(&k.go(vec![press(c)]), 0));
+    }
+    assert!(k.fake.sent().is_empty());
+    assert!(k.go(vec![Action::OpenApp { name: "notepad.exe".into() }]).ok());
+    // Uygulama kapaninca monitore dusulmez.
+    let n = k.look().id;
+    k.fake.with(|w| w.windows.remove(0));
+    assert!(k.engine.act(Some(n), vec![click(1)]).observation.is_none());
+    assert!(k.engine.act(None, vec![Action::Wait { ms: 0 }]).observation.is_none());
+    assert!(matches!(k.engine.observe(&ObserveOptions::default()), Err(Error::NotFound(_))));
+    k.fake.with(|w| {
+        assert!(w.captured.iter().all(|t| matches!(t, Target::Window(x) if x.hwnd == 1)));
+        assert!(w.listed.iter().all(|h| *h == 1));
+    });
+}
+
+#[test]
+fn kendi_penceremiz_hedef_olamaz() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.win(1).pid = std::process::id());
+    assert_eq!(k.look().window.unwrap().hwnd, 2);
+    assert!(!k.go(vec![Action::FocusWindow { hwnd: 1 }]).ok());
+    assert!(k.fake.sent().is_empty());
+}
+
+#[test]
+fn arka_plan_yalniz_oge_eylemi() {
+    let k = only(Mode::Background);
+    k.fake.with(|w| w.front = Some(2));
+    assert!(k.go(vec![click(1), Action::SetText { no: 3, text: "Ali".into() }]).ok());
+    assert_eq!(k.fake.sent(), ["oge Kaydet Invoke -", "oge Ad SetValue Ali"]);
+    for a in [
+        click(2),
+        point(20, 60),
+        Action::ClickElement { no: 1, button: Button::Right, count: 1 },
+        Action::SetText { no: 4, text: "x".into() },
+        typed("x"),
+        press("enter"),
+        Action::Scroll { dx: 0, dy: 1, at: None },
+        Action::Drag { from: (20, 60), to: (30, 60) },
+        Action::FocusWindow { hwnd: 1 },
+        Action::OpenApp { name: "notepad".into() },
+    ] {
+        assert!(matches!(err(&k.go(vec![a]), 0), Error::Unsupported(_)));
+    }
+    assert_eq!(k.fake.sent().len(), 2);
+    k.fake.with(|w| w.act_error = Some(Error::Unsupported("x".into())));
+    assert!(!k.go(vec![click(1)]).ok());
+    assert_eq!(k.fake.sent().last().unwrap(), "denendi Invoke");
+    // Secili uygulama yoksa arka plan calismaz.
+    assert!(blocked(&kit(Mode::Background).go(vec![click(1)]), 0));
+}
+
+#[test]
+fn alan_yazma_ve_uzun_metin() {
+    let k = kit(Mode::Drive);
+    assert!(k.go(vec![Action::SetText { no: 4, text: "yeni".into() }]).ok());
+    assert_eq!(k.fake.sent(), ["oge Eski Focus -", "tus ctrl+a", "yaz yeni"]);
+
+    // Uzun metin yazilirken pencere degisirse kalani gitmez.
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.on_send = Some(Box::new(|w| w.front = Some(2))));
+    let o = k.go(vec![typed(&"ş".repeat(600))]);
+    assert!(stale(&o, 0) && o.steps[0].message.contains("500/600"));
+    assert_eq!(k.fake.sent().len(), 1);
+}
+
+#[test]
+fn olcekli_ve_eksi_kokenli_koordinat() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| {
+        w.win(1).rect = Rect { x: -1920, y: -200, w: 1920, h: 1080 };
+        w.size = (960, 540);
+        w.elements[1].rect = Rect { x: -1900, y: -190, w: 50, h: 50 };
+    });
+    let o = k.look();
+    let at = |x, y| k.engine.image_to_screen(o.id, x, y);
+    assert_eq!(at(0, 0), Ok((-1919, -199)));
+    assert_eq!(at(959, 539), Ok((-1, 879)));
+    assert!(at(960, 0).is_err() && at(-1, 0).is_err() && at(i64::MAX, 0).is_err());
+    assert!(k.engine.image_to_screen(o.id + 1, 0, 0).is_err());
+    let v = o.view.unwrap();
+    assert_eq!(v.to_image(o.elements[1].rect), Rect { x: 10, y: 5, w: 25, h: 25 });
+    let (x, y) = at(20, 20).unwrap();
+    assert!(k.engine.act(Some(o.id), vec![point(x, y)]).ok());
+    assert_eq!(k.fake.sent(), [format!("tik {x},{y} Left 1")]);
+}
+
+#[test]
+fn degismeyen_goruntu_gonderilmez() {
+    let k = kit(Mode::Drive);
+    let see = |previous_id, image, max_edge| {
+        k.engine.observe(&ObserveOptions { previous_id, image, window: None, max_edge }).unwrap()
+    };
+    let a = see(None, true, None);
+    let b = see(Some(a.id), true, None);
+    assert!(b.unchanged && b.frame.is_none() && b.view.is_some());
+    // Boyut farkliysa ya da model goruntuyu hic almadiysa "degismedi" denmez.
+    let c = see(Some(b.id), true, Some(500));
+    assert!(!c.unchanged && c.frame.is_some());
+    let d = see(None, false, None);
+    assert!(d.frame.is_none() && see(Some(d.id), true, None).frame.is_some());
+    k.fake.with(|w| w.hash += 1);
+    assert!(see(Some(b.id), true, None).frame.is_some());
+}
+
+#[test]
+fn panikte_birakir() {
+    let k = kit(Mode::Drive);
+    let id = k.look().id;
+    k.fake.with(|w| w.panic_on_send = true);
+    assert!(catch_unwind(AssertUnwindSafe(|| k.engine.act(Some(id), vec![click(2)]))).is_err());
+    assert_eq!(k.fake.with(|w| (w.active.clone(), w.released)), (vec![true, false], 1));
+    k.fake.with(|w| w.panic_on_send = false);
+    assert!(!k.engine.status().busy);
+    // Panikte gonderilen bilinmez: eski id ile devam edilemez.
+    assert!(stale(&k.engine.act(Some(id), vec![click(2)]), 0));
+    assert!(k.go(vec![click(2)]).ok());
+}
+
+#[test]
+fn sinirlar() {
+    let k = kit(Mode::Drive);
+    for a in [
+        Action::ClickElement { no: 1, button: Button::Left, count: 0 },
+        typed(&"a".repeat(MAX_TEXT + 1)),
+        press("\n"),
+        Action::Scroll { dx: 0, dy: i32::MIN, at: None },
+        Action::OpenUrl { url: "file:///c:/x".into() },
+        Action::OpenUrl { url: "javascript:1".into() },
+        Action::Wait { ms: MAX_WAIT_MS + 1 },
+    ] {
+        // Gecersiz son adim, ilk adimi da durdurur.
+        assert!(matches!(err(&k.go(vec![click(1), a]), 1), Error::Unsupported(_)));
+    }
+    assert!(!k.go(vec![Action::Wait { ms: 0 }; MAX_ACTIONS + 1]).ok());
+    assert!(k.go(vec![]).steps.is_empty());
+    assert!(k.fake.sent().is_empty());
+}
+
+#[test]
+fn gunluk_icerik_yazmaz() {
+    let p = std::env::temp_dir().join(format!("motor-test-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&p);
+    let k = kit_cfg(Config { log_path: Some(p.clone()), ..config(Mode::Drive) });
+    k.go(vec![Action::SetText { no: 3, text: "cokgizli".into() }, typed("dahagizli")]);
+    let log = std::fs::read_to_string(&p).unwrap();
+    let _ = std::fs::remove_file(&p);
+    assert!(log.lines().count() >= 4 && log.contains("\"tur\":\"yaz\""), "{log}");
+    for s in ["gizli", "\"Ad", "Not\"", "notepad", "jpeg"] {
+        assert!(!log.contains(s), "{s}: {log}");
+    }
+    assert!(log.lines().all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok()));
+}
+
+// ---- bagimsiz inceleme bulgulari ----
+
+#[test]
+fn onaydan_sonraki_duraklama_kazanir() {
+    // active yeniden true olur olmaz kullanici dokunur; duraklama hemen kalksa da onay duser.
+    for clear in [true, false] {
+        let k = confirm_kit();
+        let s = k.stop.clone();
+        k.fake.with(|w| w.elements[0].name = "Onayli".into());
+        k.fake.with(|w| {
+            w.on_active = Some(Box::new(move |w| {
+                if w.active == [true, false, true] {
+                    s.pause();
+                    if clear {
+                        s.clear_pause();
+                    }
+                }
+            }))
+        });
+        let o = k.go(vec![click(1)]);
+        assert_eq!(err(&o, 0), &Error::Paused);
+        assert!(k.fake.sent().is_empty() && o.total_ms < 500);
+    }
+}
+
+#[test]
+fn onayda_taninmayan_hedef_pikselle_dogrulanir() {
+    let doc = || element(9, "document", "Sayfa", 300, &[]);
+    for focused in [None, Some(doc())] {
+        let k = kit(Mode::Drive);
+        k.fake.with(|w| {
+            w.focused = focused.clone();
+            w.on_confirm = Some(Box::new(|w| w.hash += 1));
+        });
+        assert!(stale(&k.go(vec![typed("x")]), 0));
+        assert!(k.fake.sent().is_empty());
+        // Yanip sonen imlec: goruntu kisa surede eski haline donerse onay gecerli.
+        let f = k.fake.clone();
+        k.fake.with(|w| {
+            w.on_confirm = Some(Box::new(move |w| {
+                w.hash += 1;
+                let f = f.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    f.with(|w| w.hash -= 1);
+                });
+            }))
+        });
+        assert!(k.go(vec![typed("x")]).ok());
+    }
+    // Adli bir kap (belge) icindeki nokta da taninmaz sayilir.
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| {
+        let mut e = element(9, "document", "Onayli", 300, &[]);
+        e.rect.h = 400;
+        w.elements.push(e);
+        w.on_confirm = Some(Box::new(|w| w.hash += 1));
+    });
+    assert!(stale(&k.go(vec![point(50, 400)]), 0));
+    assert!(k.fake.sent().is_empty());
+}
+
+/// Listede gorunmeyen, ayni surecten ust pencere: gorev cubugu ya da menu.
+fn cover(w: &mut World, title: &str, name: &str) {
+    let mut t = window(50, "notepad.exe", title);
+    t.pid = w.win(1).pid;
+    let mut e = element(1, "menuitem", name, 50, &[]);
+    (e.hwnd, e.runtime_id) = (50, vec![50]);
+    w.over = Some((t, e));
+}
+
+#[test]
+fn ayni_surecin_baska_penceresine_tiklanmaz() {
+    let all = || {
+        [
+            point(20, 60),
+            click(2),
+            Action::Drag { from: (20, 60), to: (30, 60) },
+            Action::Scroll { dx: 0, dy: 1, at: None },
+        ]
+    };
+    for a in all() {
+        let k = kit(Mode::Drive);
+        k.fake.with(|w| cover(w, "", "Baslat"));
+        assert!(stale(&k.go(vec![a]), 0));
+        assert!(k.fake.sent().is_empty());
+    }
+    // Ne oldugu hic bilinmiyorsa da.
+    for a in all() {
+        let k = kit(Mode::Drive);
+        k.fake.with(|w| w.no_hit = true);
+        assert!(stale(&k.go(vec![a]), 0));
+        assert!(k.fake.sent().is_empty());
+    }
+}
+
+#[test]
+fn kendi_menusu_kullanilir_ve_riski_olculur() {
+    let run = |title: &str, name: &str, edit: fn(&mut WindowInfo)| {
+        let k = kit(Mode::Drive);
+        k.fake.with(|w| {
+            cover(w, title, name);
+            edit(&mut w.over.as_mut().unwrap().0);
+            w.owned = Some(50);
+        });
+        (k.go(vec![point(20, 60)]), k)
+    };
+    let (o, k) = run("", "Yazdir", |_| {});
+    assert!(o.ok() && k.fake.sent().len() == 1, "{o:?}");
+    let (o, k) = run("Alt", "Onayli", |_| {});
+    assert!(o.ok() && k.fake.with(|w| w.asked[0].detail.contains("\"Alt\"")));
+    assert!(blocked(&run("", "Sil", |_| {}).0, 0));
+    assert!(blocked(&run("Tehlikeli", "Yazdir", |_| {}).0, 0));
+    assert!(blocked(&run("", "Yazdir", |t| t.elevated = true).0, 0));
+    assert!(stale(&run("", "Yazdir", |t| t.pid += 1).0, 0));
+}
+
+#[test]
+fn odak_baska_penceredeyse_yazilmaz() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.focused.as_mut().unwrap().hwnd = 50);
+    for a in [typed("x"), press("enter")] {
+        assert!(stale(&k.go(vec![a]), 0));
+    }
+    assert!(k.fake.sent().is_empty());
+}
+
+#[test]
+fn alan_olmayana_ve_kimliksize_yazilmaz() {
+    let set = |no| Action::SetText { no, text: " ".into() };
+    let k = kit(Mode::Drive);
+    assert!(matches!(err(&k.go(vec![set(2)]), 0), Error::Unsupported(_)));
+    assert!(k.fake.sent().is_empty());
+    // Kimligi bos alan, kimligi bos baska odakla karistirilmaz.
+    k.fake.with(|w| w.elements[3].runtime_id.clear());
+    assert!(stale(&k.go(vec![set(4)]), 0));
+    assert_eq!(k.fake.sent(), ["oge Eski Focus -"]);
+}
+
+#[test]
+fn duraklayinca_bakilmaz() {
+    let k = kit(Mode::Drive);
+    let s = k.stop.clone();
+    k.fake.with(|w| w.on_send = Some(Box::new(move |_| s.pause())));
+    let id = k.look().id;
+    let n = k.fake.with(|w| w.captured.len());
+    let o = k.engine.act(Some(id), vec![click(1), click(2)]);
+    assert!(err(&o, 1) == &Error::Paused && o.observation.is_none() && o.settle_ms == 0);
+    assert_eq!(k.fake.with(|w| w.captured.len()), n);
+    assert!(k.engine.status().latest_id.is_none());
+}
+
+#[test]
+fn partide_sonraki_koordinat() {
+    let drag = |a, b| Action::Drag { from: a, to: b };
+    // Taninan oge yerindeyse surer.
+    let k = kit(Mode::Drive);
+    assert!(k.go(vec![click(1), point(20, 60), drag((20, 60), (20, 20))]).ok());
+    // Taninmayan nokta: ilk adimken serbest, girdi gittikten sonra degil.
+    assert!(k.go(vec![point(500, 500)]).ok());
+    let n = k.fake.sent().len();
+    for a in [point(500, 500), drag((20, 60), (500, 500))] {
+        assert!(stale(&k.go(vec![click(1), a]), 1));
+    }
+    assert_eq!(k.fake.sent().len(), n + 2);
+    // Ilk adim noktanin ustune pencere ici bir kutu acti.
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| {
+        w.on_send = Some(Box::new(|w| {
+            let mut e = element(8, "button", "Tamam", 0, &[]);
+            e.rect = Rect { x: 0, y: 30, w: 500, h: 60 };
+            w.elements.insert(0, e);
+        }))
+    });
+    assert!(stale(&k.go(vec![click(1), point(20, 60)]), 1));
+    assert_eq!(k.fake.sent().len(), 1);
+    // Surukleme uclari da bakistan beri yerinde olmali.
+    let k = kit(Mode::Drive);
+    let id = k.look().id;
+    k.fake.with(|w| w.elements[1].rect.y += 300);
+    assert!(stale(&k.engine.act(Some(id), vec![drag((20, 60), (500, 500))]), 0));
+}
+
+#[test]
+fn metindeki_enter_tab_ve_odak() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| {
+        w.focused.as_mut().unwrap().name = "Sohbet".into();
+        w.approve = false;
+    });
+    for t in ["selam\n", "selam\r", "a\r\nb"] {
+        assert_eq!(err(&k.go(vec![typed(t)]), 0), &Error::Denied);
+    }
+    k.fake.with(|w| {
+        let mut e = element(6, "field", "Sohbet", 160, &[ElementAct::Focus]);
+        e.hwnd = 1;
+        w.elements.push(e);
+    });
+    assert_eq!(err(&k.go(vec![Action::SetText { no: 6, text: "a\nb".into() }]), 0), &Error::Denied);
+    assert!(k.fake.sent().is_empty());
+    assert!(k.go(vec![typed("selam")]).ok());
+
+    // Sekme odagi baska alana tasidi: kalani oraya yazilmaz.
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| {
+        w.on_send = Some(Box::new(|w| {
+            if w.sent.last().unwrap().ends_with('\t') {
+                w.focused = Some(w.elements[3].clone());
+            }
+        }))
+    });
+    let o = k.go(vec![typed("ali\tgizli")]);
+    assert!(stale(&o, 0) && o.steps[0].message.contains("4/9"), "{o:?}");
+    assert_eq!(k.fake.sent(), ["yaz ali\t"]);
+    // Odak tasinmiyorsa (duzenleyici) metin tamamlanir.
+    let k = kit(Mode::Drive);
+    assert!(k.go(vec![typed("a\tb\nc")]).ok());
+    assert_eq!(k.fake.sent(), ["yaz a\t", "yaz b\n", "yaz c"]);
+    // Baska denetim karakteri, alan silinmeden reddedilir.
+    for a in [typed("a\u{1b}"), Action::SetText { no: 4, text: "\u{8}".into() }] {
+        assert!(matches!(err(&k.go(vec![a]), 0), Error::Unsupported(_)));
+    }
+    assert_eq!(k.fake.sent().len(), 3);
+}
+
+#[test]
+fn onayda_metnin_tamami_gorunur() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.focused = None);
+    let text = format!("{}\nGIZLI\u{202e}{}", "a".repeat(5000), "b".repeat(4000));
+    assert!(k.go(vec![typed(&text)]).ok());
+    let d = k.fake.with(|w| w.asked[0].detail.clone());
+    assert!(d.contains(&format!("{}\\nGIZLI\\u{{202e}}{}\"", "a".repeat(5000), "b".repeat(4000))));
+    assert_eq!(d.lines().count(), 2);
+}
+
+#[test]
+fn satira_tek_tik_acmaz_yalniz_secer() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| {
+        w.elements[0].role = "row".into();
+        w.elements[0].acts = vec![ElementAct::Invoke, ElementAct::Select];
+    });
+    let o = k.go(vec![click(1)]);
+    assert!(o.ok(), "{o:?}");
+    assert_eq!(k.fake.sent(), ["oge Kaydet Select -"]);
+}
+
+#[test]
+fn kip_calisirken_degisir_ve_suren_isi_keser() {
+    let mut k = kit(Mode::DryRun);
+    let o = k.go(vec![click(1)]);
+    assert_eq!(o.steps[0].status, StepStatus::Planned);
+    k.engine.set_mode(Mode::Drive);
+    assert_eq!((k.engine.mode(), k.stop.state()), (Mode::Drive, GuardState::Ready));
+    assert!(k.go(vec![click(1)]).ok());
+    let n = k.fake.sent().len();
+
+    let e = &k.engine;
+    std::thread::scope(|s| {
+        let is = s.spawn(|| e.act(None, vec![Action::Wait { ms: 5000 }, Action::OpenApp { name: "notepad".into() }]));
+        std::thread::sleep(Duration::from_millis(150));
+        e.set_mode(Mode::DryRun);
+        let o = is.join().unwrap();
+        assert_eq!(err(&o, 0), &Error::Paused);
+        assert!(o.total_ms < 2000);
+    });
+    assert_eq!((k.engine.mode(), k.fake.sent().len()), (Mode::DryRun, n));
+    let _ = &mut k;
+}
+
+#[test]
+fn durdurulmusken_kip_degisimi_devam_ettirmez() {
+    let k = kit(Mode::DryRun);
+    k.stop.stop();
+    k.engine.set_mode(Mode::Drive);
+    assert_eq!(k.stop.state(), GuardState::Stopped);
+}

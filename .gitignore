@@ -1,0 +1,9 @@
+target/
+target-*/
+modeller/
+*.log
+kurulu/
+ucuncu/
+ollama/
+ollama-*.zip
+dagitim/
