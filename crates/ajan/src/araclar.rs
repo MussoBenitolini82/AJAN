@@ -198,7 +198,7 @@ pub fn klasor_coz(ad: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-fn bilinen_klasor(ad: &str) -> Option<PathBuf> {
+pub(crate) fn bilinen_klasor(ad: &str) -> Option<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
@@ -222,7 +222,7 @@ fn bilinen_klasor(ad: &str) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn bilinen_klasor(ad: &str) -> Option<PathBuf> {
+pub(crate) fn bilinen_klasor(ad: &str) -> Option<PathBuf> {
     let alt = match ad {
         "indirilenler" | "downloads" => "Downloads",
         "masaustu" | "desktop" => "Desktop",

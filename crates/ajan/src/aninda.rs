@@ -448,17 +448,17 @@ fn calistir(komut: AnindaKomut) -> bool {
 }
 
 #[cfg(windows)]
-fn adres_ac(url: &str) {
+pub(crate) fn adres_ac(url: &str) {
     win::kabuk_ac(url);
 }
 
 #[cfg(target_os = "macos")]
-fn adres_ac(url: &str) {
+pub(crate) fn adres_ac(url: &str) {
     let _ = std::process::Command::new("open").arg(url).status();
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn adres_ac(_url: &str) {}
+pub(crate) fn adres_ac(_url: &str) {}
 
 #[cfg(target_os = "macos")]
 fn calistir(komut: AnindaKomut) -> bool {

@@ -1,0 +1,562 @@
+//! Hazir isler: herkesin sik istedigi, adimlari hep ayni olan isler modele gitmeden yapilir.
+//! Cumle tam uymuyorsa `None` doner ve istek her zamanki gibi modele gider.
+use guvenlik::fold;
+use ortak::{Action, Mode, StopToken};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Is {
+    /// Ilk video acilir.
+    YoutubeOynat(String),
+    YoutubeAra(String),
+    GoogleAra(String),
+    VikipediAc(String),
+    /// Windows ayar sayfasi ve gosterilen adi.
+    Ayar(&'static str, &'static str),
+    /// `araclar`in bildigi klasor adi.
+    KlasorAc(&'static str),
+    KlasorYeni(&'static str, String),
+    Hesap(String, f64),
+    HesapMakinesi { tuslar: String, islem: String, sonuc: f64 },
+    Cozunurluk,
+}
+
+struct Soz<'a> {
+    ham: &'a str,
+    sade: String,
+}
+
+fn kenar(c: char) -> bool {
+    ".,!?:;…\"“”'’‘".contains(c)
+}
+
+fn ayir(metin: &str) -> Vec<Soz<'_>> {
+    metin
+        .split_whitespace()
+        .map(|w| Soz { ham: w.trim_matches(kenar), sade: fold(w).replace(['’', '‘', '`', '´'], "'").trim_matches(kenar).to_string() })
+        .filter(|s| !s.sade.is_empty())
+        .collect()
+}
+
+fn ham(v: &[Soz]) -> String {
+    v.iter().map(|s| s.ham).collect::<Vec<_>>().join(" ")
+}
+
+const BULUNMA: &[&str] = &["da", "de", "ta", "te", "dan", "den", "tan", "ten"];
+
+/// `v` basinda "youtube'da", "youtubeda" ya da "youtube da" varsa kapladigi sozcuk sayisi.
+fn yerde(v: &[Soz], adlar: &[&str]) -> Option<usize> {
+    let ilk = &v.first()?.sade;
+    adlar.iter().find_map(|a| {
+        let ek = ilk.strip_prefix(a)?;
+        if ek.is_empty() {
+            return v.get(1).filter(|s| BULUNMA.contains(&s.sade.as_str())).map(|_| 2);
+        }
+        BULUNMA.contains(&ek.trim_start_matches('\'')).then_some(1)
+    })
+}
+
+const AC: &[&str] = &["ac", "acsana", "acar misin", "acabilir misin", "oynat", "oynatsana", "oynatir misin", "cal", "calsana", "calar misin", "izlet"];
+const ARA: &[&str] = &["ara", "arat", "arasana", "arar misin", "aratir misin", "arama yap"];
+
+/// Cumlenin sonundaki fiili ayirir; olumsuz ve baska fiiller `None`.
+fn fiil<'a, 'b>(v: &'a [Soz<'b>], fiiller: &[&str]) -> Option<&'a [Soz<'b>]> {
+    (1..=2).rev().find_map(|n| {
+        let i = v.len().checked_sub(n)?;
+        let son = v[i..].iter().map(|s| s.sade.as_str()).collect::<Vec<_>>().join(" ");
+        fiiller.contains(&son.as_str()).then_some(&v[..i])
+    })
+}
+
+/// Baska is, soru ya da arayuz istegi gibi duran sorgu hazir is sayilmaz.
+fn sorgu(v: &[Soz], arayuz: bool) -> Option<String> {
+    const BAGLAC: &[&str] = &[
+        "sonra", "ardindan", "acip", "arayip", "bulup", "girip", "yazip", "tiklayip", "secip", "kapat", "gonder", "indir", "kaydet",
+        "nasil", "neden", "nicin", "eger", "bana", "bunu", "sunu", "onu", "buradaki", "ekrandaki", "yeni", "sekmede", "sekme", "gizli",
+    ];
+    const ARAYUZ: &[&str] = &[
+        "oturum", "oturumu", "hesap", "hesabi", "hesabimi", "hesabim", "bildirim", "bildirimler", "bildirimleri", "altyazi", "altyaziyi", "ses",
+        "sesi", "sesini", "ekran", "ekrani", "gecmis", "gecmisi", "gecmisimi", "izledigim", "izledigimi", "abone", "abonelikler", "aboneliklerimi",
+        "abonelikleri", "olduklarimi", "begendigim", "begendiklerimi", "listemi", "listelerimi", "listesi", "listesini", "kanalimi", "kanalini",
+        "ayarlar", "ayarlari", "ayarlarini", "yorumlari", "aciklamayi", "acik", "olan", "son", "ilk", "ikinci", "ucuncu", "siradaki", "sonraki",
+        "onceki", "videoyu", "sarkiyi", "muzigi", "video", "videosunu", "muzik", "sarki", "bir", "sey", "seyler", "reklami", "canli", "yayini",
+        "moda", "modu", "modunu", "tam", "kucuk", "tarayici", "harita", "haritayi", "haritalar", "haritalari", "takvim", "takvimi", "drive", "drive'i",
+        "ceviri", "ceviriyi", "belgeler", "fotograflar", "fotograflari", "hizi", "hizini", "kalite", "kaliteyi", "kalitesini", "anasayfayi", "anasayfa",
+    ];
+    if v.is_empty() || v.len() > 12 {
+        return None;
+    }
+    let kotu = v.iter().any(|s| {
+        let s = s.sade.as_str();
+        BAGLAC.contains(&s) || s.contains('/') || s.contains('\\')
+    });
+    // Arayuz sozcugu sorgunun icinde gecebilir ("tam ekran" degil "ekran kartı incelemesi"); acma isteginde hic gecmesin.
+    let arayuzlu = arayuz && v.iter().any(|s| ARAYUZ.contains(&s.sade.as_str()));
+    // "lofi ac ve sesi kis": baglactan sonrasi baska is olabilir.
+    let ikili = v.iter().any(|s| s.sade == "ve") && v.iter().any(|s| AC.contains(&s.sade.as_str()) || ARA.contains(&s.sade.as_str()));
+    (!kotu && !arayuzlu && !ikili).then(|| ham(v)).filter(|s| !s.is_empty())
+}
+
+/// "Ankara'yı" -> "Ankara"; yalniz tek sozcukte ve kesmeliyse.
+fn eksiz(s: String) -> String {
+    if s.contains(' ') {
+        return s;
+    }
+    match s.rsplit_once(['\'', '’', '‘']) {
+        Some((k, e)) if !k.is_empty() && ["i", "u", "yi", "yu", "ni", "nu"].contains(&fold(e).as_str()) => k.to_string(),
+        _ => s,
+    }
+}
+
+pub fn coz(metin: &str) -> Option<Is> {
+    let metin = metin.trim();
+    if metin.starts_with('/') || metin.contains(['\n', '\r']) || metin.chars().count() > 160 {
+        return None;
+    }
+    let v = ayir(metin);
+    let bas = v.iter().take_while(|s| ["lutfen", "hadi", "bi", "bana", "ajan", "kanka", "simdi", "hemen", "hey"].contains(&s.sade.as_str())).count();
+    let mut v = &v[bas..];
+    while v.last().is_some_and(|s| s.sade == "lutfen") {
+        v = &v[..v.len() - 1];
+    }
+    if v.len() < 2 {
+        return None;
+    }
+    youtube(v)
+        .or_else(|| arama(v))
+        .or_else(|| vikipedi(v))
+        .or_else(|| ayar(v))
+        .or_else(|| klasor(v))
+        .or_else(|| hesap(v))
+        .or_else(|| cozunurluk(v))
+}
+
+const YOUTUBE: &[&str] = &["youtube", "yutub", "yutup"];
+
+fn youtube(v: &[Soz]) -> Option<Is> {
+    if let Some(n) = yerde(v, YOUTUBE) {
+        let v = &v[n..];
+        if let Some(q) = fiil(v, ARA) {
+            return sorgu(q, false).map(Is::YoutubeAra);
+        }
+        return fiil(v, AC).and_then(|q| sorgu(q, true)).map(Is::YoutubeOynat);
+    }
+    // "lofi girl aç youtube'da"
+    for n in 1..=2 {
+        let Some(i) = v.len().checked_sub(n).filter(|i| *i > 0) else { continue };
+        if yerde(&v[i..], YOUTUBE) == Some(n) {
+            return fiil(&v[..i], AC).and_then(|q| sorgu(q, true)).map(Is::YoutubeOynat);
+        }
+    }
+    // "YouTube'u açıp lofi ara ve ilk videoyu oynat"
+    let s: Vec<&str> = v.iter().map(|x| x.sade.as_str()).collect();
+    let acik = YOUTUBE.iter().any(|y| s[0].strip_prefix(y).is_some_and(|e| ["", "'u", "u", "'yi", "'i"].contains(&e))) && s[1] == "acip";
+    if !acik {
+        return None;
+    }
+    let kalan = &v[2..];
+    let k = &s[2..];
+    let ara = k.iter().position(|w| ["ara", "arat", "arayip", "aratip"].contains(w))?;
+    let q = sorgu(kalan.get(..ara)?, false)?;
+    match k.get(ara + 1..)? {
+        [] => Some(Is::YoutubeAra(q)),
+        [son @ ..] => {
+            let son = son.strip_prefix(&["ve"]).unwrap_or(son);
+            matches!(son, ["ilk", "videoyu" | "cikani" | "sonucu", "ac" | "oynat" | "baslat"]).then_some(Is::YoutubeOynat(q))
+        }
+    }
+}
+
+fn arama(v: &[Soz]) -> Option<Is> {
+    let n = yerde(v, &["google", "internet"]).or_else(|| (v[0].sade == "internetten").then_some(1))?;
+    let q = fiil(&v[n..], ARA)?;
+    sorgu(q, false).map(eksiz).map(Is::GoogleAra)
+}
+
+fn vikipedi(v: &[Soz]) -> Option<Is> {
+    let n = yerde(v, &["vikipedi", "vikipedia", "wikipedia", "vikipediya"])?;
+    let q = fiil(&v[n..], &["ac", "acsana", "acar misin", "ara", "arat", "bul", "goster"])?;
+    let q = match q.last().map(|s| s.sade.as_str()) {
+        Some("maddesini" | "sayfasini") => &q[..q.len() - 1],
+        _ => q,
+    };
+    sorgu(q, true).map(eksiz).map(Is::VikipediAc)
+}
+
+const AYARLAR: &[(&[&str], &str, &str)] = &[
+    (&["bluetooth", "blutut"], "ms-settings:bluetooth", "Bluetooth ayarları"),
+    (&["wifi", "wi-fi", "kablosuz"], "ms-settings:network-wifi", "Wi-Fi ayarları"),
+    (&["ag", "internet"], "ms-settings:network-status", "Ağ ayarları"),
+    (&["ses"], "ms-settings:sound", "Ses ayarları"),
+    (&["ekran", "goruntu"], "ms-settings:display", "Ekran ayarları"),
+    (&["gece isigi"], "ms-settings:nightlight", "Gece ışığı ayarları"),
+    (&["bildirim"], "ms-settings:notifications", "Bildirim ayarları"),
+    (&["pil", "guc"], "ms-settings:powersleep", "Güç ayarları"),
+    (&["yazici"], "ms-settings:printers", "Yazıcı ayarları"),
+    (&["fare", "mouse"], "ms-settings:mousetouchpad", "Fare ayarları"),
+    (&["klavye"], "ms-settings:easeofaccess-keyboard", "Klavye ayarları"),
+    (&["depolama"], "ms-settings:storagesense", "Depolama ayarları"),
+    (&["uygulama"], "ms-settings:appsfeatures", "Uygulama ayarları"),
+    (&["windows guncelleme", "guncelleme"], "ms-settings:windowsupdate", "Windows güncelleme"),
+    (&["varsayilan uygulama"], "ms-settings:defaultapps", "Varsayılan uygulamalar"),
+    (&["duvar kagidi", "arka plan"], "ms-settings:personalization-background", "Arka plan ayarları"),
+    (&["mikrofon"], "ms-settings:privacy-microphone", "Mikrofon izinleri"),
+    (&["saat", "tarih", "tarih ve saat"], "ms-settings:dateandtime", "Tarih ve saat ayarları"),
+    (&["dil"], "ms-settings:regionlanguage", "Dil ayarları"),
+    (&["windows", "bilgisayar"], "ms-settings:", "Windows ayarları"),
+];
+
+fn ayar(v: &[Soz]) -> Option<Is> {
+    let v = fiil(v, &["ac", "acsana", "acar misin", "goster", "gir"]).unwrap_or(v);
+    let (son, bas) = v.split_last()?;
+    let ad = bas.iter().map(|s| s.sade.as_str()).collect::<Vec<_>>().join(" ");
+    let ad = match son.sade.as_str() {
+        "ayarlari" | "ayarlarini" | "ayarlarina" | "ayari" | "ayarini" => ad,
+        "uygulamalar" | "uygulamalari" if ad == "varsayilan" => "varsayilan uygulama".into(),
+        _ => return None,
+    };
+    let ad = ad.strip_prefix("windows ").filter(|k| *k != "guncelleme").unwrap_or(&ad);
+    AYARLAR.iter().find(|(a, ..)| a.contains(&ad)).map(|(_, u, g)| Is::Ayar(u, g))
+}
+
+/// Klasor adi ve ekleri: ("indirilenler", kalan ek)
+fn yer(s: &str) -> Option<(&'static str, &str)> {
+    const YER: &[(&str, &str)] = &[
+        ("indirilenler", "indirilenler"), ("masaustu", "masaustu"), ("belgelerim", "belgeler"), ("belgeler", "belgeler"),
+        ("resimlerim", "resimler"), ("resimler", "resimler"), ("videolarim", "videolar"), ("videolar", "videolar"),
+        ("muziklerim", "muzikler"), ("muzikler", "muzikler"),
+    ];
+    YER.iter().find_map(|(a, k)| s.strip_prefix(a).map(|e| (*k, e.trim_start_matches('\''))))
+}
+
+fn klasor(v: &[Soz]) -> Option<Is> {
+    let (k, ek) = yer(&v[0].sade)?;
+    let acik = fiil(v, &["ac", "acsana", "acar misin", "olustur", "olusturur musun", "yap"])?;
+    let olusturur = !v.last().is_some_and(|s| s.sade == "yap") || acik.len() > 2;
+    let s: Vec<&str> = acik.iter().map(|x| x.sade.as_str()).collect();
+    match s[1..] {
+        [] if matches!(ek, "" | "i" | "ni") && k != "masaustu" => return ac_mi(v).then_some(Is::KlasorAc(k)),
+        ["klasorunu"] if ek.is_empty() => return ac_mi(v).then_some(Is::KlasorAc(k)),
+        _ => {}
+    }
+    if !olusturur || !["e", "a", "ne", "nde", "de", "da", "n", "na"].contains(&ek) {
+        return None;
+    }
+    // "<ad> diye|adinda|adli|isimli [bir|yeni] klasor"
+    let ic = &acik[1..];
+    let i = ic.iter().position(|x| ["diye", "adinda", "adli", "isimli", "isminde"].contains(&x.sade.as_str()))?;
+    let kalan: Vec<&str> = ic[i + 1..].iter().map(|x| x.sade.as_str()).filter(|x| !["bir", "yeni", "bi"].contains(x)).collect();
+    if !matches!(kalan[..], ["klasor" | "dosya klasoru"]) {
+        return None;
+    }
+    let ad = ham(&ic[..i]);
+    klasor_adi(&ad).then_some(Is::KlasorYeni(k, ad))
+}
+
+fn ac_mi(v: &[Soz]) -> bool {
+    fiil(v, &["ac", "acsana", "acar misin"]).is_some()
+}
+
+fn klasor_adi(ad: &str) -> bool {
+    let kok = fold(ad.split('.').next().unwrap_or_default());
+    let ayrilmis = ["con", "prn", "aux", "nul"].contains(&kok.as_str())
+        || (kok.len() == 4 && (kok.starts_with("com") || kok.starts_with("lpt")) && kok.ends_with(|c: char| c.is_ascii_digit()));
+    !ad.is_empty()
+        && ad.chars().count() <= 100
+        && !ad.contains(|c: char| c.is_control() || "\\/:*?\"<>|".contains(c))
+        && !ad.ends_with(['.', ' '])
+        && !ayrilmis
+}
+
+/// Sayi ve islemler; baska her sozcukte `None`. (gosterim, tuslar, sonuc)
+fn islem(v: &[Soz]) -> Option<(String, String, f64)> {
+    let mut sayilar: Vec<(f64, String)> = vec![];
+    let mut isler: Vec<char> = vec![];
+    for s in v {
+        let ayrik = s.sade.replace('*', " * ").replace('×', " * ").replace('+', " + ").replace('/', " / ").replace('÷', " / ");
+        for w in ayrik.split(' ').filter(|w| !w.is_empty()) {
+            let is = match w {
+                "carpi" | "kere" | "x" | "*" => Some('*'),
+                "bolu" | "/" => Some('/'),
+                "arti" | "+" => Some('+'),
+                "eksi" | "-" => Some('-'),
+                _ => None,
+            };
+            match is {
+                Some(c) if isler.len() + 1 == sayilar.len() => isler.push(c),
+                None if isler.len() == sayilar.len() => {
+                    let n = w.replace(',', ".");
+                    // "1.250" bin mi, ondalik mi belli degil.
+                    let belirsiz = w.split_once('.').is_some_and(|(_, k)| k.len() == 3);
+                    let sayi = n.bytes().all(|b| b.is_ascii_digit() || b == b'.') && n.len() <= 15 && !belirsiz;
+                    sayilar.push((n.parse().ok().filter(|_| sayi)?, w.replace('.', ",")));
+                }
+                _ => return None,
+            }
+        }
+    }
+    if isler.is_empty() || sayilar.len() != isler.len() + 1 {
+        return None;
+    }
+    let (mut goster, mut tus) = (sayilar[0].1.clone(), sayilar[0].1.clone());
+    let mut toplam = vec![sayilar[0].0];
+    for (c, (n, w)) in isler.iter().zip(&sayilar[1..]) {
+        let im = match c { '*' => '×', '/' => '÷', '-' => '−', c => *c };
+        goster += &format!(" {im} {w}");
+        tus += &format!("{c}{w}");
+        match c {
+            '*' => *toplam.last_mut()? *= n,
+            '/' if *n == 0.0 => return None,
+            '/' => *toplam.last_mut()? /= n,
+            '-' => toplam.push(-n),
+            _ => toplam.push(*n),
+        }
+    }
+    let t: f64 = toplam.iter().sum();
+    t.is_finite().then_some((goster, tus, t))
+}
+
+fn hesap(v: &[Soz]) -> Option<Is> {
+    let s: Vec<&str> = v.iter().map(|x| x.sade.as_str()).collect();
+    if s[0] == "hesap" && s[1].starts_with("makinesi") {
+        let n = match s[1] {
+            "makinesinde" => 2,
+            "makinesini" | "makinesi" if s.get(2) == Some(&"acip") => 3,
+            _ => return None,
+        };
+        let ic = fiil(v.get(n..)?, &["yap", "yaz", "hesapla", "yapsana", "hesaplar misin"])?;
+        let (islem, tuslar, sonuc) = islem(ic)?;
+        // Standart hesap makinesi islem onceligi bilmez.
+        let sade = tuslar.chars().filter(|c| "*/+-".contains(*c)).count() == 1;
+        return sade.then(|| Is::HesapMakinesi { tuslar: tuslar + "=", islem, sonuc });
+    }
+    let son = ["kac", "kac eder", "kac yapar", "ne eder", "hesapla", "kactir"];
+    let ic = fiil(v, &son)?;
+    // "200'un yuzde 15'i"
+    if let [a, y, b] = ic {
+        if y.sade == "yuzde" {
+            let sayi = |x: &str| x.split('\'').next()?.replace(',', ".").parse::<f64>().ok().filter(|n| n.is_finite());
+            let (n, o) = (sayi(&a.sade)?, sayi(&b.sade)?);
+            return Some(Is::Hesap(format!("{} × %{}", yaz(n), yaz(o)), n * o / 100.0));
+        }
+    }
+    islem(ic).map(|(g, _, t)| Is::Hesap(g, t))
+}
+
+fn cozunurluk(v: &[Soz]) -> Option<Is> {
+    let s = v.iter().map(|x| x.sade.as_str()).collect::<Vec<_>>().join(" ");
+    let k = s.strip_prefix("ekran cozunurlugu").or_else(|| s.strip_prefix("ekranimin cozunurlugu"))?;
+    matches!(k.trim_start(), "m kac" | "m ne" | "m nedir" | "kac" | "nedir" | "ne").then_some(Is::Cozunurluk)
+}
+
+/// En cok 6 ondalik, virgullu.
+fn yaz(n: f64) -> String {
+    let s = format!("{n:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.').replace('.', ",");
+    if s == "-0" { "0".into() } else { s }
+}
+
+fn kodla(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => char::from(b).to_string(),
+            b' ' => "+".into(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Arama sayfasindaki ilk gercek video (reklam ve kisa video degil).
+fn ilk_video(sayfa: &str) -> Option<(String, Option<String>)> {
+    let kalan = sayfa.split_once("\"videoRenderer\":{\"videoId\":\"")?.1;
+    let id = kalan.get(..11).filter(|i| i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))?;
+    if kalan.as_bytes().get(11) != Some(&b'"') {
+        return None;
+    }
+    // Ad yalniz gosterilir; sonraki videonun adi alinmasin.
+    let kendi = kalan.split("\"videoRenderer\":").next().unwrap_or_default();
+    let ad = kendi.split_once("\"title\":{\"runs\":[{\"text\":").and_then(|(_, k)| {
+        serde_json::Deserializer::from_str(k).into_iter::<String>().next()?.ok()
+    });
+    Some((id.to_string(), ad.map(|a| a.chars().filter(|c| !c.is_control()).take(80).collect())))
+}
+
+pub fn yap(e: &motor::Engine, stop: &StopToken, is: &Is, durum: &dyn Fn(&str)) -> Result<String, String> {
+    use crate::aninda::adres_ac;
+    let dur = || stop.check().map_err(|x| x.to_string());
+    Ok(match is {
+        Is::YoutubeOynat(q) => {
+            durum(&format!("YouTube'da “{q}” aranıyor…"));
+            let ara = format!("https://www.youtube.com/results?search_query={}", kodla(q));
+            // `sp`: yalniz videolar.
+            let sayfa = crate::winhttp::get_text(&format!("{ara}&sp=EgIQAQ%253D%253D"), TARAYICI, Duration::from_secs(4));
+            dur()?;
+            match sayfa.ok().as_deref().and_then(ilk_video) {
+                Some((id, ad)) => {
+                    adres_ac(&format!("https://www.youtube.com/watch?v={id}"));
+                    format!("YouTube'da açılıyor: {}.", ad.as_deref().unwrap_or(q))
+                }
+                None => {
+                    adres_ac(&ara);
+                    format!("İlk videoyu bulamadım, “{q}” arama sonuçlarını açtım.")
+                }
+            }
+        }
+        Is::YoutubeAra(q) => {
+            adres_ac(&format!("https://www.youtube.com/results?search_query={}", kodla(q)));
+            format!("YouTube'da “{q}” aranıyor.")
+        }
+        Is::GoogleAra(q) => {
+            adres_ac(&format!("https://www.google.com/search?q={}", kodla(q)));
+            format!("Google'da “{q}” aranıyor.")
+        }
+        Is::VikipediAc(q) => {
+            adres_ac(&format!("https://tr.wikipedia.org/w/index.php?title=%C3%96zel:Ara&go=Git&search={}", kodla(q)));
+            format!("Vikipedi'de “{q}” açılıyor.")
+        }
+        Is::Ayar(uri, ad) => {
+            adres_ac(uri);
+            format!("{ad} açılıyor.")
+        }
+        Is::KlasorAc(k) => {
+            let yol = klasor_yolu(k)?;
+            adres_ac(&yol.to_string_lossy());
+            format!("Açılıyor: {}", yol.display())
+        }
+        Is::KlasorYeni(k, ad) => {
+            let yol = klasor_yolu(k)?.join(ad);
+            match std::fs::create_dir(&yol) {
+                Ok(()) => format!("“{ad}” klasörü oluşturuldu: {}", yol.display()),
+                Err(x) if x.kind() == std::io::ErrorKind::AlreadyExists => format!("“{ad}” zaten var: {}", yol.display()),
+                Err(x) => return Err(format!("Klasör oluşturulamadı: {x}")),
+            }
+        }
+        Is::Hesap(g, t) => format!("{g} = {}", yaz(*t)),
+        Is::HesapMakinesi { tuslar, islem, sonuc } => {
+            durum("Hesap Makinesi açılıyor…");
+            hesap_makinesi(e, stop, tuslar).map_err(|x| x.to_string())?;
+            format!("{islem} = {}", yaz(*sonuc))
+        }
+        Is::Cozunurluk => {
+            let e = e.monitors().map_err(|x| x.to_string())?;
+            let e: Vec<String> = e.iter().map(|m| format!("{} × {}", m.w, m.h)).collect();
+            match e.as_slice() {
+                [] => return Err("Ekran bilgisi okunamadı.".into()),
+                [bir] => format!("Ekran çözünürlüğün {bir}."),
+                cok => format!("Ekranların: {}.", cok.join(", ")),
+            }
+        }
+    })
+}
+
+const TARAYICI: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36";
+
+fn klasor_yolu(k: &str) -> Result<PathBuf, String> {
+    crate::araclar::bilinen_klasor(k).ok_or_else(|| "Klasör bulunamadı.".into())
+}
+
+fn hesap_makinesi(e: &motor::Engine, stop: &StopToken, tuslar: &str) -> ortak::Result<()> {
+    const AD: &str = "Hesap Makinesi";
+    let exe = crate::pencere_duzen::exeler(AD);
+    crate::mesaj::iptalli(stop, |c| {
+        crate::mesaj::one_getir(e, AD, c)?;
+        let bas = Instant::now();
+        loop {
+            stop.check()?;
+            let onde = e.windows()?.into_iter().find(|w| w.foreground);
+            if e.mode() == Mode::Drive && onde.is_some_and(|w| exe.contains(&w.exe.as_str())) {
+                break;
+            }
+            if bas.elapsed() > Duration::from_secs(5) {
+                return Err(ortak::Error::Os("Hesap Makinesi öne gelmedi".into()));
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        crate::mesaj::tusla(e, vec![Action::Key { combo: "esc".into() }, Action::Type { text: tuslar.into() }], c)
+    })
+}
+
+#[cfg(test)]
+mod testler {
+    use super::*;
+
+    #[test]
+    fn taninan_cumleler() {
+        let s = String::from;
+        for (m, is) in [
+            ("YouTube'da lofi aç", Is::YoutubeOynat(s("lofi"))),
+            ("youtube'dan Tarkan Kuzu Kuzu çal", Is::YoutubeOynat(s("Tarkan Kuzu Kuzu"))),
+            ("lofi girl aç youtube'da", Is::YoutubeOynat(s("lofi girl"))),
+            ("youtube da lofi girl açar mısın", Is::YoutubeOynat(s("lofi girl"))),
+            ("Kanka YouTube’da Barış Manço oynat lütfen.", Is::YoutubeOynat(s("Barış Manço"))),
+            ("YouTube'u açıp lofi ara ve ilk videoyu oynat", Is::YoutubeOynat(s("lofi"))),
+            ("YouTube'u açıp türev konu anlatımı ara", Is::YoutubeAra(s("türev konu anlatımı"))),
+            ("yutub'da ekran kartı incelemesi ara", Is::YoutubeAra(s("ekran kartı incelemesi"))),
+            ("Google'da hava durumu İstanbul ara", Is::GoogleAra(s("hava durumu İstanbul"))),
+            ("google'dan Ankara'yı arat", Is::GoogleAra(s("Ankara"))),
+            ("internette ucuz uçak bileti ara", Is::GoogleAra(s("ucuz uçak bileti"))),
+            ("Vikipedi'de Ankara'yı aç", Is::VikipediAc(s("Ankara"))),
+            ("vikipedide Mimar Sinan ara", Is::VikipediAc(s("Mimar Sinan"))),
+            ("İndirilenler'i aç", Is::KlasorAc("indirilenler")),
+            ("indirilenler klasörünü aç", Is::KlasorAc("indirilenler")),
+            ("belgelerim klasörünü aç", Is::KlasorAc("belgeler")),
+            ("resimleri aç", Is::KlasorAc("resimler")),
+            ("Masaüstüne Ödev diye klasör aç", Is::KlasorYeni("masaustu", s("Ödev"))),
+            ("masaüstünde Ödev adında yeni klasör oluştur", Is::KlasorYeni("masaustu", s("Ödev"))),
+            ("belgelere Lab Raporu adlı bir klasör aç", Is::KlasorYeni("belgeler", s("Lab Raporu"))),
+            ("12 çarpı 8 kaç", Is::Hesap(s("12 × 8"), 96.0)),
+            ("144 bölü 12 kaç eder", Is::Hesap(s("144 ÷ 12"), 12.0)),
+            ("100 eksi 45 hesapla", Is::Hesap(s("100 − 45"), 55.0)),
+            ("12*8 kaç", Is::Hesap(s("12 × 8"), 96.0)),
+            ("3,5 çarpı 2 kaç", Is::Hesap(s("3,5 × 2"), 7.0)),
+            ("2 artı 3 çarpı 4 kaç", Is::Hesap(s("2 + 3 × 4"), 14.0)),
+            ("200'ün yüzde 15'i kaç", Is::Hesap(s("200 × %15"), 30.0)),
+            ("ekran çözünürlüğüm kaç", Is::Cozunurluk),
+        ] {
+            assert_eq!(coz(m), Some(is), "{m}");
+        }
+        for m in ["hesap makinesinde 12 çarpı 8 yap", "Hesap makinesini açıp 12 çarpı 8 yaz"] {
+            assert_eq!(coz(m), Some(Is::HesapMakinesi { tuslar: s("12*8="), islem: s("12 × 8"), sonuc: 96.0 }), "{m}");
+        }
+        for (m, uri) in [
+            ("Bluetooth ayarlarını aç", "ms-settings:bluetooth"),
+            ("wifi ayarları", "ms-settings:network-wifi"),
+            ("windows ses ayarlarını aç", "ms-settings:sound"),
+            ("Windows güncelleme ayarlarını aç", "ms-settings:windowsupdate"),
+            ("windows ayarlarını aç", "ms-settings:"),
+            ("varsayılan uygulamaları aç", "ms-settings:defaultapps"),
+            ("gece ışığı ayarlarını aç", "ms-settings:nightlight"),
+        ] {
+            assert!(matches!(coz(m), Some(Is::Ayar(u, _)) if u == uri), "{m}: {:?}", coz(m));
+        }
+    }
+
+    #[test]
+    fn supheli_cumle_modele_kalir() {
+        for m in [
+            "youtube'u aç", "YouTube'da lofi açma", "YouTube'da nasıl video açılır", "YouTube'da açık olan videoyu kapat",
+            "YouTube'da bildirimleri aç", "YouTube'da altyazıyı aç", "YouTube'da sesi aç", "YouTube'da son izlediğim videoyu aç",
+            "YouTube'da abone olduklarımı aç", "YouTube'da tam ekran aç", "YouTube'da lofi aç ve sesi kıs", "YouTube'da lofi açıp bana linkini gönder",
+            "YouTube'u açıp lofi ara ve ikinci videoyu oynat", "Google'da oturum aç", "Google'da arama yapma", "Google'da hava durumunu ara sonra bana söyle",
+            "google'da uçak bileti arayıp en ucuzunu bul", "ayarlarını aç", "Ajan'ın ayarlarını aç", "WhatsApp ayarlarını aç", "youtube ayarlarını aç",
+            "masaüstünü göster", "masaüstünü aç", "indirilenleri sil", "indirilenlerdeki ödevi aç", "masaüstüne a/b diye klasör aç", "masaüstüne CON diye klasör aç",
+            "masaüstüne .. diye klasör aç", "masaüstüne diye klasör aç", "masaüstüne Ödev diye klasör aç ve içine dosya koy", "masaüstüne Ödev diye dosya aç",
+            "5 bölü 0 kaç", "12 çarpı kaç", "saat kaç", "12 elma kaç", "1.250 artı 5 kaç", "3 kaç", "hesap makinesinde 2 artı 3 çarpı 4 yap",
+            "hesap makinesinde ortalamamı hesapla", "ekran çözünürlüğünü değiştir", "/ara lofi", "YouTube'da lofi aç\nsil", "", "aç", "youtube'da aç",
+        ] {
+            assert_eq!(coz(m), None, "{m}");
+        }
+    }
+
+    #[test]
+    fn ilk_video_okunur() {
+        let s = r#"x"adSlotRenderer":{"videoId":"REKLAM00000"},"videoRenderer":{"videoId":"jfKfPfyJRdk","title":{"runs":[{"text":"lofi \"hip\" hop"}]}},"videoRenderer":{"videoId":"b"}"#;
+        assert_eq!(ilk_video(s), Some(("jfKfPfyJRdk".into(), Some("lofi \"hip\" hop".into()))));
+        assert_eq!(ilk_video(r#""videoRenderer":{"videoId":"../../kotu""#), None);
+        assert_eq!(ilk_video(r#""videoRenderer":{"videoId":"kısa"#), None);
+        assert_eq!(ilk_video("yok"), None);
+        assert_eq!(kodla("türev & a+b"), "t%C3%BCrev+%26+a%2Bb");
+        assert_eq!((yaz(96.0), yaz(0.1 + 0.2), yaz(-0.0)), ("96".into(), "0,3".into(), "0".into()));
+    }
+}

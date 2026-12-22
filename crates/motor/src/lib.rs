@@ -267,6 +267,11 @@ impl Engine {
         }
     }
 
+    /// Ekranlarin bolgeleri.
+    pub fn monitors(&self) -> Result<Vec<Rect>> {
+        self.parts.screen.monitors()
+    }
+
     /// Gosterilebilir pencereler; `only_app` varsa yalniz onunkiler.
     pub fn windows(&self) -> Result<Vec<WindowInfo>> {
         self.not_stopped()?;

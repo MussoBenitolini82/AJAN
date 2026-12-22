@@ -23,6 +23,7 @@ mod goruntu;
 mod gpu;
 mod hafiza;
 mod hatirlat;
+mod hazir;
 mod kasa;
 mod kilit;
 mod kirp;

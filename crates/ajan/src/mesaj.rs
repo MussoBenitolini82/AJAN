@@ -103,6 +103,11 @@ pub fn one_getir(e: &Engine, ad: &str, cancel: &Cancel) -> Result<()> {
     eyle(e, None, vec![a], cancel).map(drop)
 }
 
+/// Az once one getirilen pencereye tus ve yazi gonderir.
+pub fn tusla(e: &Engine, a: Vec<Action>, cancel: &Cancel) -> Result<()> {
+    eyle(e, None, a, cancel).map(drop)
+}
+
 fn eyle(e: &Engine, id: Option<u64>, a: Vec<Action>, cancel: &Cancel) -> Result<Option<Observation>> {
     let r = e.act_with(id, a, &ActOptions { image: false, cancel: cancel.clone() });
     match r.steps.into_iter().find_map(|s| match s.status {

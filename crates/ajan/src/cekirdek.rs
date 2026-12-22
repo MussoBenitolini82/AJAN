@@ -1000,6 +1000,9 @@ impl Cubuk {
             if let Some(is) = crate::mesaj::coz(metin) {
                 return self.mesajla(e, metin, is, sesli);
             }
+            if let Some(is) = crate::hazir::coz(metin) {
+                return self.hazir_is(e, metin, is);
+            }
         }
         let p = self.parser.parse(metin, self.basla.elapsed().as_millis() as u64);
         if p == Parsed::NotInstant {
@@ -1230,6 +1233,23 @@ impl Cubuk {
     }
 
     /// Kalibi net mesaji ya da yaziyi modelsiz yapar; dogrulayamazsa hicbir sey yazmadan modele birakir.
+    fn hazir_is(&mut self, e: &Arc<Engine>, metin: &str, is: crate::hazir::Is) -> String {
+        if let Some(m) = self.yol_ac() {
+            return m;
+        }
+        let (e, istek, sohbet) = (e.clone(), metin.to_string(), self.sohbet.clone());
+        self.uzun_is("hazir", move |stop, durum| {
+            let bas = Instant::now();
+            let r = crate::hazir::yap(&e, stop, &is, durum);
+            yol_yaz(if r.is_ok() { "hazir" } else { "hazir-hata" });
+            let m = r.as_ref().unwrap_or_else(|x| x);
+            crate::gecmis::kaydet("hazir", &istek, m, bas.elapsed(), &[]);
+            // "ikincisini ac" gibi devam istekleri icin.
+            kilit(&sohbet).ekle(&istek, m);
+            r
+        })
+    }
+
     fn mesajla(&mut self, e: &Arc<Engine>, metin: &str, is: crate::mesaj::Is, sesli: bool) -> String {
         if let Some(m) = self.yol_ac() {
             return m;
