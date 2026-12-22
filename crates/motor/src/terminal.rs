@@ -510,13 +510,13 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
     }
 
-    #[cfg(windows)]
     #[test]
     fn kesilen_cikti_belli_olur() {
         assert_eq!(bas("şğı", 3), "şğı");
         assert_eq!(bas("şğıx", 3), "şğı\n… [çıktı kesildi]");
     }
 
+    #[cfg(windows)]
     #[test]
     fn cok_cikti_kilitlemez_ve_kod_doner() {
         let c = yurut(ps("'x' * 300000; [Console]::Error.Write('e' * 100000); exit 3"), EN_UZUN, &|| None).unwrap();

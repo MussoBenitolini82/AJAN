@@ -108,6 +108,8 @@ impl Ui {
     pub fn dinleme_goster(&self, _sure: Duration, _seviye: f32) {}
     pub fn dinleme_bitti(&self) {}
     pub fn onizleme(&self, _metin: &str) {}
+    /// Komut cubugu yalniz Windows'ta var.
+    pub fn web_komutu(&self, _komut: &str) {}
     pub fn set_chat_mode(&self, _on: bool) {}
     pub fn set_hotkey(&self, _combo: Option<&str>) {}
     pub fn hotkey_error(&self) -> Option<String> {

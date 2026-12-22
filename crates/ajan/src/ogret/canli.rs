@@ -112,7 +112,8 @@ fn gercek_ogeler_kayitta_dogru_taninir() {
     let p = pencere_ac("saydam");
     let bul = || d.windows().unwrap().into_iter().find(|w| w.pid == p.0.id());
     bekle("pencere acilmadi", 20, || bul().is_some_and(|w| u.list(&w, 100, Duration::from_secs(2)).is_ok_and(|v| v.len() >= 5)));
-    let w = bul().unwrap();
+    // Testler yonetici olarak calisiyorsa pencere de yuksek yetkilidir ve engellenir; burada alanlar sinaniyor.
+    let w = ortak::WindowInfo { elevated: false, ..bul().unwrap() };
     let v = u.list(&w, 100, Duration::from_secs(5)).unwrap();
     let al = |rol: &str, ad: &str| v.iter().find(|e| e.role == rol && e.name == ad).unwrap_or_else(|| panic!("{ad}: {v:#?}"));
     let (ad, gizli) = (al("field", "Ad"), al("field", "Gizli"));
