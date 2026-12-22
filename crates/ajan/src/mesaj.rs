@@ -69,6 +69,28 @@ fn sozcukler(s: &str) -> Vec<String> {
     fold(s).split(|c: char| !c.is_alphanumeric()).filter(|x| !x.is_empty()).map(str::to_string).collect()
 }
 
+/// Alici olarak kullanicinin kendi sohbeti ("kendime yaz").
+const KENDIM: &str = "kendim";
+
+/// "+90 551 111 22 33", "0551 111 22 33" -> son on hane. Numara olmayan ad None.
+fn numara(s: &str) -> Option<String> {
+    let r: String = s.chars().filter(char::is_ascii_digit).collect();
+    let yalniz = s.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || "+()-\u{a0}\u{202a}\u{202c}\u{200e}".contains(c));
+    (yalniz && (10..=13).contains(&r.len())).then(|| r[r.len() - 10..].to_string())
+}
+
+/// Listedeki ya da basliktaki ad aranan kisi mi? Kendi sohbetinin adi "(Siz)" ile biter.
+fn eslesir(ad: &str, aranan: &str) -> bool {
+    let kendi = ad.strip_suffix("(siz)").or_else(|| ad.strip_suffix("(you)")).map(str::trim_end);
+    if aranan == KENDIM {
+        return kendi.is_some();
+    }
+    match numara(aranan) {
+        Some(n) => numara(kendi.unwrap_or(ad)).is_some_and(|x| x == n),
+        None => ad == aranan,
+    }
+}
+
 /// Uygulamayi one getirir; acik degilse acar. Yalniz bilinen uygulama adiyla cagrilir.
 pub fn one_getir(e: &Engine, ad: &str, cancel: &Cancel) -> Result<()> {
     let exe = crate::pencere_duzen::exeler(ad);
@@ -96,7 +118,7 @@ fn eyle(e: &Engine, id: Option<u64>, a: Vec<Action>, cancel: &Cancel) -> Result<
 pub fn yap(e: &Engine, stop: &StopToken, is: &Is, sure: Sureler, durum: &dyn Fn(&str)) -> Sonuc {
     let devir = stop.epoch();
     iptalli(stop, |cancel| {
-        let y = Yol { e, stop, cancel, devir, sure, durum };
+        let y = Yol { e, stop, cancel, devir, sure, durum, son: Default::default() };
         match &is.hedef {
             Hedef::WhatsApp(alici) => y.whatsapp(alici, &is.metin, is.gonder),
             Hedef::Uygulama(ad) => y.uygulama(ad, &is.metin, is.gonder),
@@ -137,6 +159,8 @@ struct Yol<'a> {
     devir: u64,
     sure: Sureler,
     durum: &'a dyn Fn(&str),
+    /// Son adimin ardindan motorun verdigi, henuz bakilmamis ekran.
+    son: std::cell::RefCell<Option<Observation>>,
 }
 
 type Adim<T> = std::result::Result<T, Sonuc>;
@@ -169,12 +193,18 @@ impl Yol<'_> {
 
     fn bak(&self, h: isize) -> Result<Observation> {
         self.denetle()?;
+        if let Some(o) = self.son.take().filter(|o| o.window.as_ref().is_some_and(|w| w.hwnd == h)) {
+            return Ok(o);
+        }
         self.e.observe(&ObserveOptions { image: false, window: Some(h), ..Default::default() })
     }
 
     fn yap(&self, o: &Observation, a: Action) -> Result<()> {
         self.denetle()?;
-        eyle(self.e, Some(o.id), vec![a], self.cancel).map(drop)
+        self.son.take();
+        let yeni = eyle(self.e, Some(o.id), vec![a], self.cancel)?;
+        self.son.replace(yeni);
+        Ok(())
     }
 
     /// `f` deger verene dek bakar; sure dolarsa None.
@@ -225,24 +255,42 @@ impl Yol<'_> {
 
     fn whatsapp(&self, alici: &str, metin: &str, gonder: bool) -> Adim<Sonuc> {
         let once = |x| self.hata(x, Asama::Once);
-        let sonra = |x| self.hata(x, Asama::Yazildi);
         let birak = |neden: &str| Err(Sonuc::Modele(modele(neden)));
         let h = self.pencere("WhatsApp")?.hwnd;
+        let aranan = sade_ad(alici);
+        // Arama kutusuna yazilan ve kullaniciya soylenen ad.
+        let (arat, alici) = match aranan.as_str() {
+            KENDIM => ("(Siz)", "kendin"),
+            _ => (alici, alici),
+        };
         let Some((ilk, _)) = self.bekle(h, self.sure.oge, |o| (!o.elements.is_empty()).then_some(())).map_err(once)? else {
             return birak("WhatsApp penceresinin öğeleri okunamadı");
         };
+        // Kendi sohbeti ve numara tektir: dogru sohbet zaten aciksa aranmaz. Ayni adda iki kisi
+        // olabilecegi icin adla istenen kisi her zaman aranir.
+        if aranan == KENDIM || numara(&aranan).is_some() {
+            let acik = arama_kutusu(&ilk)
+                .filter(|a| mesaj_kutusu(&ilk, a.rect).is_some_and(|k| sohbet_onun_mu(&ilk, a.rect, &k, &aranan) == Some(true)));
+            if let Some(a) = acik {
+                return self.sohbete_yaz(h, a.rect, &aranan, alici, metin, gonder);
+            }
+        }
         (self.durum)(&format!("“{alici}” aranıyor…"));
         self.yap(&ilk, Action::Key { combo: "ctrl+f".into() }).map_err(once)?;
-        let Some((o, _)) = self.odakla(h, arama_kutusu).map_err(once)? else { return birak("arama kutusu bulunamadı") };
-        self.yap(&o, Action::Key { combo: "ctrl+a".into() }).map_err(once)?;
-        // Odak kaydiysa ad baska kutuya yazilmasin.
-        let Some((o, arama)) = self.bekle(h, self.sure.oge, |o| arama_kutusu(o).filter(|k| k.focused)).map_err(once)? else {
-            return birak("arama kutusu odakta kalmadı");
-        };
+        let Some((o, arama)) = self.odakla(h, arama_kutusu).map_err(once)? else { return birak("arama kutusu bulunamadı") };
+        let (mut o, mut arama) = (o, arama);
+        if arama.value.as_deref().is_none_or(|v| !gorunen(v).trim().is_empty()) {
+            self.yap(&o, Action::Key { combo: "ctrl+a".into() }).map_err(once)?;
+            // Odak kaydiysa ad baska kutuya yazilmasin.
+            match self.bekle(h, self.sure.oge, |o| arama_kutusu(o).filter(|k| k.focused)).map_err(once)? {
+                Some(x) => (o, arama) = x,
+                None => return birak("arama kutusu odakta kalmadı"),
+            }
+        }
         let onceki_adlar = sohbet_adlari(&o, arama.rect);
-        self.yap(&o, Action::Type { text: alici.into() }).map_err(once)?;
+        self.yap(&o, Action::Type { text: arat.into() }).map_err(once)?;
 
-        let aranan = sade_ad(alici);
+        let yazilan = sade_ad(arat);
         let bas = Instant::now();
         let mut son_gorulen: Option<Vec<(i32, i32)>> = None;
         let bulunan = self
@@ -250,7 +298,7 @@ impl Yol<'_> {
                 let kutu = arama_kutusu(o)?;
                 let a = adaylar(o, kutu.rect, &aranan);
                 let simdi: Vec<(i32, i32)> = a.iter().map(|e| e.rect.center()).collect();
-                let aranmis = kutu.value.as_deref().is_none_or(|v| sade_ad(v) == aranan);
+                let aranmis = kutu.value.as_deref().is_none_or(|v| sade_ad(v) == yazilan);
                 let ayni = son_gorulen.as_ref() == Some(&simdi);
                 son_gorulen = Some(simdi);
                 (aranmis && ayni && !a.is_empty() && bas.elapsed() >= self.sure.durulma).then_some((a, kutu.rect))
@@ -306,6 +354,15 @@ impl Yol<'_> {
             }
             return birak(&format!("açılan sohbetin “{alici}” olduğu doğrulanamadı"));
         }
+        self.sohbete_yaz(h, kutu, &aranan, alici, metin, gonder)
+    }
+
+    /// Acik sohbet her bakista yeniden dogrulanir; `kutu` arama kutusunun yeridir.
+    fn sohbete_yaz(&self, h: isize, kutu: Rect, aranan: &str, alici: &str, metin: &str, gonder: bool) -> Adim<Sonuc> {
+        let once = |x| self.hata(x, Asama::Once);
+        let sonra = |x| self.hata(x, Asama::Yazildi);
+        let birak = |neden: &str| Err(Sonuc::Modele(modele(neden)));
+        let dogru = |o: &Observation| mesaj_kutusu(o, kutu).filter(|k| sohbet_onun_mu(o, kutu, k, aranan) == Some(true));
         let Some((o, k)) = self.odakla(h, dogru).map_err(once)? else { return birak("mesaj kutusuna geçilemedi") };
         match taslak(&k) {
             None => return birak("mesaj kutusunun boş olduğu doğrulanamadı"),
@@ -409,6 +466,15 @@ fn arama_kutusu(o: &Observation) -> Option<Element> {
         .filter(|e| alan_mi(e) && e.role != "document" && !mesaj_adi_mi(&e.name) && e.rect.center().0 < p.x + p.w / 2)
         .filter(|e| sozcukler(&e.name).iter().any(|s| matches!(s.as_str(), "ara" | "arama" | "aratin" | "arayin" | "search")))
         .collect();
+    if v.is_empty() {
+        // WhatsApp, icine yazi girilince kutunun adini siler.
+        v = o
+            .elements
+            .iter()
+            .filter(|e| alan_mi(e) && e.role == "field" && e.focused && e.name.trim().is_empty())
+            .filter(|e| e.rect.center().0 < p.x + p.w / 2 && e.rect.center().1 < p.y + p.h / 4)
+            .collect();
+    }
     if v.len() > 1 {
         v.retain(|e| e.focused);
     }
@@ -430,7 +496,7 @@ fn mesaj_kutusu(o: &Observation, arama: Rect) -> Option<Element> {
 /// "Ahmet adlı kişiye mesaj yazın" -> "ahmet"
 fn kutudaki_ad(kutu: &str) -> Option<String> {
     let s = sade_ad(kutu);
-    let ad = s.split_once(" adli ").map(|(a, _)| a).or_else(|| s.strip_prefix("type a message to "))?;
+    let ad = [" adli ", " sohbetine "].iter().find_map(|k| s.split_once(k)).map(|(a, _)| a).or_else(|| s.strip_prefix("type a message to "))?;
     let ad = ad.trim_matches(|c: char| c.is_ascii_punctuation() || c == ' ');
     (!ad.is_empty()).then(|| ad.to_string())
 }
@@ -438,10 +504,15 @@ fn kutudaki_ad(kutu: &str) -> Option<String> {
 /// Acik sohbet aranan kisinin mi? None: anlasilamadi.
 /// Baslik seridi arama kutusunun ustundeki bolgedir; mesaj balonlari oraya cikamaz.
 fn sohbet_onun_mu(o: &Observation, arama: Rect, kutu: &Element, aranan: &str) -> Option<bool> {
-    if let Some(k) = kutudaki_ad(&kutu.name) {
-        return Some(k == aranan);
-    }
     let serit = |e: &&Element| e.rect.x >= arama.x + arama.w && e.rect.center().1 < arama.y;
+    if aranan == KENDIM {
+        // "(Siz)" bir grubun adinda da gecebilir; bu alt yazi yalniz kisinin kendi sohbetindedir.
+        let alt = |e: &Element| matches!(sade_ad(&e.name).as_str(), "kendinize mesaj gonderin" | "message yourself");
+        return Some(o.elements.iter().filter(serit).any(|e| e.role == "text" && alt(e)));
+    }
+    if let Some(k) = kutudaki_ad(&kutu.name) {
+        return Some(eslesir(&k, aranan));
+    }
     let en_ust = o
         .elements
         .iter()
@@ -449,13 +520,13 @@ fn sohbet_onun_mu(o: &Observation, arama: Rect, kutu: &Element, aranan: &str) ->
         .filter(|e| e.role == "text" && !matches!(sade_ad(&e.name).as_str(), "" | "whatsapp"))
         .min_by_key(|e| (e.rect.center().1, e.rect.x));
     match en_ust {
-        Some(e) if sade_ad(&e.name) == aranan => Some(true),
+        Some(e) if eslesir(&sade_ad(&e.name), aranan) => Some(true),
         Some(_) => None,
         None => o
             .elements
             .iter()
             .filter(serit)
-            .any(|e| matches!(e.role.as_str(), "button" | "group" | "link") && sade_ad(&e.name) == aranan)
+            .any(|e| matches!(e.role.as_str(), "button" | "group" | "link") && eslesir(&sade_ad(&e.name), aranan))
             .then_some(true),
     }
 }
@@ -515,7 +586,7 @@ fn liste<'o>(o: &'o Observation, arama: Rect) -> impl Iterator<Item = &'o Elemen
 /// Adi aranan ile kesin ayni olan satirlar; bir satirin ic ice ogeleri tek sayilir.
 fn adaylar(o: &Observation, arama: Rect, aranan: &str) -> Vec<Element> {
     let mut satirlar: Vec<Element> = Vec::new();
-    for e in liste(o, arama).filter(|e| satir_adi(&e.name) == aranan) {
+    for e in liste(o, arama).filter(|e| eslesir(&satir_adi(&e.name), aranan)) {
         let ic = |a: &Element, b: &Element| {
             let y = a.rect.center().1;
             y >= b.rect.y && y < b.rect.y + b.rect.h

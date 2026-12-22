@@ -26,6 +26,10 @@ fn net_mesaj_cumleleri_cozulur() {
         ("vatsap'tan bedime iyi geceler gönder", "bedim", "iyi geceler"),
         ("WhatsApp'ta Ahmet'e \"ne zaman geliyorsun?\" yaz", "Ahmet", "ne zaman geliyorsun?"),
         ("WhatsApp'tan Ahmet'e yarın yokum diye mesaj at", "Ahmet", "yarın yokum"),
+        ("WhatsApp'ta kendime toplantı saat beşte yaz", "kendim", "toplantı saat beşte"),
+        ("WhatsApp'tan kendi numarama toplantı saat beşte gönder", "kendim", "toplantı saat beşte"),
+        ("WhatsApp'ta +90 555 111 22 33'e selam yaz", "+90 555 111 22 33", "selam"),
+        ("WhatsApp'tan 05551112233 numarasına selam gönder", "05551112233", "selam"),
     ] {
         assert_eq!(is_(m), Some((Hedef::WhatsApp(kisi.into()), metin.into(), true)), "{m}");
     }
@@ -69,6 +73,9 @@ fn emin_olunmayan_cumle_modele_kalir() {
         "WhatsApp'ta Ahmet'e selam yaz\nsonra kapat",
         "WhatsApp'tan Ahmet'e 500 lira para gönder",
         "WhatsApp'a şunu yaz: selam",
+        "WhatsApp'ta 0555 111 22'ye selam yaz",
+        "WhatsApp'ta 0555 111 22 33 selam yaz",
+        "WhatsApp'ta 5 kişiye selam yaz",
         "Not Defteri'ne alışveriş listesi yaz",
         "Chrome'a şunu yaz: selam",
         "terminale şunu yaz: dir",
@@ -85,6 +92,8 @@ struct Wa {
     /// Tiklaninca acilan sohbetin basligi; bos: tiklanan kisi.
     yanlis_acilir: Option<&'static str>,
     baslik_yok: bool,
+    /// Basligin altindaki yazi.
+    alt_yazi: &'static str,
     /// Yalniz bu kisinin kutusunda yarim yazi vardir.
     taslak: &'static str,
     arama: String,
@@ -102,7 +111,7 @@ impl Wa {
             e
         };
         let r = |x, y, w, h| Rect { x, y, w, h };
-        let mut v = vec![kur(1, "field", "Aratın veya yeni bir sohbet başlatın", r(10, 60, 250, 30), Some(&self.arama), self.odak == "arama")];
+        let mut v = vec![kur(1, "field", if self.arama.is_empty() { "Aratın veya yeni bir sohbet başlatın" } else { "" }, r(10, 60, 250, 30), Some(&self.arama), self.odak == "arama")];
         let mut y = 110;
         let ara = sade_ad(&self.arama);
         for (i, (ad, rol)) in self.kisiler.iter().enumerate() {
@@ -114,6 +123,9 @@ impl Wa {
         if !self.acik.is_empty() {
             if !self.baslik_yok {
                 v.push(kur(50, "text", &self.acik, r(400, 15, 100, 20), None, false));
+            }
+            if !self.alt_yazi.is_empty() {
+                v.push(kur(53, "text", self.alt_yazi, r(400, 36, 100, 14), None, false));
             }
             // Baslikla ayni metni tasiyan bir balon, baslik yerine gecmemeli.
             v.push(kur(51, "text", "Ahmet", r(400, 300, 100, 20), None, false));
@@ -221,6 +233,23 @@ fn saatli_satir_ve_dugme_de_taninir() {
     let k = kur(Wa { kisiler: vec![("Ahmet 14:20 tamam görüşürüz", "button")], yanlis_acilir: Some("Ahmet"), ..Wa::default() });
     assert!(matches!(k.yap(M), Sonuc::Bitti(_)));
     assert_eq!(k.giden().len(), 1);
+}
+
+#[test]
+fn kendine_ve_numaraya_yalniz_dogru_sohbette_yazilir() {
+    const BEN: &str = "+90 555 111 22 33 (Siz)";
+    let alt = "Kendinize mesaj gönderin";
+    let k = kur(Wa { alt_yazi: alt, ..kisiler(&["Ayşe", BEN]) });
+    assert_eq!(k.yap("WhatsApp'ta kendime toplantı saat beşte yaz"), Sonuc::Bitti("Mesajı “kendin” sohbetine gönderdim.".into()));
+    assert_eq!(k.giden(), [(BEN.to_string(), "toplantı saat beşte".to_string())]);
+    // Adinda "(Siz)" gecen grup kisinin kendisi degildir.
+    let k = kur(kisiler(&["Aile (Siz)"]));
+    assert!(!matches!(k.yap("WhatsApp'ta kendime yarın geliyorum yaz"), Sonuc::Bitti(m) if m.contains("gönderdim")));
+    k.dokunulmadi();
+    assert!(eslesir("+90 555 111 22 33", "0555 111 22 33") && eslesir("+90 555 111 22 33 (siz)", "05551112233"));
+    assert!(!eslesir("+90 555 111 22 34", "05551112233") && !eslesir("ahmet 05551112233", "05551112233"));
+    assert!(!eslesir("ahmet", KENDIM));
+    assert_eq!(kutudaki_ad("+90 555 111 22 33 sohbetine bir mesaj yazın").as_deref(), Some("90 555 111 22 33"));
 }
 
 #[test]

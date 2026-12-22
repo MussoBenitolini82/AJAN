@@ -14,7 +14,7 @@ const YAKINLAR: &[&str] = &[
 /// Kisi adi olamayan yonelmeler.
 const KISI_DEGIL: &[&str] = &[
     "herkese", "ona", "buna", "suna", "bana", "sana", "bize", "size", "onlara", "bunlara", "hepsine", "birine", "gruba", "kendime",
-    "kendine", "hemen", "sonra", "yarina", "aksama", "sabaha", "gece", "once", "daha", "para", "nasila",
+    "kendine", "hemen", "sonra", "yarina", "aksama", "sabaha", "gece", "once", "daha", "para", "nasila", "numarasina", "numaraya",
 ];
 /// "gonder" ile gelirse metin degil, dosyadir.
 const DOSYA: &[&str] = &[
@@ -261,10 +261,39 @@ fn yonelme(ek: &str) -> bool {
     matches!(ek, "e" | "a" | "ye" | "ya" | "ne" | "na")
 }
 
+/// "0551 111 22 33'e", "05511112233 numarasına". Bittigi yer acikca belli degilse None.
+fn numara_alici(v: &Soz, i: usize) -> Option<(String, usize)> {
+    for k in i..v.len().min(i + 6) {
+        if let Some((son, ek)) = kesmeli(v.ham(k)) {
+            let bas = v.ara(i, k);
+            let n = if bas.is_empty() { son.to_string() } else { format!("{bas} {son}") };
+            return (yonelme(&ek) && super::numara(&n).is_some()).then_some((n, k + 1));
+        }
+        if k > i && v.var(k, &["numarasina", "numaraya", "nolu", "numarali"]) {
+            let j = k + 1 + (v.var(k, &["nolu", "numarali"]) && v.var(k + 1, &["numaraya", "telefona", "kisiye"])) as usize;
+            let n = v.ara(i, k).to_string();
+            return super::numara(&n).map(|_| (n, j));
+        }
+        if !v.ham(k).chars().all(|c| c.is_ascii_digit() || "+()-".contains(c)) {
+            return None;
+        }
+    }
+    None
+}
+
 /// Alici adi (eki atilmis, yazildigi gibi) ve sonraki sozcugun yeri.
 fn alici(v: &Soz, i: usize) -> Option<(String, usize)> {
     if i >= v.len() {
         return None;
+    }
+    if v.var(i, &["kendime"]) {
+        return Some((super::KENDIM.into(), i + 1));
+    }
+    if v.var(i, &["kendi"]) && v.var(i + 1, &["kendime", "numarama", "sohbetime"]) {
+        return Some((super::KENDIM.into(), i + 2));
+    }
+    if v.ham(i).starts_with(|c: char| c.is_ascii_digit() || "+(".contains(c)) {
+        return numara_alici(v, i);
     }
     if let Some(k) = eksiz(v.ham(i)).filter(|k| YAKINLAR.contains(&fold(k).as_str())) {
         return Some((k, i + 1));

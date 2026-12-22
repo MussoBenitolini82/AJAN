@@ -44,8 +44,9 @@ pub(crate) fn sinifla(metin: &str) -> Option<AnindaKomut> {
         }
         "sesi kis" | "sesi azalt" | "sesi dusur" | "ses kis" => Some(AnindaKomut::SesKis),
         "sesi kapat" | "sustur" | "sessize al" | "sesi kes" => Some(AnindaKomut::SesSustur),
-        "muzigi durdur" | "sarkiyi durdur" | "muzigi duraklat" => Some(AnindaKomut::MedyaDurdur),
-        "muzigi baslat" | "sarkiyi baslat" => Some(AnindaKomut::MedyaBaslat),
+        "muzigi durdur" | "sarkiyi durdur" | "muzigi duraklat" | "sarkiyi duraklat" | "videoyu durdur" | "videoyu duraklat"
+        | "calan videoyu durdur" | "calan videoyu duraklat" => Some(AnindaKomut::MedyaDurdur),
+        "muzigi baslat" | "sarkiyi baslat" | "videoyu devam ettir" | "muzigi devam ettir" => Some(AnindaKomut::MedyaBaslat),
         "oynat duraklat" => Some(AnindaKomut::MedyaOynatDuraklat),
         "sonraki sarki" | "sarkiyi gec" | "siradaki sarki" | "sonraki parca" => {
             Some(AnindaKomut::MedyaSonraki)
@@ -387,8 +388,8 @@ fn medya_yap(k: AnindaKomut) -> String {
     let r: Option<bool> = None;
     match r {
         Some(true) => onay_mesaji(k),
-        Some(false) if durdur => "Çalan müzik yok.".into(),
-        Some(false) => "Başlatılacak müzik yok ya da zaten çalıyor.".into(),
+        Some(false) if durdur => "Çalan bir şey yok.".into(),
+        Some(false) => "Başlatılacak bir şey yok ya da zaten çalıyor.".into(),
         // Windows'un medya denetimine ulasilamadi: tek secenek oynat/duraklat tusu.
         None => {
             calistir(AnindaKomut::MedyaOynatDuraklat);
@@ -414,9 +415,9 @@ fn onay_mesaji(komut: AnindaKomut) -> String {
         AnindaKomut::SesAc => "Ses açıldı.".into(),
         AnindaKomut::SesKis => "Ses kısıldı.".into(),
         AnindaKomut::SesSustur => "Sessize alındı.".into(),
-        AnindaKomut::MedyaOynatDuraklat => "Müzik oynat/duraklat uygulandı.".into(),
-        AnindaKomut::MedyaDurdur => "Müzik durduruldu.".into(),
-        AnindaKomut::MedyaBaslat => "Müzik başlatıldı.".into(),
+        AnindaKomut::MedyaOynatDuraklat => "Oynat/duraklat uygulandı.".into(),
+        AnindaKomut::MedyaDurdur => "Oynatma durduruldu.".into(),
+        AnindaKomut::MedyaBaslat => "Oynatma başlatıldı.".into(),
         AnindaKomut::MedyaSonraki => "Sonraki şarkıya geçildi.".into(),
         AnindaKomut::MedyaOnceki => "Önceki şarkıya geçildi.".into(),
         AnindaKomut::EkraniKilitle => "Ekran kilitlendi.".into(),
@@ -828,10 +829,10 @@ mod tests {
         for s in ["sesi kapat", "Sustur!", "sessize al.", "Sesi kes:"] {
             assert_eq!(sinifla(s), Some(AnindaKomut::SesSustur), "input: {s}");
         }
-        for s in ["müziği durdur", "Şarkıyı durdur.", "MÜZİĞİ DURAKLAT!"] {
+        for s in ["müziği durdur", "Şarkıyı durdur.", "MÜZİĞİ DURAKLAT!", "videoyu duraklat", "Çalan videoyu durdur."] {
             assert_eq!(sinifla(s), Some(AnindaKomut::MedyaDurdur), "input: {s}");
         }
-        for s in ["müziği başlat", "şarkıyı başlat?"] {
+        for s in ["müziği başlat", "şarkıyı başlat?", "videoyu devam ettir"] {
             assert_eq!(sinifla(s), Some(AnindaKomut::MedyaBaslat), "input: {s}");
         }
         assert_eq!(sinifla("oynat duraklat"), Some(AnindaKomut::MedyaOynatDuraklat));

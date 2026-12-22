@@ -2191,7 +2191,11 @@ fn harmless_key(p: &ParsedCombo, ctx: &RiskContext) -> bool {
                     | "v"
             ) && !terminal
         }
-        (true, false, true, false) => nav || matches!(k, "t" | "z"),
+        // Dosya Gezgini'nde Ctrl+Shift+N yalniz bos bir klasor acar.
+        (true, false, true, false) => {
+            nav || matches!(k, "t" | "z")
+                || k == "n" && ctx.window.is_some_and(|w| is_explorer_window(w) && !is_run_title(w))
+        }
         (false, true, false, false) => matches!(k, "left" | "right" | "up" | "tab"),
         (false, true, true, false) => k == "tab",
         (false, false, false, true) => matches!(k, "up" | "down" | "left" | "right" | "d" | "e"),
@@ -3387,6 +3391,11 @@ mod tests {
         assert!(asks(&click("link", "Sil", &w)));
         let gezgin = make_window("explorer.exe", "Bu bilgisayar");
         assert!(asks(&click("menuitem", "Format", &gezgin)));
+        let yeni = Action::Key { combo: "ctrl+shift+n".into() };
+        assert_eq!(assess(&yeni, &ctx_with(Some(&gezgin), None, None)), Risk::Allow);
+        for (exe, ad) in [("explorer.exe", "Çalıştır"), ("chrome.exe", "Sekme"), ("cmd.exe", "Komut")] {
+            assert!(asks(&assess(&yeni, &ctx_with(Some(&make_window(exe, ad)), None, None))), "{exe}");
+        }
     }
 
     #[test]

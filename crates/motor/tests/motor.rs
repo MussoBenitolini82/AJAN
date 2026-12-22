@@ -950,6 +950,22 @@ fn yeni_ekranda_yanip_sonen_imlec_beklemeyi_uzatmaz() {
 }
 
 #[test]
+fn hep_oynayan_ekranda_yeni_sayfanin_ogeleri_durulunca_biter() {
+    let k = kit(Mode::Drive);
+    screen_by_time(&k, |t| t as u64 / 50);
+    let f = k.fake.clone();
+    std::thread::scope(|s| {
+        let id = k.look().id;
+        s.spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            f.with(|w| w.elements[0].name = "Yeni sayfa".into());
+        });
+        let o = k.engine.act(Some(id), vec![Action::Wait { ms: 8000 }]);
+        assert!(early(&o) && (1800..4500).contains(&o.steps[0].ms), "{o:?}");
+    });
+}
+
+#[test]
 fn one_gelen_pencere_degisim_sayilir() {
     let k = kit(Mode::Drive);
     let f = k.fake.clone();
@@ -1227,6 +1243,36 @@ fn gunluk_eski_nedenini_kodla_yazar() {
     let _ = std::fs::remove_file(&p);
     assert!(log.contains("\"neden\":\"onde_degil\"") && log.contains("\"yenilendi\":true"), "{log}");
     assert!(log.contains("\"liste\":\"dolu\""), "{log}");
+}
+
+#[test]
+fn bakista_da_arkada_olan_pencere_one_getirilir() {
+    let bak = |k: &Kit| {
+        k.fake.with(|w| w.front = Some(2));
+        let opt = ObserveOptions { window: Some(1), ..Default::default() };
+        k.engine.observe(&opt).unwrap().id
+    };
+    let k = kit(Mode::Drive);
+    let id = bak(&k);
+    assert!(k.engine.act(Some(id), vec![click(1)]).ok());
+    assert_eq!(k.fake.sent(), ["one 1", "oge Kaydet Invoke -"]);
+    // Bakistan sonra baska pencereye gecildiyse, ayni uygulamanin iletisi ya da yonetici penceresi
+    // ondeyse ve pencere bakista ondeyken arkaya dustuyse kullanicinin isine karisilmaz.
+    let changes: [fn(&mut World); 3] =
+        [|w| w.front = None, |w| w.win(2).pid = w.win(1).pid, |w| w.win(2).elevated = true];
+    for (i, change) in changes.into_iter().enumerate() {
+        let k = kit(Mode::Drive);
+        let id = bak(&k);
+        k.fake.with(change);
+        assert!(stale(&k.engine.act(Some(id), vec![click(1)]), 0), "{i}");
+        assert!(k.fake.sent().is_empty(), "{i}");
+    }
+    // One gelen pencerede hedef artik baskaysa basilmaz.
+    let k = kit(Mode::Drive);
+    let id = bak(&k);
+    k.fake.with(|w| w.elements[0].name = "Sil".into());
+    assert!(stale(&k.engine.act(Some(id), vec![click(1)]), 0));
+    assert_eq!(k.fake.sent(), ["one 1"]);
 }
 
 // ---- canli gosterim ----

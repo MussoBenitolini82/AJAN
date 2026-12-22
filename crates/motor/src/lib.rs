@@ -75,6 +75,8 @@ impl State {
 pub(crate) struct Snapshot {
     id: u64,
     window: Option<WindowInfo>,
+    /// Bakis aninda onde olan pencere (kendi penceremiz de olabilir).
+    front: Option<isize>,
     elements: Vec<Element>,
     view: Option<View>,
     hash: Option<u64>,
@@ -369,6 +371,7 @@ impl Engine {
         let start = Instant::now();
         let edge = edge.clamp(MIN_EDGE, MAX_EDGE);
         let target = self.pick(&pick)?;
+        let front = self.parts.desktop.foreground().ok().flatten().map(|w| w.hwnd);
         let window = match &target {
             Target::Window(w) => Some(w.clone()),
             Target::Monitor(_) => None,
@@ -456,6 +459,7 @@ impl Engine {
         st.latest = Some(Arc::new(Snapshot {
             id,
             window: window.clone(),
+            front,
             elements: elements.clone(),
             view,
             hash,

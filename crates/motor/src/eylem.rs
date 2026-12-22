@@ -24,6 +24,11 @@ const WAIT_STEP: Duration = Duration::from_millis(150);
 const WAIT_CALM: Duration = Duration::from_millis(700);
 /// Imlecin tam bir yanip sonmesi bu sureye sigar.
 const WAIT_BLINK: Duration = Duration::from_millis(1200);
+/// Video gibi hic durulmayan ekranda ogeler de izlenir: yeni sayfanin ogeleri bu kadar ayni kalirsa
+/// yuklenmis sayilir.
+const LIST_CALM: Duration = Duration::from_millis(900);
+const LIST_FROM: Duration = Duration::from_millis(1100);
+const LIST_BUDGET: Duration = Duration::from_millis(250);
 /// Yakalama yavassa iki ornek yetmez: aradaki degisim kacmis olabilir.
 const WAIT_SAMPLES: u32 = 3;
 
@@ -110,6 +115,18 @@ impl Calm {
         let turns = looks().zip(looks().skip(1)).filter(|(a, b)| a != b).count();
         now - self.recent[0].0 >= WAIT_BLINK && turns >= 2 && looks().all(|x| x == k || Some(x) == other)
     }
+}
+
+/// Ogelerin rol ve adlarinin ozeti. Rakamlar atilir: sure sayaci sayfanin degistigini gostermez.
+fn signature(list: &[Element]) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for e in list {
+        e.role.hash(&mut h);
+        e.name.chars().filter(|c| !c.is_ascii_digit()).for_each(|c| c.hash(&mut h));
+        0u8.hash(&mut h);
+    }
+    (!list.is_empty()).then(|| h.finish())
 }
 
 struct Run<'a> {
@@ -648,7 +665,9 @@ impl Engine {
                     shown = Some(s);
                     way
                 });
-                if let Some(way) = way.filter(|w| !w.is_zero()) {
+                // Yazida ve kisayolda basilacak nokta yoktur; gosterge yolunu yazarken tamamlar.
+                let nokta = !matches!(a, Action::Type { .. } | Action::Key { .. } | Action::SetText { .. });
+                if let Some(way) = way.filter(|w| nokta && !w.is_zero()) {
                     let end = Instant::now() + way;
                     while let Some(left) = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
                         std::thread::sleep(left.min(TICK));
@@ -707,14 +726,27 @@ impl Engine {
         };
         let before = seen.as_deref().and_then(|s| s.window.as_ref().map(|w| w.hwnd).zip(s.hash));
         let mut calm = Calm::new(before);
+        let eski_liste = seen.as_deref().and_then(|s| signature(&s.elements));
+        let mut liste: Option<(u64, Instant, u32)> = None;
         // Yakalamasi suren pencere ve sonraki bakis ani.
         let mut asked: Option<isize> = None;
         let mut next = start;
         while let Some(left) = max.checked_sub(start.elapsed()).filter(|d| !d.is_zero()) {
             if let Some((ask, got)) = &watch {
                 if let Some(hwnd) = asked {
-                    if let Ok(hash) = got.try_recv() {
+                    if let Ok((hash, ogeler)) = got.try_recv() {
                         asked = None;
+                        if let Some(ogeler) = ogeler {
+                            liste = match (ogeler, liste) {
+                                (Some(k), Some((x, t, n))) if x == k => Some((k, t, n + 1)),
+                                (Some(k), _) => Some((k, Instant::now(), 1)),
+                                (None, _) => None,
+                            };
+                            if liste.is_some_and(|(k, t, n)| n >= WAIT_SAMPLES && t.elapsed() >= LIST_CALM && Some(k) != eski_liste) {
+                                run.izlendi = run.last.then_some(true);
+                                return Ok(Some(start.elapsed()));
+                            }
+                        }
                         if calm.add(hash.map(|h| (hwnd, h))) && start.elapsed() >= WAIT_MIN {
                             run.izlendi = run.last.then_some(false);
                             return Ok(Some(start.elapsed()));
@@ -725,7 +757,8 @@ impl Engine {
                     match self.pick(&pick) {
                         Ok(t) => {
                             let hwnd = if let Target::Window(w) = &t { w.hwnd } else { 0 };
-                            asked = ask.send(t).is_ok().then_some(hwnd);
+                            let ogeler = eski_liste.is_some() && start.elapsed() >= LIST_FROM;
+                            asked = ask.send((t, ogeler)).is_ok().then_some(hwnd);
                         }
                         Err(_) => {
                             calm.add(None);
@@ -745,14 +778,20 @@ impl Engine {
 
     /// Ozeti ayri parcacikta alir: donmus pencerenin yakalanmasi durdurmayi ve sureyi geciktirmez.
     /// Parcacik acilmaz ya da cokerse kanal kapanir, bekleme sureye doner.
-    fn watcher(&self) -> (Sender<Target>, Receiver<Option<u64>>) {
-        let (ask, targets) = channel::<Target>();
+    /// `true` istenirse ogelerin ozeti de alinir.
+    #[allow(clippy::type_complexity)]
+    fn watcher(&self) -> (Sender<(Target, bool)>, Receiver<(Option<u64>, Option<Option<u64>>)>) {
+        let (ask, targets) = channel::<(Target, bool)>();
         let (give, got) = channel();
-        let screen = self.parts.screen.clone();
+        let (screen, elements) = (self.parts.screen.clone(), self.parts.elements.clone());
         let _ = std::thread::Builder::new().name("bekle-ekran".into()).spawn(move || {
-            for t in targets {
+            for (t, ogeler) in targets {
                 let hash = screen.capture_hash(&t).ok().flatten().map(|(_, h)| h);
-                if give.send(hash).is_err() {
+                let ogeler = ogeler.then(|| match &t {
+                    Target::Window(w) => elements.list(w, ELEMENT_LIMIT, LIST_BUDGET).ok().and_then(|l| signature(&l)),
+                    _ => None,
+                });
+                if give.send((hash, ogeler)).is_err() {
                     return;
                 }
             }
@@ -797,6 +836,13 @@ impl Engine {
         let mut new = Snapshot::clone(&snap);
         match reason(why) {
             Reason::WindowMoved => new.window = Some(self.live_window(old)?),
+            Reason::NotFront => {
+                if !self.raise(run, &snap, old)? {
+                    return Ok(false);
+                }
+                new.window = Some(self.live_window(old)?);
+                new.front = Some(old.hwnd);
+            }
             Reason::ElementGone => {
                 let end = Instant::now() + RENEW_WAIT;
                 while Instant::now() < end {
@@ -994,8 +1040,44 @@ impl Engine {
         Ok(self.parts.desktop.foreground()?.is_some_and(|f| f.hwnd == w.hwnd && same_owner(&f, w)))
     }
 
+    /// Hedef bakis aninda da arkadaydi ve ondeki pencere o zamandan beri degismedi (or. istek Ajan'in
+    /// cubugundan yazildi): kullanici araya girmemistir, pencere one getirilir. Ayni uygulamanin iletisi
+    /// ondeyse, bakistan sonra baska pencereye gecildiyse ya da girdi gittiyse dokunulmaz.
+    fn raise(&self, run: &Run, snap: &Snapshot, old: &WindowInfo) -> Result<bool> {
+        if self.mode() != Mode::Drive || run.sent || self.cfg.only_app.is_some() || snap.front == Some(old.hwnd) {
+            return Ok(false);
+        }
+        let front = self.parts.desktop.foreground()?;
+        if front.as_ref().map(|f| f.hwnd) != snap.front || front.is_some_and(|f| f.pid == old.pid || f.elevated) {
+            return Ok(false);
+        }
+        let w = self.live_anywhere(old)?;
+        self.guard(run)?;
+        if self.parts.desktop.focus(&w).is_err() {
+            self.guard(run)?;
+            return Ok(false);
+        }
+        let end = Instant::now() + FRONT_WAIT;
+        while !self.is_front(&w)? {
+            if Instant::now() > end {
+                return Ok(false);
+            }
+            std::thread::sleep(TICK);
+            self.guard(run)?;
+        }
+        Ok(true)
+    }
+
     /// Pencere hala ayni surec mi, izinli mi, yonetici degil mi, (suruste) onde mi.
     fn live_window(&self, old: &WindowInfo) -> Result<WindowInfo> {
+        let w = self.live_anywhere(old)?;
+        if self.mode() == Mode::Drive && !self.is_front(&w)? {
+            return Err(Error::Stale("pencere onde degil; pencere_sec kullan".into()));
+        }
+        Ok(w)
+    }
+
+    fn live_anywhere(&self, old: &WindowInfo) -> Result<WindowInfo> {
         let w = self.parts.desktop.refresh(old).map_err(stale)?;
         if w.hwnd != old.hwnd || !same_owner(&w, old) {
             return Err(Error::Stale("pencere baska bir surece ait".into()));
@@ -1004,9 +1086,6 @@ impl Engine {
             return Err(Error::Blocked("bu pencere izinli degil".into()));
         }
         not_elevated(&w)?;
-        if self.mode() == Mode::Drive && !self.is_front(&w)? {
-            return Err(Error::Stale("pencere onde degil; pencere_sec kullan".into()));
-        }
         Ok(w)
     }
 
