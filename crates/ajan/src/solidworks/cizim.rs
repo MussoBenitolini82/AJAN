@@ -134,7 +134,10 @@ fn calis(p: &Parca, eski: Option<&Kimlik>, dur: &AtomicBool, gonder: &Sender<Hab
     let _ayar = OlcuSorma::kapat(&app)?;
     let belge = Belge::yeni(&app)?;
     let c = Cizici { belge: &belge, dur, gonder, m: Moduller::al(&belge.doc)?, gevsek: Default::default() };
-    match c.ciz(p) {
+    let hizli = Hizli::ac(&app, &belge.doc);
+    let cizilen = c.ciz(p);
+    drop(hizli);
+    match cizilen {
         Ok(mut s) => {
             s.kimlik = kimlik(&app, &belge.doc);
             // Tutmayan cizimde eski parca kullaniciya kalsin.
@@ -262,6 +265,46 @@ fn baglan(dur: &AtomicBool, gonder: &Sender<Haber>) -> Result<Nesne, String> {
 }
 
 /// Olcu eklerken deger penceresi acilmasin; eski ayar Drop'ta (hata ve panikte de) geri yuklenir.
+/// Cizim surerken ekran ve agac her adimda yenilenmez. Yalniz hiz icindir: hatalar yok sayilir,
+/// her cikista eski haline doner.
+struct Hizli<'a> {
+    app: &'a Nesne,
+    doc: &'a Nesne,
+    gorunum: Option<Nesne>,
+    agac: Option<Nesne>,
+}
+
+impl<'a> Hizli<'a> {
+    fn ac(app: &'a Nesne, doc: &'a Nesne) -> Self {
+        let h = Self {
+            app,
+            doc,
+            gorunum: doc.nesne_varsa("ActiveView", vec![]).ok().flatten(),
+            agac: doc.nesne_varsa("FeatureManager", vec![]).ok().flatten(),
+        };
+        h.yaz(false);
+        h
+    }
+
+    fn yaz(&self, acik: bool) {
+        let _ = self.app.ata("CommandInProgress", M(!acik));
+        if let Some(a) = &self.agac {
+            let _ = a.ata("EnableFeatureTree", M(acik));
+        }
+        if let Some(g) = &self.gorunum {
+            let _ = g.ata("EnableGraphicsUpdate", M(acik));
+        }
+    }
+}
+
+impl Drop for Hizli<'_> {
+    fn drop(&mut self) {
+        self.yaz(true);
+        let _ = self.doc.cagir("ViewZoomtofit2", vec![]);
+        let _ = self.doc.cagir("GraphicsRedraw2", vec![]);
+    }
+}
+
 struct OlcuSorma<'a>(&'a Nesne, bool);
 
 impl<'a> OlcuSorma<'a> {
