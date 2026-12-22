@@ -22,7 +22,7 @@ AJAN ÖZELLİKLERİ: <istek> aşağıdakilerden biriyle tam karşılanıyorsa ar
 /bekle indirme bitince haber ver | /bekle <program> kapanınca uyut | /bekle render bitince kapat (eylem: haber ver, uyut, kapat)
 /hatirlat <25 dk | 2 saat | 18:30> <mesaj>; /hatirlat: listeler; /hatirlat sil <no>
 /not <metin>: not dosyasına ekler
-/ciz <ölçülü parça tarifi>: SolidWorks'te parça çizer
+/ciz <ölçülü parça tarifi>: SolidWorks'te parça çizer; son çizimi değiştirir (ölçüleri kullanıcının dediği gibi yaz): /ciz ortasına 8 mm delik aç | /ciz köşelere 6 mm delik, kenardan 10 | /ciz kalınlığını 15 yap | /ciz geri al | /ciz STL olarak kaydet
 /ara <konu>: bilgisayardaki dosya ve notlarda arar; /ac <no>: bulunan dosyayı açar
 /oku: ekrandaki yazıyı metne çevirir
 /cevir, /ozetle, /acikla: yalnız SEÇİLİ metin için
@@ -49,7 +49,8 @@ pub fn izin(komut: &str, istek: &str) -> Izin {
     let ilk = f.split(' ').next().unwrap_or_default();
     match ad {
         "/kasa" | "/ara" | "/not" | "/ciz" if f.is_empty() => Izin::Yok,
-        // `/ciz` cizmeden once kendisi sorar.
+        // Yerelde cozulen `/ciz` sormadan cizer; modelin ekledigi olcu once gosterilir.
+        "/ciz" if !crate::solidworks::sayilari_istekte(arg, istek) => Izin::Onay,
         "/kasa" | "/ara" | "/not" | "/ciz" | "/sabah" | "/sistem" | "/oku" | "/cevir" | "/ozetle" | "/acikla" => Izin::Dogrudan,
         "/ayarlar" | "/gecmis" | "/tema" | "/sekmeler" => Izin::Dogrudan,
         "/tarayici" if f.is_empty() => Izin::Dogrudan,
@@ -131,7 +132,7 @@ pub fn komut(metin: &str) -> Option<String> {
     if let Some(k) = sabit(&s.join(" ")) {
         return Some(k.into());
     }
-    hatirlat(&v, &s).or_else(|| bekle(&s)).or_else(|| kasa(&v, &s, metin)).or_else(|| ciz(&v, &s)).or_else(|| ara(&v, &s)).or_else(|| duzenle(&v, &s)).or_else(|| gorsel(metin))
+    hatirlat(&v, &s).or_else(|| bekle(&s)).or_else(|| kasa(&v, &s, metin)).or_else(|| ciz(&v, &s, metin)).or_else(|| ara(&v, &s)).or_else(|| duzenle(&v, &s)).or_else(|| gorsel(metin))
         .or_else(|| crate::ogret::cumle(metin)).or_else(|| crate::yazi_duzelt::cumle(metin)).or_else(|| crate::toplu::cumle(metin))
         .or_else(|| crate::tablo::cumle(metin)).or_else(|| crate::bakim::cumle(metin)).or_else(|| {
         match s[..] {
@@ -300,14 +301,23 @@ fn kasa(v: &[Soz], s: &[&str], metin: &str) -> Option<String> {
     Some(format!("/kasa {soru}"))
 }
 
-fn ciz(v: &[Soz], s: &[&str]) -> Option<String> {
+fn ciz(v: &[Soz], s: &[&str], metin: &str) -> Option<String> {
+    if let Some(k) = crate::solidworks::cumle(metin) {
+        return Some(k);
+    }
     const SEKIL: [&str; 13] =
         ["plaka", "silindir", "mil", "boru", "flans", "kutu", "blok", "delik", "parca", "disk", "pul", "braket", "levha"];
     let (son, bas) = s.split_last()?;
     let rakam = bas.iter().any(|x| x.contains(|c: char| c.is_ascii_digit()));
     let sekil = bas.iter().any(|x| x.starts_with("solidworks") || SEKIL.iter().any(|k| x.starts_with(k)));
     let baska = bas.iter().any(|x| ["paint", "ekran", "kagit", "autocad", "fusion"].iter().any(|k| x.starts_with(k)));
-    (*son == "ciz" && rakam && sekil && !baska).then(|| format!("/ciz {}", ham(&v[..v.len() - 1])))
+    if !(*son == "ciz" && rakam && sekil && !baska) {
+        return None;
+    }
+    // Virguller kalir: delik ve kose olculeri onlarla ayrilir. Sozcukler `metin`in dilimleridir.
+    let yer = |s: &Soz| s.ham.as_ptr() as usize - metin.as_ptr() as usize;
+    let sonuncu = &v[v.len() - 2];
+    Some(format!("/ciz {}", metin.get(yer(&v[0])..yer(sonuncu) + sonuncu.ham.len())?))
 }
 
 /// "lineer özet dosyasını bul", "bütçe dosyası nerede"
@@ -422,7 +432,9 @@ mod tests {
             ("Lineer finalim ne zaman?", "/kasa Lineer finalim ne zaman?"),
             ("notlarımda kavurma makinesi hakkında ne var", "/kasa notlarımda kavurma makinesi hakkında ne var"),
             ("100x60x10 plaka çiz", "/ciz 100x60x10 plaka"),
-            ("100'e 60, 10 kalınlıkta plaka çizer misin?", "/ciz 100'e 60 10 kalınlıkta plaka"),
+            ("100'e 60, 10 kalınlıkta plaka çizer misin?", "/ciz 100'e 60, 10 kalınlıkta plaka"),
+            ("bana 80x50x5 plaka, köşelerde 4 tane 6 mm delik, kenardan 8 çiz", "/ciz 80x50x5 plaka, köşelerde 4 tane 6 mm delik, kenardan 8"),
+            ("50'ye 30'a 10 kutu çiz", "/ciz 50'ye 30'a 10 kutu"),
             ("bütçe dosyasını bul", "/ara bütçe"),
             ("staj raporu dosyam nerede", "/ara staj raporu"),
             ("çalışma rutinini başlat", "/rutin çalışma"),
@@ -483,6 +495,8 @@ mod tests {
         ] {
             assert_eq!(izin(k, "https://a.com/x sayfasını özetle"), b, "{k}");
         }
+        assert_eq!(izin("/ciz ortasına 8 mm delik aç", "göbeğine sekizlik bir delik del"), Dogrudan);
+        assert_eq!(izin("/ciz 100x60x10 plaka", "100'e 60 bir plaka lazım"), Onay);
         // Listedeki her komut taninir.
         for s in MODEL_LISTESI.lines().filter(|s| s.starts_with('/')) {
             let ad = s.split([' ', ':', ',', ';']).next().unwrap();

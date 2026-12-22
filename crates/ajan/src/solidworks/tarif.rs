@@ -4,7 +4,7 @@ use super::parca::{json_oku, olculer, Delik, Derinlik, Govde, Parca, Sorun, Yer}
 use guvenlik::fold;
 
 #[derive(Debug, Clone, PartialEq)]
-enum Im {
+pub(super) enum Im {
     Sayi(f64),
     Kelime(String),
     Virgul,
@@ -16,13 +16,40 @@ const BOS_KELIMELER: &[&str] = &[
     "cizsene", "parca",
 ];
 
+/// Yaziyla sayi; "bir" sayi degil belgisiz sifat da olabildigi icin yok.
+fn yazi_sayi(k: &str) -> Option<f64> {
+    Some(match k.strip_suffix("lik").or_else(|| k.strip_suffix("luk")).unwrap_or(k) {
+        "iki" => 2.0,
+        "uc" => 3.0,
+        "dort" => 4.0,
+        "bes" => 5.0,
+        "alti" => 6.0,
+        "yedi" => 7.0,
+        "sekiz" => 8.0,
+        "dokuz" => 9.0,
+        "on" => 10.0,
+        "yirmi" => 20.0,
+        "otuz" => 30.0,
+        "kirk" => 40.0,
+        "elli" => 50.0,
+        "altmis" => 60.0,
+        "yetmis" => 70.0,
+        "seksen" => 80.0,
+        "doksan" => 90.0,
+        _ => return None,
+    })
+}
+
 /// Anlamadigi bir isaret ya da belirsiz sayi (1.500) gorurse None: is modele kalir.
-fn imle(tarif: &str) -> Option<Vec<Im>> {
-    let t = fold(&tarif.replace(['×', '✕', '*'], " x ").replace(['Ø', 'ø', '⌀', 'Φ', 'φ'], " cap "));
+pub(super) fn imle(tarif: &str) -> Option<Vec<Im>> {
+    let t = fold(&tarif.replace('’', "'").replace(['×', '✕', '*'], " x ").replace(['Ø', 'ø', '⌀', 'Φ', 'φ'], " cap "));
     let h: Vec<char> = t.chars().collect();
     let (mut i, mut o) = (0, vec![]);
+    // Son oge yaziyla soylenen onluk mu ("on iki").
+    let mut onluk = false;
     while i < h.len() {
         let bas = i;
+        let onceki_onluk = std::mem::take(&mut onluk);
         match h[i] {
             c if c.is_ascii_digit() => {
                 while i < h.len() && h[i].is_ascii_digit() {
@@ -40,14 +67,31 @@ fn imle(tarif: &str) -> Option<Vec<Im>> {
                 }
                 let m: String = h[bas..i].iter().collect();
                 o.push(Sayi(m.replace(',', ".").parse().ok()?));
+                // "8'lik", "50'ye 30'a 10".
+                let kesme = h.get(i) == Some(&'\'');
+                let ek: String = h[i + usize::from(kesme)..].iter().take_while(|c| c.is_alphabetic()).collect();
+                match ek.as_str() {
+                    "lik" | "luk" => {}
+                    "e" | "a" | "ye" | "ya" => o.push(Kelime("x".into())),
+                    _ if kesme => return None,
+                    _ => continue,
+                }
+                i += usize::from(kesme) + ek.len();
             }
             c if c.is_alphabetic() => {
                 while i < h.len() && h[i].is_alphabetic() {
                     i += 1;
                 }
                 let k: String = h[bas..i].iter().collect();
-                if k == "dort" {
-                    o.push(Sayi(4.0));
+                if let Some(d) = yazi_sayi(&k) {
+                    onluk = d >= 10.0;
+                    match o.last_mut() {
+                        Some(Sayi(t)) if onceki_onluk && d < 10.0 => *t += d,
+                        _ => o.push(Sayi(d)),
+                    }
+                } else if matches!(o.last(), Some(Sayi(_))) && matches!(k.as_str(), "lik" | "luk") {
+                } else if k == "carpi" || matches!(o.last(), Some(Sayi(_))) && matches!(k.as_str(), "e" | "a" | "ye" | "ya") {
+                    o.push(Kelime("x".into()));
                 } else if !BOS_KELIMELER.contains(&k.as_str()) {
                     o.push(Kelime(k));
                 }
@@ -56,7 +100,10 @@ fn imle(tarif: &str) -> Option<Vec<Im>> {
                 o.push(Virgul);
                 i += 1;
             }
-            ' ' | ':' | '=' => i += 1,
+            ' ' | ':' | '=' => {
+                onluk = onceki_onluk;
+                i += 1;
+            }
             _ => return None,
         }
     }
@@ -71,14 +118,68 @@ fn boy_mu(k: &str) -> bool {
     matches!(
         k,
         "boy" | "boyu" | "boyunda" | "boylu" | "uzunluk" | "uzunlugu" | "uzunlugunda" | "yukseklik" | "yuksekligi"
-            | "yuksekliginde" | "kalinlik" | "kalinligi" | "kalinliginda"
+            | "yuksekliginde" | "yukseklikte" | "kalinlik" | "kalinligi" | "kalinliginda" | "kalinlikta" | "uzunlukta"
     )
 }
 
-fn govde_coz(imler: &[Im]) -> Option<Result<Govde, Vec<String>>> {
-    let ad = |k: &str| {
-        matches!(k, "plaka" | "levha" | "blok" | "sac" | "lama" | "prizma" | "dikdortgen") || matches!(k, "silindir" | "disk")
+/// Plakada adiyla soylenen olcunun sirasi (en, boy, kalinlik).
+fn plaka_olcusu(k: &str) -> Option<usize> {
+    match k {
+        "en" | "eni" | "eninde" | "genislik" | "genisligi" | "genisliginde" => Some(0),
+        "boy" | "boyu" | "boyunda" | "uzunluk" | "uzunlugu" | "uzunlugunda" => Some(1),
+        k if boy_mu(k) && (k.starts_with("kalin") || k.starts_with("yuksek")) => Some(2),
+        _ => None,
+    }
+}
+
+/// "50 x 30 x 10", "50 x 30, 10 kalınlığında", "eni 50 boyu 30 kalınlığı 10".
+fn plaka_coz(imler: &[&Im]) -> Option<Result<Govde, Vec<String>>> {
+    let (mut adli, mut kalan): ([Option<f64>; 3], Vec<&Im>) = ([None; 3], vec![]);
+    let mut i = 0;
+    while i < imler.len() {
+        if let Kelime(k) = imler[i] {
+            if let Some(n) = plaka_olcusu(k) {
+                // "10 kalınlığında" ama "kalınlığı 10".
+                let one = !(k.ends_with("da") || k.ends_with("de") || k.ends_with("ta") || k.ends_with("te"));
+                let d = match imler.get(i + 1) {
+                    Some(Sayi(d)) if one => {
+                        i += 1;
+                        *d
+                    }
+                    _ => match kalan.pop() {
+                        Some(Sayi(d)) => *d,
+                        _ => return None,
+                    },
+                };
+                if adli[n].replace(d).is_some() {
+                    return None;
+                }
+                i += 1;
+                continue;
+            }
+        }
+        kalan.push(imler[i]);
+        i += 1;
+    }
+    let carpi = |k: &Im| matches!(k, Kelime(x) if x == "x");
+    let (en, boy, kalinlik) = match (adli, &kalan[..]) {
+        ([None, None, None], [Sayi(a), x, Sayi(b), y, Sayi(c)]) if carpi(x) && carpi(y) => (*a, *b, *c),
+        ([None, None, None], [Sayi(a), Sayi(b), Sayi(c)]) => (*a, *b, *c),
+        ([None, None, Some(c)], [Sayi(a), x, Sayi(b)]) if carpi(x) => (*a, *b, c),
+        ([Some(a), Some(b), Some(c)], []) => (a, b, c),
+        ([None, None, None], [Sayi(_), x, Sayi(_)]) if carpi(x) => return Some(Err(vec!["kalınlık".into()])),
+        ([None, None, None], []) => return Some(Err(vec!["en".into(), "boy".into(), "kalınlık".into()])),
+        _ => return None,
     };
+    Some(Ok(Govde::Plaka { en, boy, kalinlik }))
+}
+
+fn govde_adi(k: &str) -> bool {
+    matches!(k, "plaka" | "levha" | "blok" | "sac" | "lama" | "prizma" | "dikdortgen" | "kutu" | "silindir" | "disk")
+}
+
+fn govde_coz(imler: &[Im]) -> Option<Result<Govde, Vec<String>>> {
+    let ad = govde_adi;
     let adlar: Vec<&str> = imler.iter().filter_map(|i| if let Kelime(k) = i { Some(k.as_str()) } else { None }).filter(|k| ad(k)).collect();
     let silindir = matches!(adlar[..], ["silindir"] | ["disk"]);
     if adlar.is_empty() || (!silindir && adlar.iter().any(|k| matches!(*k, "silindir" | "disk"))) {
@@ -86,14 +187,7 @@ fn govde_coz(imler: &[Im]) -> Option<Result<Govde, Vec<String>>> {
     }
     let kalan: Vec<&Im> = imler.iter().filter(|i| !matches!(i, Kelime(k) if ad(k))).collect();
     if !silindir {
-        return match kalan[..] {
-            [Sayi(a), Kelime(x), Sayi(b), Kelime(y), Sayi(c)] if x == "x" && y == "x" => {
-                Some(Ok(Govde::Plaka { en: *a, boy: *b, kalinlik: *c }))
-            }
-            [Sayi(_), Kelime(x), Sayi(_)] if x == "x" => Some(Err(vec!["kalınlık".into()])),
-            [] => Some(Err(vec!["en".into(), "boy".into(), "kalınlık".into()])),
-            _ => None,
-        };
+        return plaka_coz(&kalan);
     }
     let kalan: Vec<&Im> = kalan.into_iter().filter(|i| !matches!(i, Kelime(k) if k == "x")).collect();
     let (cap, boy) = match kalan[..] {
@@ -143,7 +237,7 @@ fn ham_parcalar(tarif: &str) -> Vec<&str> {
     sonuc
 }
 
-fn adet_yazili_mi(parca: &str) -> bool {
+pub(super) fn adet_yazili_mi(parca: &str) -> bool {
     let f = format!(" {}", fold(&parca.replace(['Ø', 'ø', '⌀', 'Φ', 'φ'], " cap")))
         .replace(" tane", "")
         .replace(" adet", "")
@@ -158,14 +252,22 @@ pub(super) fn yerel(tarif: &str) -> Option<Result<Parca, Vec<String>>> {
         .filter(|h| imle(h).is_some_and(|v| !v.is_empty()))
         .collect();
     let imler = imle(tarif)?;
-    let mut parcalar = imler.split(|i| *i == Virgul).filter(|p| !p.is_empty());
-    let govde = govde_coz(parcalar.next()?)?;
+    let mut parcalar = imler.split(|i| *i == Virgul).filter(|p| !p.is_empty()).enumerate().peekable();
+    let mut ilk = parcalar.next()?.1.to_vec();
+    // Govde virgulle bolunmus olabilir: "100x60, 10 kalınlıkta plaka", "80x50 blok, yüksekliği 20".
+    let adli = |p: &[Im]| p.iter().any(|i| matches!(i, Kelime(k) if govde_adi(k)));
+    while let Some((_, p)) = parcalar.next_if(|(_, p)| {
+        !adli(&ilk) && adli(p) || matches!(p, [Kelime(k), Sayi(_)] | [Sayi(_), Kelime(k)] if boy_mu(k) || cap_mi(k) || plaka_olcusu(k).is_some())
+    }) {
+        ilk.extend_from_slice(p);
+    }
+    let govde = govde_coz(&ilk)?;
     let mut eksik = govde.as_ref().err().cloned().unwrap_or_default();
     let mut p = Parca::yalin(govde.unwrap_or(Govde::Silindir { cap: 0.0, boy: 0.0 }));
     // Kenar uzakligi bir sonraki virgulden sonra gelebilir.
     let mut kose_deligi: Option<(f64, Option<f64>)> = None;
-    for (p_idx, parca) in parcalar.enumerate() {
-        let parca_adet_yazili = hamlar.get(p_idx + 1).is_some_and(|h| adet_yazili_mi(h));
+    for (p_idx, parca) in parcalar {
+        let parca_adet_yazili = hamlar.get(p_idx).is_some_and(|h| adet_yazili_mi(h));
         let (mut sayilar, mut kose, mut delik, mut merkez, mut radyus, mut boydan) = (vec![], false, false, false, false, false);
         let mut kenardan = None;
         let mut i = 0;
@@ -310,6 +412,14 @@ fn sayilar(tarif: &str) -> Vec<f64> {
     o
 }
 
+/// `metin`deki her sayi `kaynak`ta da geciyor mu; gecmeyeni model eklemistir.
+pub(super) fn sayilari_gecer(metin: &str, kaynak: &str) -> bool {
+    let mut k = sayilar(kaynak);
+    k.extend(fold(kaynak).split(|c: char| !c.is_alphabetic()).filter_map(yazi_sayi));
+    let rakam = metin.replace(char::is_alphabetic, " ");
+    sayilar(&rakam).iter().all(|n| k.contains(n))
+}
+
 /// Modelin verdigi olcu tarifte (birim cevrimi, yaricap -> cap, "yarisi") var mi; yoksa uydurmadir.
 fn uydurulan(tarif: &str, p: &Parca) -> Vec<String> {
     let t = fold(tarif);
@@ -358,10 +468,10 @@ fn yapilamayan(tarif: &str) -> Option<&'static str> {
     })
 }
 
-/// Yerel kalip, olmazsa model (bozuk JSON'da bir kez daha sorulur).
-pub(super) fn parcaya_cevir(tarif: &str, sor: &dyn Fn(&str) -> Result<String, String>) -> Result<Parca, String> {
+/// Yerel kalip, olmazsa model (bozuk JSON'da bir kez daha sorulur). `true`: butunuyle yerelde cozuldu.
+pub(super) fn parcaya_cevir(tarif: &str, sor: &dyn Fn(&str) -> Result<String, String>) -> Result<(Parca, bool), String> {
     match yerel(tarif) {
-        Some(Ok(p)) => return Ok(p),
+        Some(Ok(p)) => return Ok((p, true)),
         Some(Err(e)) => return Err(eksik_iletisi(&e)),
         None => {}
     }
@@ -377,7 +487,7 @@ pub(super) fn parcaya_cevir(tarif: &str, sor: &dyn Fn(&str) -> Result<String, St
                 if kor && p.delikler.iter().all(|d| d.kor().is_none()) {
                     u.push("kör delik derinliği".into());
                 }
-                return if u.is_empty() { Ok(p) } else { Err(eksik_iletisi(&u)) };
+                return if u.is_empty() { Ok((p, false)) } else { Err(eksik_iletisi(&u)) };
             }
             Err(Sorun::Eksik(e)) => return Err(eksik_iletisi(&e)),
             Err(Sorun::Desteklenmeyen(d)) => return Err(format!("Şunu henüz çizemiyorum: {}.", d.join(", "))),
@@ -428,6 +538,29 @@ mod testler {
         for t in ["çap 40 boy 100 silindir", "Ø40x100 silindir", "silindir 100 boyunda 40 çapında", "boyu 100 çapı 40 silindir"] {
             assert_eq!(yerel(t).unwrap().unwrap().govde, beklenen, "{t}");
         }
+    }
+
+    #[test]
+    fn sozle_gelen_bicimler_yerelde_cozulur() {
+        let kutu = Govde::Plaka { en: 50.0, boy: 30.0, kalinlik: 10.0 };
+        for t in [
+            "50'ye 30'a 10 kutu çiz", "50’ye 30’a 10 kutu", "50 ye 30 a 10 kutu", "50 çarpı 30 çarpı 10 kutu", "50 30 10 kutu çiz",
+            "elli otuz on kutu", "50'ye 30, 10 kalınlıkta plaka", "50x30 plaka, kalınlığı 10", "50'ye 30 10 mm kalınlığında levha",
+            "eni 50 boyu 30 yüksekliği 10 kutu", "50 eninde 30 boyunda 10 kalınlığında bir plaka", "50x30 blok, yüksekliği 10",
+        ] {
+            assert_eq!(yerel(t).unwrap_or_else(|| panic!("{t}")).unwrap().govde, kutu, "{t}");
+        }
+        for t in ["çapı 20 boyu 50 silindir çiz", "20 çapında, 50 boyunda silindir", "çapı yirmi boyu elli olan bir silindir"] {
+            assert_eq!(yerel(t).unwrap_or_else(|| panic!("{t}")).unwrap().govde, Govde::Silindir { cap: 20.0, boy: 50.0 }, "{t}");
+        }
+        assert_eq!(yerel("otuz beş çarpı yirmi iki çarpı 5 kutu").unwrap().unwrap().govde, Govde::Plaka { en: 35.0, boy: 22.0, kalinlik: 5.0 });
+        let p = yerel("50'ye 30, 10 kalınlıkta plaka, köşelerde 4 tane 6'lık delik, kenardan 8").unwrap().unwrap();
+        assert_eq!(p.delikler, [Delik { cap: 6.0, derinlik: boydan(), yer: Yer::Kose { kenardan: 8.0 } }]);
+        for t in ["50'den 30'a 10 kutu", "50 30 kutu", "eni 50 boyu 30 kutu", "50 30 10 5 kutu", "50x30x10 boyunda kutu", "4 tane 50x30x10 kutu"] {
+            assert!(yerel(t).is_none(), "{t}");
+        }
+        assert!(sayilari_gecer("ortasına 8'lik delik aç", "şunun göbeğine sekiz milimlik bir delik del"));
+        assert!(!sayilari_gecer("100x60x10 plaka", "100'e 60 plaka"));
     }
 
     #[test]
@@ -487,7 +620,7 @@ mod testler {
             n.set(n.get() + 1);
             Ok(if n.get() == 1 { "hmm".into() } else { "```json\n{\"govde\":{\"tip\":\"silindir\",\"cap\":5,\"boy\":9},\"kenar\":null}\n```".to_string() })
         };
-        assert_eq!(parcaya_cevir("5 çapında 9 uzun çubuk", &sonra).unwrap().govde, Govde::Silindir { cap: 5.0, boy: 9.0 });
+        assert_eq!(parcaya_cevir("5 çapında 9 uzun çubuk", &sonra).unwrap().0.govde, Govde::Silindir { cap: 5.0, boy: 9.0 });
         let d = |_: &str| Ok(r#"{"govde":{"tip":"silindir","cap":5,"boy":9},"destek_yok":["M5 diş"]}"#.to_string());
         assert!(parcaya_cevir("5x9 çubuk", &d).unwrap_err().contains("M5 diş"));
         assert_eq!(parcaya_cevir("5x9 çubuk", &|_| Err("model kapalı".into())).unwrap_err(), "model kapalı");
