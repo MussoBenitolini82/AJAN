@@ -170,7 +170,7 @@ fn arac_listesi() {
     let c = Client::new(&k);
     let r = c.ask(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
     let tools = r["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 18);
     for t in tools {
         assert_eq!(t["inputSchema"]["additionalProperties"], false);
         let n = t["name"].as_str().unwrap();

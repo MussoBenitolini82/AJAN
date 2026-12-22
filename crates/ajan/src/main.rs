@@ -28,6 +28,7 @@ mod kilit;
 mod kirp;
 mod kisayol;
 mod kopru;
+mod mesaj;
 mod model;
 mod notlar;
 mod ogret;
@@ -400,7 +401,7 @@ fn main() {
         }
         Some("sesnot") => {
             let a = ayarlar::Ayarlar::yukle();
-            sesnot::kaydet_sesli_not(&a.ollama_url, &a.ollama_model, &|| false, &|s| eprintln!("{s}"))
+            sesnot::kaydet_sesli_not(&a.ollama_url, &a.ollama_model, &|| false, &|s| eprintln!("{s}"), &sesnot::TEK)
                 .map(|m| println!("{m}"))
         }
         Some("sozluk") => {

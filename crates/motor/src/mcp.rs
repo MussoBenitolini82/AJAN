@@ -105,7 +105,15 @@ pub fn call_direct(engine: &Engine, name: &str, args: Map<String, Value>, cancel
     if name == "durum" {
         return text_result(status_text(&engine.status()), false);
     }
-    call(engine, name, args, cancel).unwrap_or_else(|| text_result("İptal edildi.".into(), true))
+    saydir(engine, name, args, cancel).unwrap_or_else(|| text_result("İptal edildi.".into(), true))
+}
+
+/// Araci calistirir ve sonucunu kanit icin sayar.
+fn saydir(engine: &Engine, name: &str, args: Map<String, Value>, cancel: &Cancel) -> Option<Value> {
+    let once = engine.fren_sayisi();
+    let r = call(engine, name, args, cancel);
+    engine.arac_bitti(name, once, r.as_ref().is_none_or(|r| r["isError"] == true));
+    r
 }
 
 /// stdin kapanana dek calisir. Okuma hicbir eylemi beklemez; eylemler sirayla tek iscide yurur.
@@ -141,7 +149,7 @@ fn work<W: Write>(engine: &Engine, rx: Receiver<Job<W>>, inflight: &Inflight, se
     for job in rx {
         let result = match job.cancel.is_cancelled() {
             true => None,
-            false => catch_unwind(AssertUnwindSafe(|| call(engine, &job.name, job.args, &job.cancel)))
+            false => catch_unwind(AssertUnwindSafe(|| saydir(engine, &job.name, job.args, &job.cancel)))
                 .unwrap_or_else(|_| Some(text_result("motor içinde beklenmeyen hata; yeniden bak".into(), true))),
         };
         lock(inflight).remove(&job.id.to_string());
@@ -342,9 +350,10 @@ fn read_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Option<bool>
 
 // ---- araclar ----
 
-const TOOLS: [&str; 17] = [
+const TOOLS: [&str; 18] = [
     "ekrani_gor", "tikla", "yaz", "tus", "kaydir", "surukle", "uygulama_ac", "adres_ac", "pencere_sec",
     "pencereler", "adimlar", "bekle", "durum", "ekrana_ciz", "cizimi_temizle", "dosya_oku", "komut_calistir",
+    "tarayici",
 ];
 
 #[derive(Deserialize)]
@@ -458,6 +467,7 @@ fn call(engine: &Engine, name: &str, args: Map<String, Value>, cancel: &Cancel) 
         "cizimi_temizle" => Err(Error::Unsupported("cizimi_temizle parametre almaz".into())),
         "dosya_oku" => read_file_tool(args),
         "komut_calistir" => crate::terminal::calistir(engine, &args, cancel).map(|(m, hata)| text_result(m, hata)),
+        "tarayici" => crate::dis::arac(engine, args, cancel).map(|(m, hata)| text_result(m, hata)),
         _ => run_steps(engine, name, args, cancel),
     };
     (!cancel.is_cancelled()).then(|| r.unwrap_or_else(|e| text_result(format!("HATA: {}", line(&e.to_string())), true)))
@@ -617,6 +627,7 @@ fn see(engine: &Engine, args: Map<String, Value>) -> Result<Value> {
         window: a.pencere,
         max_edge: a.max_kenar,
     })?;
+    engine.fren_gordu();
     Ok(look_result(String::new(), Some(&o), false))
 }
 
@@ -650,7 +661,7 @@ fn run_steps(engine: &Engine, name: &str, mut args: Map<String, Value>, cancel: 
             Err(e) => return Err(e),
         }
     }
-    let out = engine.act_with(id, actions, &ActOptions { image, cancel: cancel.clone() });
+    let out = engine.act_frenli(id, actions, &ActOptions { image, cancel: cancel.clone() });
     let mut text = String::new();
     for s in &out.steps {
         let tag = if matches!(s.status, StepStatus::Failed(_)) { "HATA: " } else { "" };
@@ -845,6 +856,15 @@ fn tools() -> Value {
                 "komut": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "PowerShell komutu"},
                 "dizin": {"type": "string", "maxLength": 400, "description": "İsteğe bağlı çalışma klasörü"}
             }), &["komut"], false),
+        tool("tarayici", "Ajan'ın AYRI tarayıcı penceresi (kendi profili; kullanıcının günlük tarayıcısı değil). Yalnız istek o pencereye \
+            aitse kullan. Eylemler yeni sayfayı ve yeni sayfa_id'yi döndürür. ac(adres), bak(yazi), tikla(sayfa_id, no), \
+            yaz(sayfa_id, no, metin), tus(sayfa_id, tuslar), geri, bekle(ms), sekmeler, sec(sekme). (Agent's own browser.)",
+            json!({
+                "islem": {"type": "string", "enum": ["ac", "bak", "tikla", "yaz", "tus", "geri", "bekle", "sekmeler", "sec"]},
+                "sayfa_id": int("son bakıştaki sayfa_id"), "no": no(), "metin": metin(), "tuslar": tuslar(), "adres": adres(), "ms": ms(),
+                "sekme": {"type": "integer", "minimum": 1},
+                "yazi": {"type": "boolean", "description": "bak: sayfanın yazısını da ver"}
+            }), &["islem"], false),
     ])
 }
 

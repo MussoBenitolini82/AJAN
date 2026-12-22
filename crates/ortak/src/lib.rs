@@ -179,7 +179,11 @@ pub struct RiskContext<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfirmRequest { pub title: String, pub detail: String, pub needs_click: bool }
+pub struct ConfirmRequest {
+    pub title: String, pub detail: String, pub needs_click: bool,
+    /// Kullanici "tekrar onay sorma" dediyse sorulmadan gecebilir. Emin olunmayan her is `false`tur.
+    pub siradan: bool,
+}
 
 /// Uzun kenari `max_edge`'e sigdiran boy; kucuk goruntu buyutulmez. Goruntulu ve goruntusuz bakis ayni olcegi kullanir.
 pub fn sigdir(w: usize, h: usize, max_edge: usize) -> (usize, usize) {

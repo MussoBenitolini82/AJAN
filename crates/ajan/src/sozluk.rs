@@ -25,25 +25,53 @@ pub struct Kural {
 }
 
 /// Yaygın Türkçe Whisper yanlış duymaları için yerleşik düzeltme kuralları.
+/// Kişi adları ve günlük Türkçede anlamı olan sözcükler buraya girmez; onlar kullanıcının sözlüğündedir.
 const YERLESIK_KURALLAR: &[(&str, &str)] = &[
     ("vatsabı", "WhatsApp'ı"),
     ("batsabı", "WhatsApp'ı"),
     ("vat sabahç", "WhatsApp'ı"),
-    ("umut sabaç", "WhatsApp'ı"),
     ("vatsap", "WhatsApp"),
     ("batsap", "WhatsApp"),
     ("dayot", "Riot"),
     ("rayot", "Riot"),
     ("ilayut", "Riot"),
     ("kaysay", "Kai'Sa"),
-    ("kaysa", "Kai'Sa"),
     ("bo co", "boş alana"),
     ("sessim", "sesimi"),
+    ("vatsapı", "WhatsApp'ı"),
+    ("vatsapa", "WhatsApp'a"),
+    ("batsapa", "WhatsApp'a"),
+    ("lollat", "LoL'ü aç"),
+    ("rajot", "Riot"),
+    ("şifle", "şifre"),
+    ("solüksiyon", "SolidWorks"),
+    ("solid works", "SolidWorks"),
 ];
 
 /// Kullanıcı sözlüğü JSON dosyasının varsayılan yolu (`%LOCALAPPDATA%\Ajan\ses_sozluk.json`).
 pub fn dosya_yolu() -> Option<PathBuf> {
     crate::veri_klasoru_yolu().map(|d| d.join("Ajan").join("ses_sozluk.json"))
+}
+
+/// Kullanıcı sözlüğündeki boş olmayan `dogru` değerlerini tekrarsız biçimde döndürür.
+pub fn ipucu_kelimeleri() -> Vec<String> {
+    let kurallar = dosya_yolu().and_then(|y| yukle_yoldan(&y).ok()).unwrap_or_default();
+    ipucu_kelimeleri_kurallardan(&kurallar)
+}
+
+fn ipucu_kelimeleri_kurallardan(kurallar: &[Kural]) -> Vec<String> {
+    let mut gorulen = HashSet::<String>::new();
+    let mut cikti = Vec::new();
+    for k in kurallar {
+        let d = k.dogru.trim();
+        if d.is_empty() {
+            continue;
+        }
+        if gorulen.insert(tr_kucuk(d)) {
+            cikti.push(d.to_string());
+        }
+    }
+    cikti
 }
 
 /// Türkçe uyumlu tek karakter küçültme (`İ` -> `i`, `I` -> `ı`).
@@ -353,10 +381,9 @@ mod tests {
         assert_eq!(duzelt_kurallarla("Dayot Games", &[]), "Riot Games");
         assert_eq!(duzelt_kurallarla("vatsabı kontrol et", &[]), "WhatsApp'ı kontrol et");
         assert_eq!(duzelt_kurallarla("vat sabahç aç", &[]), "WhatsApp'ı aç");
-        assert_eq!(duzelt_kurallarla("umut sabaç kapat", &[]), "WhatsApp'ı kapat");
         assert_eq!(duzelt_kurallarla("vatsap ve batsap", &[]), "WhatsApp ve WhatsApp");
         assert_eq!(duzelt_kurallarla("rayot ile ilayut", &[]), "Riot ile Riot");
-        assert_eq!(duzelt_kurallarla("kaysay ve kaysa oyna", &[]), "Kai'Sa ve Kai'Sa oyna");
+        assert_eq!(duzelt_kurallarla("kaysay oyna", &[]), "Kai'Sa oyna");
         assert_eq!(duzelt_kurallarla("bo co tıkla", &[]), "boş alana tıkla");
         assert_eq!(duzelt_kurallarla("sessim geliyor mu", &[]), "sesimi geliyor mu");
     }
@@ -370,6 +397,10 @@ mod tests {
         assert_eq!(duzelt_kurallarla("sessimiz güzel", &[]), "sessimiz güzel");
         assert_eq!(duzelt_kurallarla("boco veya bo cola", &[]), "boco veya bo cola");
         assert_eq!(duzelt_kurallarla("kaysak yiyelim", &[]), "kaysak yiyelim");
+        // Anlamlı sözcükler ve adlar değişmez.
+        for m in ["ayağı kaysa düşer", "Umut Sabaç aradı", "Kara yoğlu mahallesi", "avanox"] {
+            assert_eq!(duzelt_kurallarla(m, &[]), m);
+        }
     }
 
     #[test]
@@ -450,6 +481,26 @@ mod tests {
         assert!(sil_yok.contains("bulunamadı"));
 
         // Temizlik
+        let _ = std::fs::remove_dir_all(yol.parent().unwrap());
+    }
+
+    #[test]
+    fn yeni_yerlesik_kurallar_ve_ipucu_kelimeleri() {
+        assert_eq!(duzelt_kurallarla("vatsapı aç", &[]), "WhatsApp'ı aç");
+        assert_eq!(duzelt_kurallarla("vatsapa ve batsapa yaz", &[]), "WhatsApp'a ve WhatsApp'a yaz");
+        assert_eq!(duzelt_kurallarla("lollat", &[]), "LoL'ü aç");
+        assert_eq!(duzelt_kurallarla("rajot istemcisi", &[]), "Riot istemcisi");
+        assert_eq!(duzelt_kurallarla("şifle gir", &[]), "şifre gir");
+        assert_eq!(duzelt_kurallarla("solüksiyon ve solid works", &[]), "SolidWorks ve SolidWorks");
+
+        let yol = gecici_dosya("ipucu");
+        let _ = komut_isle_yolla("ekle disko = Discord", &yol);
+        let _ = komut_isle_yolla("ekle dıskort = discord", &yol);
+        let _ = komut_isle_yolla("ekle ahmed = Ahmet", &yol);
+        let mut kurallar = yukle_yoldan(&yol).unwrap();
+        kurallar.push(Kural { yanlis: "bos".into(), dogru: "   ".into() });
+        let kelimeler = ipucu_kelimeleri_kurallardan(&kurallar);
+        assert_eq!(kelimeler, vec!["Discord".to_string(), "Ahmet".to_string()]);
         let _ = std::fs::remove_dir_all(yol.parent().unwrap());
     }
 }

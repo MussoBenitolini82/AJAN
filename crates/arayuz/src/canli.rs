@@ -3,7 +3,7 @@
 use crate::cizim::*;
 use crate::cubuk::{draw, Button, Look};
 use crate::kart::{self, Choice, Face, View};
-use crate::katman::{pointer_image, render};
+use crate::katman::{film, render};
 use crate::pencere::App;
 use crate::yerlesim::*;
 use crate::{Shape, Status, Tone, Ui, UiConfig, UiParts};
@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 fn request(detail: &str, needs_click: bool) -> ConfirmRequest {
-    ConfirmRequest { title: "Silinsin mi?".into(), detail: detail.into(), needs_click }
+    ConfirmRequest { title: "Silinsin mi?".into(), detail: detail.into(), needs_click, siradan: false }
 }
 
 fn wait_card() -> HWND {
@@ -149,12 +149,14 @@ fn resimler() {
         ]);
         let (d, _) = render(&g, &badges(&items, &s), &shapes, &s).unwrap().unwrap();
         save(&format!("katman_{tag}"), &d);
-        save(&format!("imlec_{tag}"), &pointer_image(&g, (10, 10), "Kaydet düğmesi", &s[0]).unwrap().0);
+        for (i, d) in film(&g, "Tıklıyor: Kaydet", &s[0], &t).iter().enumerate() {
+            save(&format!("imlec_{tag}_{i:02}"), d);
+        }
         save(&format!("simge_{tag}"), &icon_image(&g, dpi as i32 / 6));
     }
 }
 /// Pencereleri bu parcacikta kurar.
-fn local_app() -> std::rc::Rc<App> {
+pub(crate) fn local_app() -> std::rc::Rc<App> {
     let cfg = UiConfig { hotkey: None, place_file: None, tray: false, offscreen: true, ..Default::default() };
     let ((tx, rx), (events, _)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
     drop(tx);

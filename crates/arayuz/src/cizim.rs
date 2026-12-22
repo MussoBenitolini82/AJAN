@@ -246,6 +246,63 @@ impl Pen<'_> {
         };
         let _ = run();
     }
+    fn stops(&self, stops: &[(f32, Color, f32)]) -> windows::core::Result<ID2D1GradientStopCollection> {
+        let v: Vec<_> = stops.iter().map(|s| D2D1_GRADIENT_STOP { position: s.0, color: color(s.1, s.2) }).collect();
+        unsafe { self.t.CreateGradientStopCollection(&v, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }
+    }
+    /// Kenari belirsiz isik.
+    pub(crate) fn glow(&self, center: (f32, f32), r: f32, c: Color, a: f32) {
+        let run = || unsafe {
+            let s = self.stops(&[(0.0, c, a), (0.35, c, a * 0.62), (0.7, c, a * 0.16), (1.0, c, 0.0)])?;
+            let p = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: pt(center), radiusX: r, radiusY: r, ..Default::default() };
+            let b = self.t.CreateRadialGradientBrush(&p, None, &s)?;
+            self.t.FillEllipse(&D2D1_ELLIPSE { point: pt(center), radiusX: r, radiusY: r }, &b);
+            windows::core::Result::Ok(())
+        };
+        let _ = run();
+    }
+    /// Koseleri yumusatilmis cokgen (nokta, yaricap): yumusak golge, beyaz kenar ve `from`dan `to`ya gecisli dolgu.
+    pub(crate) fn soft_poly(&self, v: &[((f32, f32), f32)], (from, to): ((f32, f32), (f32, f32)), colors: [Color; 3], unit: f32) {
+        let n = v.len();
+        let toward = |a: (f32, f32), b: (f32, f32), r: f32| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let k = r / dx.hypot(dy).max(0.001);
+            pt((a.0 + dx * k, a.1 + dy * k))
+        };
+        let shape = |dy: f32| unsafe {
+            let at = |i: usize| (v[i % n].0 .0, v[i % n].0 .1 + dy);
+            let g = self.d2d.CreatePathGeometry()?;
+            let sink = g.Open()?;
+            sink.BeginFigure(toward(at(0), at(1), v[0].1), D2D1_FIGURE_BEGIN_FILLED);
+            for i in 1..=n {
+                let r = v[i % n].1;
+                sink.AddLine(toward(at(i), at(i + n - 1), r));
+                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: pt(at(i)), point2: toward(at(i), at(i + 1), r) });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            windows::core::Result::Ok(g)
+        };
+        let run = || unsafe {
+            let shade = shape(1.6 * unit)?;
+            for w in [9.0, 7.0, 5.0, 3.0] {
+                self.t.DrawGeometry(&shade, self.ink(0x0C1226, 0.055), w * unit, None);
+            }
+            let g = shape(0.0)?;
+            self.t.DrawGeometry(&g, self.ink(0xFFFFFF, 1.0), 3.6 * unit, None);
+            let s = self.stops(&[(0.0, colors[0], 1.0), (0.55, colors[1], 1.0), (1.0, colors[2], 1.0)])?;
+            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(from), endPoint: pt(to) };
+            let b = self.t.CreateLinearGradientBrush(&p, None, &s)?;
+            self.t.FillGeometry(&g, &b, None);
+            windows::core::Result::Ok(())
+        };
+        let _ = run();
+    }
+    /// Saydam cember.
+    pub(crate) fn ripple(&self, center: (f32, f32), r: f32, c: Color, a: f32, width: f32) {
+        let e = D2D1_ELLIPSE { point: pt(center), radiusX: r, radiusY: r };
+        unsafe { self.t.DrawEllipse(&e, self.ink(c, a), width, None) };
+    }
     pub(crate) fn text(&self, t: &Text, x: f32, y: f32, c: Color) {
         let opts = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
         unsafe { self.t.DrawTextLayout(pt((x, y)), &t.layout, self.ink(c, 1.0), opts) };

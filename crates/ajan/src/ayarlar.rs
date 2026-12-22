@@ -58,14 +58,21 @@ pub struct Ayarlar {
     pub kasa_klasoru: Option<String>,
     /// Sabah ilk acilista kisa ozet (yaklasan sinavlar, hatirlaticilar, yarim isler) gosterilsin mi.
     pub sabah_ozeti: bool,
+    /// Tek seferlik ilk kullanim izninden sonra islemlerde tekrar onay sorulmasin mi.
+    /// Banka/odeme, yonetici (UAC) ve parola alanlari bu ayardan etkilenmez.
+    pub onaysiz_calis: bool,
+    /// Ilk kullanim izni karti kullaniciya sorulup yanitlandi mi.
+    pub ilk_izin_soruldu: bool,
+    /// Whisper ve modele verilecek ozel adlar/kisi adlari listesi.
+    pub ses_kelimeleri: Vec<String>,
 }
 
 impl Default for Ayarlar {
     fn default() -> Self {
         Self {
             saglayici: "claude".into(),
-            claude_hizli: "claude-sonnet-4-6".into(),
-            claude_guclu: "claude-opus-4-6".into(),
+            claude_hizli: "claude-sonnet-5-6".into(),
+            claude_guclu: "claude-opus-5-6".into(),
             gemini_hizli: "gemini-2.5-flash".into(),
             gemini_guclu: "gemini-2.5-pro".into(),
             claude_acik_tut: true,
@@ -89,6 +96,9 @@ impl Default for Ayarlar {
             gemini_api_anahtar: None,
             kasa_klasoru: None,
             sabah_ozeti: true,
+            onaysiz_calis: false,
+            ilk_izin_soruldu: false,
+            ses_kelimeleri: Vec::new(),
         }
     }
 }
@@ -140,6 +150,28 @@ impl Ayarlar {
         crate::dosya::atomik_yaz(yol, metin)
     }
 
+    /// Mevcut alanlari bozmadan yalniz izin tercihlerini kaydeder.
+    pub fn izin_kaydet(onaysiz: bool) -> std::io::Result<()> {
+        let yol = Self::yol().ok_or_else(|| std::io::Error::other("veri klasörü bulunamadı"))?;
+        Self::yola_izin_kaydet(&yol, onaysiz)
+    }
+
+    pub fn yola_izin_kaydet(yol: &Path, onaysiz: bool) -> std::io::Result<()> {
+        let mut obj = match std::fs::read_to_string(yol) {
+            Ok(m) => match serde_json::from_str::<serde_json::Value>(m.trim_start_matches('\u{feff}')) {
+                Ok(serde_json::Value::Object(o)) => o,
+                Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "ayarlar.json nesne değil")),
+                Err(e) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+            Err(e) => return Err(e),
+        };
+        obj.insert("ilk_izin_soruldu".into(), serde_json::Value::Bool(true));
+        obj.insert("onaysiz_calis".into(), serde_json::Value::Bool(onaysiz));
+        let metin = serde_json::to_string_pretty(&serde_json::Value::Object(obj)).map_err(std::io::Error::other)?;
+        crate::dosya::atomik_yaz(yol, metin)
+    }
+
     /// Dosya yoksa varsayilanlarla olusturur ve yolunu doner.
     pub fn hazirla() -> std::io::Result<PathBuf> {
         let yol = Self::yol().ok_or_else(|| std::io::Error::other("veri klasörü bulunamadı"))?;
@@ -176,8 +208,9 @@ mod tests {
         let a: Ayarlar = serde_json::from_str(r#"{"saglayici":"gemini","claude_acik_tut":false}"#).unwrap();
         assert_eq!(a.saglayici, "gemini");
         assert!(!a.claude_acik_tut);
-        assert_eq!(a.claude_hizli, "claude-sonnet-4-6");
+        assert_eq!(a.claude_hizli, "claude-sonnet-5-6");
         assert!(a.piper_kullan);
+        assert!(a.ses_kelimeleri.is_empty());
     }
 
     #[test]
@@ -186,6 +219,7 @@ mod tests {
         let mut a = Ayarlar::default();
         a.claude_hizli = "claude-sonnet-test".into();
         a.piper_kullan = false;
+        a.ses_kelimeleri = vec!["İlke".into(), "SolidWorks".into()];
         a.yola_kaydet(&yol).unwrap();
         let okunan = Ayarlar::yoldan_yukle(&yol);
         let _ = std::fs::remove_file(&yol);
@@ -204,5 +238,22 @@ mod tests {
         assert!(Ayarlar::yol_sorunu(&yol).unwrap().contains("bozuk, satır 2"));
         let _ = std::fs::remove_file(&yol);
         let _ = std::fs::remove_file(yol.with_extension("json.bozuk"));
+    }
+
+    #[test]
+    fn izin_varsayilani_kapali_ve_diger_alanlar_korunur() {
+        let varsayilan = Ayarlar::default();
+        assert!(!varsayilan.onaysiz_calis);
+        assert!(!varsayilan.ilk_izin_soruldu);
+
+        let yol = std::env::temp_dir().join(format!("ajan-ayar-izin-{}.json", std::process::id()));
+        std::fs::write(&yol, r#"{"kasa_klasoru":"C:\\Kasa","ollama_model":"qwen3:8b"}"#).unwrap();
+        Ayarlar::yola_izin_kaydet(&yol, true).unwrap();
+        let okunan = Ayarlar::yoldan_yukle(&yol);
+        let _ = std::fs::remove_file(&yol);
+        assert!(okunan.onaysiz_calis);
+        assert!(okunan.ilk_izin_soruldu);
+        assert_eq!(okunan.kasa_klasoru.as_deref(), Some(r"C:\Kasa"));
+        assert_eq!(okunan.ollama_model, "qwen3:8b");
     }
 }

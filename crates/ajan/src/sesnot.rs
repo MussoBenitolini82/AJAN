@@ -1,6 +1,6 @@
 //! Sesli not -> Özet & Yapılacaklar -> Not Dosyası (`/sesnot`).
 //!
-//! 1) Mikrofonla uzun sesli not kaydeder (en çok 60 sn, 2.2 sn sessizlikte biter).
+//! 1) Mikrofonla uzun sesli not kaydeder (en çok 3 dk, 2.2 sn sessizlikte biter).
 //! 2) Yerel Whisper (`ajan_ses.dll` / `libajan_ses.dylib`, GPU destekli) ile yazıya çevirir.
 //! 3) Yerel Ollama açıksa `/api/chat` (`stream: false`, `think: false`) üzerinden
 //!    kısa Türkçe özet ve `- [ ]` yapılacaklar listesi çıkarır; kapalıysa ham döküme düşer.
@@ -26,6 +26,34 @@ Yalnız şu iki bölümü temiz ve kısa Türkçe Markdown olarak üret:\n\
 - [ ] Varsa somut eylem maddeleri (her biri tek satır). Eylem yoksa tek madde yerine 'Eylem maddesi yok.' yaz.\n\
 Ek açıklama, giriş veya kapanış cümlesi ekleme.";
 
+/// Mikrofon ve yaziya cevirme; masaustunde surekli dinlemeyle ayni mikrofonu paylasir.
+pub struct Kulak<'a> {
+    #[allow(clippy::type_complexity)]
+    pub dinle: &'a dyn Fn(&ses::kayit::Ayar, &dyn Fn() -> bool) -> Result<Option<Vec<f32>>, String>,
+    pub cevir: &'a dyn Fn(&[f32]) -> Result<String, String>,
+}
+
+/// Tek komutluk surec: mikrofonu paylasan baska bir dinleme yoktur.
+pub const TEK: Kulak<'static> = Kulak {
+    dinle: &|ayar, iptal| ses::kayit::dinle(ayar, iptal),
+    cevir: &|pcm| {
+        let (dll, model) = ses::yazi::bul().ok_or("Ses tanıma modeli bulunamadı.")?;
+        ses::yazi::Yazici::yukle(&dll, &model)?.yaziya(pcm)
+    },
+};
+
+/// Asil dosyaya yazilamazsa yedege; ikisi de olmazsa ilk hata.
+fn yedekli_ekle(asil: Option<PathBuf>, yedek: Option<PathBuf>, girdi: &str) -> Result<PathBuf, String> {
+    let mut hata = None;
+    for yol in asil.into_iter().chain(yedek) {
+        match dosyaya_ekle(&yol, girdi) {
+            Ok(()) => return Ok(yol),
+            Err(e) => hata = hata.or(Some(e)),
+        }
+    }
+    Err(hata.unwrap_or_else(|| "Sesli not dosyası yolu belirlenemedi.".into()))
+}
+
 /// Mikrofonu dinler, yerel Whisper ile yazıya çevirir, Ollama açıksa özet + yapılacaklar
 /// üretir ve not klasörüne (`AJAN_NOT_KLASORU`) ya da yerel yedek dosyaya ekler.
 pub fn kaydet_sesli_not(
@@ -33,20 +61,23 @@ pub fn kaydet_sesli_not(
     ollama_model: &str,
     iptal: &dyn Fn() -> bool,
     durum: &dyn Fn(&str),
+    kulak: &Kulak,
 ) -> Result<String, String> {
     if iptal() {
         return Err("Sesli not iptal edildi.".into());
     }
-    let (dll, model) = ses::yazi::bul()
-        .ok_or_else(|| "Ses tanıma modeli (ajan_ses.dll / Whisper) bulunamadı.".to_string())?;
+    if ses::yazi::bul().is_none() {
+        return Err("Ses tanıma modeli (ajan_ses.dll / Whisper) bulunamadı.".into());
+    }
 
     durum("Sesli not dinleniyor… (bitince kısa bir sessizlik bırak)");
     let ayar = ses::kayit::Ayar {
-        en_uzun: Duration::from_secs(60),
+        en_uzun: Duration::from_secs(180),
         sessizlik: Duration::from_millis(2200),
         baslama_bekle: Duration::from_secs(8),
+        ..Default::default()
     };
-    let Some(pcm) = ses::kayit::dinle(&ayar, iptal)? else {
+    let Some(pcm) = (kulak.dinle)(&ayar, iptal)? else {
         return if iptal() {
             Err("Sesli not iptal edildi.".into())
         } else {
@@ -58,8 +89,7 @@ pub fn kaydet_sesli_not(
     }
 
     durum("Yerel Whisper sesli notu çözümlüyor…");
-    let mut yazici = ses::yazi::Yazici::yukle(&dll, &model)?;
-    let ham = yazici.yaziya(&pcm)?;
+    let ham = (kulak.cevir)(&pcm)?;
     let transkript = ham.trim();
     if transkript.is_empty() {
         return Err("Anlaşılır konuşma algılanamadı.".into());
@@ -78,10 +108,11 @@ pub fn kaydet_sesli_not(
         None
     };
 
-    let yol = sesli_not_dosyasi()?;
     let zaman = simdi_zaman_damgasi();
     let girdi = markdown_girdisi_bicimle(&zaman, transkript, ozet.as_deref());
-    dosyaya_ekle(&yol, &girdi)?;
+    let yedek = crate::veri_klasoru_yolu().map(|d| d.join("Ajan").join(YEDEK_DOSYA));
+    let yol = yedekli_ekle(sesli_not_dosyasi().ok(), yedek, &girdi)
+        .map_err(|e| format!("{e}\n\nSöylediğin kaybolmasın diye metin burada:\n{transkript}"))?;
 
     Ok(sonuc_mesaji(&yol, transkript, ozet.as_deref()))
 }

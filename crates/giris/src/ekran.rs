@@ -187,10 +187,24 @@ fn rects_intersect(a: Rect, b: Rect) -> bool {
 
 fn run_window_thread<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     // Ayri parcacik: pencere donarsa cagiran en cok WINDOW_TIMEOUT bekler.
+    // Donmus pencere cozulene dek parcacik kalir; art arda bakislar onlari yigmasin.
+    static SUREN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    struct Sayac;
+    impl Drop for Sayac {
+        fn drop(&mut self) {
+            SUREN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let suren = SUREN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let sayac = Sayac;
+    if suren >= 8 {
+        return Err(Error::Timeout);
+    }
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("giris-pencere".into())
         .spawn(move || {
+            let _sayac = sayac;
             let _ = tx.send(f());
         })
         .map_err(|e| Error::Os(e.to_string()))?;

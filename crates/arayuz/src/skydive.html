@@ -558,6 +558,16 @@
   .wave span:nth-child(3) { animation-delay: 0.22s; }
   .wave span:nth-child(4) { animation-delay: 0.34s; }
   .wave span:nth-child(5) { animation-delay: 0.16s; }
+  .wave.canli span {
+    animation: none; opacity: 1;
+    height: calc(4px + var(--sev, 0) * var(--boy, 14px));
+    transition: height .1s linear;
+  }
+  .wave.canli span:nth-child(odd) { --boy: 9px; }
+  .wave b { display: none; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; margin-left: 4px; }
+  .wave.canli b { display: inline; }
+  .wave.mini-wave { height: 20px; padding: 0 6px; }
+  .mini-dot:has(+ .canli) { display: none; }
   @keyframes eq { 0%, 100% { height: 4px; opacity: 0.45; } 50% { height: 14px; opacity: 1; } }
 
   .mode-pill {
@@ -665,6 +675,22 @@
           </select>
         </div>
         <div class="srow">
+          <label for="sFast">Hızlı işler (Claude)</label>
+          <select id="sFast">
+            <option value="claude-sonnet-5-6">Sonnet 5.6</option>
+            <option value="claude-opus-5-6">Opus 5.6</option>
+            <option value="claude-haiku-5-5">Haiku 5.5</option>
+          </select>
+        </div>
+        <div class="srow">
+          <label for="sStrong">Zor işler (Claude)</label>
+          <select id="sStrong">
+            <option value="claude-sonnet-5-6">Sonnet 5.6</option>
+            <option value="claude-opus-5-6">Opus 5.6</option>
+            <option value="claude-haiku-5-5">Haiku 5.5</option>
+          </select>
+        </div>
+        <div class="srow">
           <label for="sWarm">Claude sürecini açık tut (hızlı)</label>
           <input id="sWarm" type="checkbox" checked />
         </div>
@@ -679,6 +705,10 @@
         <div class="srow">
           <label for="sOllama">Ollama modeli</label>
           <input id="sOllama" type="text" placeholder="qwen3:4b" />
+        </div>
+        <div class="srow">
+          <label for="sAutoApprove">Sıradan işlemlerde onay sorma (ödeme, banka, silme, kurulum ve terminal yine sorulur)</label>
+          <input id="sAutoApprove" type="checkbox" />
         </div>
         <div class="sactions">
           <button class="sbtn" id="btnVramFree" type="button" title="Ollama modellerini GPU VRAM'den temizle">VRAM Boşalt</button>
@@ -708,14 +738,15 @@
         </div>
         <span class="mini-label" id="miniLabel">Ajan</span>
         <span class="mini-dot" id="miniDot"></span>
+        <div class="wave mini-wave" id="miniWave"><span></span><span></span><span></span></div>
       </div>
       <div class="mini-acts">
-        <button class="cbtn" id="btnMiniChat" type="button" style="width:28px;height:28px;" title="Sürekli konuşma aç / kapat">
+        <button class="cbtn" id="btnMiniChat" type="button" style="width:28px;height:28px;" title="Sürekli dinleme (eller serbest)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" style="width:14px;height:14px;">
             <path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/>
           </svg>
         </button>
-        <button class="cbtn" id="btnMiniMic" type="button" style="width:28px;height:28px;" title="Konuş">
+        <button class="cbtn" id="btnMiniMic" type="button" style="width:28px;height:28px;" title="Konuş (tıkla ya da basılı tut)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" style="width:14px;height:14px;">
             <rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><line x1="12" y1="18" x2="12" y2="22"/>
           </svg>
@@ -737,7 +768,7 @@
       </div>
 
       <div class="wave" id="wave">
-        <span></span><span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span><span></span><span></span><b id="barSure"></b>
       </div>
 
       <button class="mode-pill" id="btnMode" type="button" title="Göster (ekranda işaretle) ↔ Yap (uygula)">
@@ -785,6 +816,9 @@ let statusRaf = 0;
 let pendingAmbient = null;
 let ambientRaf = 0;
 let lastAmbKey = "";
+let dinleme = null;          // dinlerken gecen saniye
+let onizleme = "";           // gorunen gecici metin
+let onizlemeKapali = false;  // kullanici balonu kapatti
 
 function cancelPendingStatus() {
   if (statusRaf) { cancelAnimationFrame(statusRaf); statusRaf = 0; }
@@ -846,6 +880,7 @@ const SLASH_CMDS = [
   { cmd: "/makro ", desc: "Geçmiş kaydını kalıcı beceriye çevir", fill: true },
   { cmd: "/indeksle", desc: "Dosya/not arama indeksini yenile" },
   { cmd: "/sekmeler", desc: "Açık tarayıcı sekmelerini listele (CDP)" },
+  { cmd: "/tarayici", desc: "Ajan'ın ayrı tarayıcısını aç (kapat: /tarayici kapat)" },
   { cmd: "/youtube ", desc: "YouTube videosunu 5 maddede özetle", fill: true },
   { cmd: "/sayfa ", desc: "Web sayfasını 5 maddede özetle", fill: true },
   { cmd: "/beceri", desc: "Kayıtlı görev becerilerini gör/ekle" },
@@ -928,7 +963,7 @@ window.addEventListener("mouseup", () => {
   if (micDownAt) {
     const elapsed = Date.now() - micDownAt;
     micDownAt = 0;
-    if (elapsed >= 350) post({ type: "mic_hold_end" });
+    post({ type: elapsed >= 350 ? "mic_hold_end" : "mic_tap" });
   }
 });
 
@@ -1173,6 +1208,7 @@ function sendText(v) {
 
 $("btnMiniBubbleClose").addEventListener("click", (e) => {
   e.stopPropagation();
+  onizlemeKapali = dinleme !== null;
   hideMiniBubble();
 });
 $("miniBubble").addEventListener("click", (e) => {
@@ -1213,10 +1249,14 @@ $("btnSettingsSave").addEventListener("click", () => {
     type: "save_settings",
     data: {
       saglayici: $("sProvider").value,
+      claude_hizli: $("sFast").value,
+      claude_guclu: $("sStrong").value,
       claude_acik_tut: $("sWarm").checked,
       sohbet_modu: $("sChatAuto").checked,
       uyandirma: wake ? wake : null,
       ollama_model: ollama,
+      onaysiz_calis: $("sAutoApprove").checked,
+      ilk_izin_soruldu: true,
     },
   });
   setTab("chat");
@@ -1277,6 +1317,7 @@ $("cmd").addEventListener("keydown", (e) => {
 });
 
 window.ajanState = function(s) {
+  const dinliyordu = state.status === "listening";
   state = Object.assign(state, s);
   document.documentElement.setAttribute("data-theme", state.dark ? "dark" : "light");
   $("frame").className = "frame " + state.status;
@@ -1287,12 +1328,25 @@ window.ajanState = function(s) {
   $("btnMiniChat").style.color = state.chat_mode ? "var(--accent)" : "";
   $("btnMiniChat").style.background = state.chat_mode ? "rgba(56, 189, 248, 0.22)" : "";
   $("miniDot").className = "mini-dot" + (state.mode === "guide" ? " guide" : "");
-  $("miniLabel").textContent =
-    state.status === "listening" ? "Dinliyorum…" :
-    state.status === "working" ? "Çalışıyor…" : "Ajan";
+  if (!state.dinleme && dinleme !== null) dinlemeBitti();
+  miniEtiket();
   $("wave").classList.toggle("on", state.status === "listening");
   $("btnMic").classList.toggle("on-listen", state.status === "listening");
   $("btnChat").classList.toggle("active", !!state.chat_mode);
+  $("btnMic").title = $("btnMiniMic").title =
+    state.status !== "listening" ? "Konuş (tıkla ya da basılı tut)" :
+    state.chat_mode ? "Bu sözü atla (sürekli dinleme açık kalır)" : "Dinlemeyi bitir ve yazıya çevir";
+  $("btnChat").title = $("btnMiniChat").title = state.chat_mode
+    ? "Sürekli dinleme açık; iş sürerken “dur” de ya da uyandırma sözcüğüyle seslen. Kapatmak için tıkla"
+    : "Sürekli dinleme (eller serbest)";
+  // Konuşulmadan kapatılan dinlemenin yazısı kalmasın.
+  if (dinliyordu && state.status !== "listening" && !pendingStatus) {
+    const st = $("msgs").querySelector(".msg.status");
+    if (st && st.lastChild.textContent === "Dinliyorum…") {
+      st.remove();
+      if (viewMode === "mini") hideMiniBubble();
+    }
+  }
 
   const mp = $("btnMode");
   mp.className = "mode-pill" + (state.mode === "guide" ? " guide" : (state.mode !== "drive" ? " other" : ""));
@@ -1340,8 +1394,56 @@ window.ajanState = function(s) {
   updateMainBtn();
 };
 
+function miniEtiket() {
+  const t = dinleme ? Math.floor(dinleme / 60) + ":" + String(dinleme % 60).padStart(2, "0") : "";
+  $("barSure").textContent = t;
+  $("miniLabel").textContent = t ? t :
+    state.status === "listening" ? "Dinliyorum…" :
+    state.status === "working" ? "Çalışıyor…" : "Ajan";
+}
+
+// Dinlerken saniyede ~10 kez gelir: yalniz etiket ve dalga degisir, pencere boyutu degismez.
+window.ajanDinleme = function(sn, seviye) {
+  if (sn === null) { dinlemeBitti(); return; }
+  const yeni = dinleme !== sn;
+  if (dinleme === null) {
+    $("miniWave").classList.add("on");
+    $("miniWave").classList.add("canli");
+    $("wave").classList.add("canli");
+  }
+  dinleme = sn;
+  $("miniWave").style.setProperty("--sev", String(seviye));
+  $("wave").style.setProperty("--sev", String(seviye));
+  if (yeni) miniEtiket();
+};
+
+function dinlemeBitti() {
+  dinleme = null;
+  $("miniWave").classList.remove("on");
+  $("miniWave").classList.remove("canli");
+  $("wave").classList.remove("canli");
+  miniEtiket();
+  if (onizleme) {
+    const st = $("msgs").querySelector(".msg.status");
+    if (st) st.remove();
+    if (viewMode === "mini") hideMiniBubble();
+  }
+  onizleme = "";
+  onizlemeKapali = false;
+}
+
+// Konusurken gecici metin; kesin metin "Duydum:" ile gelir.
+window.ajanOnizleme = function(metin) {
+  if (dinleme === null || !metin) return;
+  if (viewMode === "bar" || (viewMode === "mini" && onizlemeKapali)) return;
+  onizleme = metin.length > 150 ? "…" + metin.slice(-150).replace(/^\S*\s/, "") : metin;
+  cancelPendingStatus();
+  addMsg("status", onizleme);
+};
+
 window.ajanSay = function(text, isFinal) {
   if (!text) return;
+  onizleme = "";
   if (text.startsWith("Duydum: ")) {
     cancelPendingStatus();
     lastSentAt = Date.now();
@@ -1355,13 +1457,23 @@ window.ajanSay = function(text, isFinal) {
   }
 };
 
+// Listede olmayan kayıtlı model seçenek olarak eklenir; kaydedince kaybolmaz.
+function setModel(id, ad) {
+  const s = $(id);
+  if (![...s.options].some((o) => o.value === ad)) s.add(new Option(ad, ad));
+  s.value = ad;
+}
+
 window.ajanSettings = function(a) {
   if (!a) return;
   $("sProvider").value = a.saglayici || "claude";
+  setModel("sFast", a.claude_hizli || "claude-sonnet-5-6");
+  setModel("sStrong", a.claude_guclu || "claude-opus-5-6");
   $("sWarm").checked = a.claude_acik_tut !== false;
   $("sChatAuto").checked = !!a.sohbet_modu;
   $("sWake").value = a.uyandirma || "";
   $("sOllama").value = a.ollama_model || "qwen3:4b";
+  $("sAutoApprove").checked = !!a.onaysiz_calis;
 };
 
 window.ajanHistory = function(items) {

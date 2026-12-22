@@ -858,7 +858,7 @@ pub(crate) mod testler {
         assert!(!maskele("| Ayar | Deger |\n|---|---|\n| Parola | kedi |\n").contains("kedi"));
     }
 
-    /// Salt okunur: AJAN_DENEME_KASA=C:\Beynim ile, --ignored --nocapture.
+    /// Salt okunur: AJAN_DENEME_KASA=C:\Kasa ile, --ignored --nocapture.
     #[test]
     #[ignore]
     fn canli_kasa_sorusu() {

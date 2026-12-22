@@ -210,20 +210,32 @@ pub(crate) fn badges(items: &[(u32, Rect)], screens: &[Screen]) -> Vec<Badge> {
 pub(crate) struct PointerFrame {
     pub x: f32,
     pub y: f32,
+    /// Hareket yonune egilme (radyan).
+    pub tilt: f32,
     pub alpha: f32,
     pub done: bool,
 }
 pub(crate) const HOLD_MS: f32 = 650.0;
 pub(crate) const FADE_MS: f32 = 260.0;
-/// Yolun basinda hizli, sonunda yavas; sonra bekler ve solar.
+/// Uzak hedefe daha uzun surede gider; ayni yerdeyse beklenmez.
+pub(crate) fn glide_ms(from: (i32, i32), to: (i32, i32)) -> u32 {
+    let d = ((to.0 - from.0) as f32).hypot((to.1 - from.1) as f32);
+    if d < 3.0 { 0 } else { (150.0 + 9.0 * d.sqrt()).min(420.0) as u32 }
+}
+/// Yumusak kalkar, yumusak durur, hafif bir yay cizer; sonra bekler ve solar.
 pub(crate) fn pointer_frame(from: (i32, i32), to: (i32, i32), travel_ms: u32, t_ms: f32) -> PointerFrame {
     let travel = travel_ms as f32;
     let t = if travel <= 0.0 { 1.0 } else { (t_ms / travel).clamp(0.0, 1.0) };
-    let e = 1.0 - (1.0 - t).powi(3);
-    let mix = |a: i32, b: i32| a as f32 + (b as f32 - a as f32) * e;
+    let e = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let (dx, dy) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32);
+    // Yay: yolun ortasinda en genis, iki ucta sifir.
+    let bend = 4.0 * e * (1.0 - e) * (dx.hypot(dy) * 0.07).min(42.0) / dx.hypot(dy).max(1.0) * if dx < 0.0 { -1.0 } else { 1.0 };
+    let speed = if travel > 0.0 { 30.0 * t * t * (1.0 - t) * (1.0 - t) / travel } else { 0.0 };
+    let tilt = (dx * speed * 0.05).clamp(-0.2, 0.2);
     let over = t_ms - travel - HOLD_MS;
     let alpha = (1.0 - over / FADE_MS).clamp(0.0, 1.0);
-    PointerFrame { x: mix(from.0, to.0), y: mix(from.1, to.1), alpha, done: over >= FADE_MS }
+    let (x, y) = (from.0 as f32 + dx * e + dy * bend, from.1 as f32 + dy * e - dx * bend);
+    PointerFrame { x, y, tilt, alpha, done: over >= FADE_MS }
 }
 
 /// Ok ucu ucgeni.

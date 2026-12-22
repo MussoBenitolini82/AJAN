@@ -1,13 +1,17 @@
 //! Motor: bakma ve eyleme donguleri, guvenlik siralamasi ve MCP sunucusu.
 //! Windows'a dogrudan dokunmaz; her sey `Parts` icindeki arayuzlerden gecer.
 mod depo;
+pub mod dis;
 mod eylem;
+mod fren;
 mod gunluk;
+mod liste;
 pub mod mcp;
 pub mod metin;
 mod terminal;
 mod tipler;
 
+pub use fren::{Kanit, SonAdim, Tekrar};
 pub use tipler::*;
 
 use gunluk::Log;
@@ -18,7 +22,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const ELEMENT_LIMIT: usize = 150;
-const LIST_BUDGET: Duration = Duration::from_millis(250);
+/// Modelin bir iki tur geriden gelen `ekran_id`si icin.
+const OLDER: usize = 4;
 const HISTORY: usize = 8;
 const SETTLE_CAP: Duration = Duration::from_millis(400);
 const SETTLE_STEP: Duration = Duration::from_millis(25);
@@ -31,12 +36,16 @@ pub struct Engine {
     cfg: Config,
     log: Log,
     state: Mutex<State>,
+    lists: Mutex<liste::Lists>,
+    fren: Mutex<fren::Fren>,
     /// Ayni anda tek is: bakma ve eylem birbirine karismaz.
     run: Mutex<()>,
     busy: AtomicBool,
     popups: Option<PopupFn>,
     pointer: Option<PointerFn>,
     overlay: Option<OverlayFn>,
+    siradan: Option<SiradanFn>,
+    tarayici: Option<Arc<dyn dis::Tarayici>>,
     mode: AtomicU8,
     /// Her kip degisiminde artar: bekleyen onay eski kipe aittir.
     mode_turn: AtomicU64,
@@ -48,10 +57,21 @@ pub struct Engine {
 struct State {
     last_id: u64,
     latest: Option<Arc<Snapshot>>,
+    /// Son girdiden beri verilmis onceki bakislar, eskiden yeniye.
+    older: VecDeque<Arc<Snapshot>>,
     sent: VecDeque<Sent>,
 }
 
+impl State {
+    /// Masaustune girdi gitti: eski numara ve koordinatlar kullanilamaz.
+    fn forget(&mut self) {
+        self.latest = None;
+        self.older.clear();
+    }
+}
+
 /// Modele verilen son bakis; eylemler yalniz buna dayanir.
+#[derive(Clone)]
 pub(crate) struct Snapshot {
     id: u64,
     window: Option<WindowInfo>,
@@ -117,11 +137,15 @@ impl Engine {
             cfg,
             log,
             state: Mutex::default(),
+            lists: Mutex::default(),
+            fren: Mutex::default(),
             run: Mutex::new(()),
             busy: AtomicBool::new(false),
             popups: None,
             pointer: None,
             overlay: None,
+            siradan: None,
+            tarayici: None,
             mode: AtomicU8::new(code(mode)),
             mode_turn: AtomicU64::new(0),
             mode_waiting: AtomicUsize::new(0),
@@ -135,8 +159,15 @@ impl Engine {
         self
     }
 
+    /// `f(Some(..))` adimdan hemen once, `f(None)` adim bitince cagrilir.
     pub fn with_pointer(mut self, f: PointerFn) -> Self {
         self.pointer = Some(f);
+        self
+    }
+
+    /// Verilmezse hicbir onay siradan sayilmaz: hepsi sorulur.
+    pub fn with_siradan(mut self, f: SiradanFn) -> Self {
+        self.siradan = Some(f);
         self
     }
 
@@ -165,6 +196,12 @@ impl Engine {
         s.latest.as_ref()?.elements.iter().find(|e| e.no == no).map(|e| e.rect)
     }
 
+    /// Son bakistaki bir ogenin adi (degeri degil).
+    pub fn element_name(&self, no: u32) -> Option<String> {
+        let s = lock(&self.state);
+        s.latest.as_ref()?.elements.iter().find(|e| e.no == no).map(|e| e.name.clone())
+    }
+
     /// NOCA korumali terminal/dosya islemleri icin kip + durdurma + kesin onay (Exact-Call Approval) kapisi.
     pub fn confirm_shell(&self, title: &str, detail: &str, needs_confirm: bool, cancel: &Cancel) -> Result<()> {
         self.not_stopped()?;
@@ -175,7 +212,7 @@ impl Engine {
             Mode::Background | Mode::Drive => {}
         }
         if needs_confirm {
-            let req = ConfirmRequest { title: title.into(), detail: detail.into(), needs_click: true };
+            let req = ConfirmRequest { title: title.into(), detail: detail.into(), needs_click: true, siradan: false };
             self.ask(req, cancel)?;
         }
         // Onay beklerken kip degistiyse izin eski kip icindi.
@@ -249,9 +286,9 @@ impl Engine {
         lock(&self.state).latest.as_ref().and_then(|s| s.view).map_or(r, |v| v.from_image(r))
     }
 
-    /// Goruntu pikselini masaustu pikseline cevirir; yalniz son bakis icin.
+    /// Goruntu pikselini masaustu pikseline cevirir; yalniz son girdiden beri verilmis bakislar icin.
     pub fn image_to_screen(&self, id: u64, x: i64, y: i64) -> Result<(i32, i32)> {
-        let snap = self.snapshot(Some(id))?;
+        let snap = self.snapshot_or_older(Some(id))?.0;
         let view = snap
             .view
             .ok_or_else(|| Error::Unsupported("bu bakista goruntu yok; no kullan".into()))?;
@@ -285,6 +322,16 @@ impl Engine {
             Some(s) if s.id == id => Ok(s.clone()),
             _ => Err(Error::Stale(format!("{id} gecerli son ekran degil"))),
         }
+    }
+
+    /// Aradan girdi gecmediyse son bakis yerine onceki de kabul edilir (`true`): hedefi kesin
+    /// ayni degilse `prepare` yine reddeder.
+    fn snapshot_or_older(&self, id: Option<u64>) -> Result<(Arc<Snapshot>, bool)> {
+        self.snapshot(id).map(|s| (s, false)).or_else(|e| {
+            let st = lock(&self.state);
+            let old = st.older.iter().find(|s| Some(s.id) == id);
+            old.map(|s| (s.clone(), true)).ok_or(e)
+        })
     }
 
     fn pick(&self, pick: &Pick) -> Result<Target> {
@@ -350,7 +397,7 @@ impl Engine {
                 let t = Instant::now();
                 let r = window
                     .as_ref()
-                    .map_or(Ok(vec![]), |w| self.parts.elements.list(w, ELEMENT_LIMIT, LIST_BUDGET));
+                    .map_or(Ok(vec![]), |w| self.list(w));
                 (r, timed(t))
             });
             (
@@ -358,6 +405,7 @@ impl Engine {
                 list.join().unwrap_or((Err(Error::Os("oge listesi coktu".into())), 0)),
             )
         });
+        self.not_stopped()?;
         // Yakalama sirasinda pencere baska surece gectiyse hicbir sey gosterme.
         if let Some(w) = &window {
             let now = self.parts.desktop.refresh(w).map_err(stale)?;
@@ -366,13 +414,16 @@ impl Engine {
             }
         }
         let mut notes = vec![];
+        let listed = liste::outcome(&list);
+        let list_note = window.as_ref().and_then(|_| liste::note(&list));
         let ((frame, bakis), mut elements) = match (cap, list) {
             (Err(e), Err(_)) => return Err(e),
             (f, l) => (
                 f.map_err(|e| notes.push(format!("goruntu yok: {e}"))).unwrap_or((None, None)),
-                l.map_err(|e| notes.push(format!("oge listesi yok: {e}"))).unwrap_or_default(),
+                l.unwrap_or_default(),
             ),
         };
+        notes.extend(list_note);
         elements.truncate(ELEMENT_LIMIT);
         for e in elements.iter_mut().filter(|e| e.password) {
             e.value = None;
@@ -396,6 +447,12 @@ impl Engine {
             }
             st.sent.push_back(Sent { id, hash, hwnd, view, image: image || unchanged });
         }
+        if let Some(old) = st.latest.take() {
+            if st.older.len() == OLDER {
+                st.older.pop_front();
+            }
+            st.older.push_back(old);
+        }
         st.latest = Some(Arc::new(Snapshot {
             id,
             window: window.clone(),
@@ -406,7 +463,7 @@ impl Engine {
         }));
         drop(st);
         let timing = LookTiming { capture_ms, list_ms, total_ms: timed(start) };
-        self.log.look(&timing, elements.len(), unchanged);
+        self.log.look(&timing, elements.len(), listed, unchanged);
         Ok(Observation {
             id,
             frame: frame.filter(|_| image && !unchanged),
@@ -419,15 +476,15 @@ impl Engine {
         })
     }
 
-    /// Arayuz durulana dek kisa yoklama; en cok SETTLE_CAP surer.
-    fn settle(&self, pick: &Pick, before: Option<(isize, u64)>, go_on: &dyn Fn() -> bool) {
+    /// Arayuz durulana dek kisa yoklama; en cok SETTLE_CAP surer. `false`: sure doldu, ekran hala oynuyor.
+    fn settle(&self, pick: &Pick, before: Option<(isize, u64)>, go_on: &dyn Fn() -> bool) -> bool {
         let start = Instant::now();
         let mut last = None;
         let mut moved = before.is_none();
         while start.elapsed() < SETTLE_CAP {
             std::thread::sleep(SETTLE_STEP);
             if !go_on() {
-                return;
+                return true;
             }
             let Ok(Target::Window(w)) = self.pick(pick) else { continue };
             let hwnd = w.hwnd;
@@ -435,10 +492,12 @@ impl Engine {
             let now = Some((hwnd, h));
             moved |= now != before;
             if now == last && (moved || start.elapsed() >= SETTLE_QUIET) {
-                return;
+                return true;
             }
             last = now;
         }
+        // Hic ornek alinamadiysa oynadigi soylenemez.
+        last.is_none()
     }
 }
 

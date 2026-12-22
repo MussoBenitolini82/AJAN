@@ -18,8 +18,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
-    IsWindowVisible, SetForegroundWindow, ShowWindowAsync, GA_ROOTOWNER, GWL_EXSTYLE, SM_CXVIRTUALSCREEN,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsChild, IsHungAppWindow, IsIconic,
+    IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindowAsync, GA_ROOTOWNER, GWL_EXSTYLE, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
@@ -125,6 +125,43 @@ fn barinan(h: HWND, cerceve_pid: u32) -> Option<u32> {
         .filter(|c| sinif(*c) == "Windows.UI.Core.CoreWindow")
         .map(pid)
         .find(|c| *c != 0 && *c != cerceve_pid)
+}
+
+/// Gomulu tarayici penceresi (WebView2).
+fn web_sinifi(s: &str) -> bool {
+    s.starts_with("Chrome_WidgetWin") || s == "Chrome_RenderWidgetHostHWND"
+}
+/// Icerigi ust pencerenin agacina baglanmamis olabilen pencere.
+fn ic_sinif(s: &str) -> bool {
+    matches!(
+        s,
+        "Chrome_RenderWidgetHostHWND" | "Windows.UI.Core.CoreWindow" | "Microsoft.UI.Content.DesktopChildSiteBridge"
+    )
+}
+
+/// Ust pencerenin gorunen icerik pencereleri: (tarayici, ic icerik). Ic ice iki pencere ayni
+/// listede olmaz, yoksa ayni oge iki kez gelirdi.
+pub(crate) fn icerik_pencereleri(h: isize) -> (Vec<isize>, Vec<isize>) {
+    let mut cocuk: Vec<isize> = Vec::new();
+    let _ = unsafe { EnumChildWindows(hwnd(h), Some(topla), LPARAM(&raw mut cocuk as isize)) };
+    let gorunur = |c: isize| unsafe {
+        let mut r = RECT::default();
+        IsWindowVisible(hwnd(c)).as_bool()
+            && GetWindowRect(hwnd(c), &mut r).is_ok()
+            && r.right > r.left
+            && r.bottom > r.top
+    };
+    let hepsi: Vec<(isize, String)> = cocuk
+        .into_iter()
+        .map(|c| (c, sinif(hwnd(c))))
+        .filter(|(c, s)| (web_sinifi(s) || ic_sinif(s)) && gorunur(*c))
+        .collect();
+    let icinde = |ust: isize, c: isize| unsafe { IsChild(hwnd(ust), hwnd(c)) }.as_bool();
+    let distakiler = |sinifi: fn(&str) -> bool| -> Vec<isize> {
+        let v: Vec<isize> = hepsi.iter().filter(|(_, s)| sinifi(s)).map(|x| x.0).collect();
+        v.iter().copied().filter(|c| !v.iter().any(|u| icinde(*u, *c))).collect()
+    };
+    (distakiler(web_sinifi), distakiler(ic_sinif))
 }
 
 /// DWM cercevesi: gorunmez golge kenarlari haric, fiziksel piksel.
@@ -346,6 +383,17 @@ mod tests {
     fn exe_kucuk_harf() {
         assert_eq!(exe_adi(r"C:\Windows\System32\NOTEPAD.EXE"), "notepad.exe");
         assert_eq!(exe_adi(""), "");
+    }
+
+    #[test]
+    fn icerik_siniflari() {
+        assert!(web_sinifi("Chrome_WidgetWin_0") && web_sinifi("Chrome_RenderWidgetHostHWND"));
+        assert!(!web_sinifi("Windows.UI.Core.CoreWindow") && ic_sinif("Windows.UI.Core.CoreWindow"));
+        for s in ["Button", "ApplicationFrameInputSinkWindow", "Intermediate D3D Window", ""] {
+            assert!(!web_sinifi(s) && !ic_sinif(s), "{s}");
+        }
+        assert!(!ic_sinif("Chrome_WidgetWin_0"));
+        assert_eq!(icerik_pencereleri(0x7fff_fff0), (vec![], vec![]), "olmayan pencere");
     }
 
     #[test]

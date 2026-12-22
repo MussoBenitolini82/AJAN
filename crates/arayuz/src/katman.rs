@@ -11,11 +11,21 @@ use windows::Win32::Foundation::HWND;
 const MAX_SHAPES: usize = 200;
 /// Modelden gelen koordinatlarla yapilan toplamalar tasmasin.
 const FAR: i32 = 100_000;
+/// Adim aninda bitse de gosterim en az bu kadar durur.
+const STEP_MIN_MS: f32 = 350.0;
+/// Adim bitince imlec, sonraki adim oradan baslasin diye bu kadar daha yerinde kalir.
+const PARK_MS: f32 = 6_000.0;
+const WAVE_MS: f32 = 420.0;
+/// Arayuzun gokyuzu, civit ve mor tonlari.
+const SKY: [Color; 3] = [0x5CCBFA, 0x6D8BF8, 0xB77CFB];
+/// Kaldirma hic gelmezse.
+const STEP_MAX_MS: f32 = 30_000.0;
 
 pub(crate) struct Overlay {
     canvas: Layer,
     ring: Layer,
     arrow: Layer,
+    tag: Layer,
     halo: Layer,
     halo_on: bool,
     badges: Vec<Badge>,
@@ -28,9 +38,102 @@ struct Anim {
     to: (i32, i32),
     start: Instant,
     travel: u32,
+    /// Cercevenin ekrandaki yeri.
     ring_at: (i32, i32),
-    /// Goruntu icinde imlec ucunun yeri.
-    tip: (i32, i32),
+    /// Etiketin imlec ucuna uzakligi.
+    tag: (i32, i32),
+    /// Yeri olmayan adimda imlec yoktur, yalniz etiket.
+    pointer: bool,
+    dpi: u32,
+    click: bool,
+    /// Imlec yoktan geldi: yavasca belirir.
+    fresh: bool,
+    /// Kaldirilana dek kalir.
+    hold: bool,
+    /// Kaldirildigi an (baslangictan ms).
+    released: Option<f32>,
+    /// Son cizilen kare; duran gosterim yeniden cizilmez.
+    drawn: Option<(Face, f32)>,
+}
+/// Imlecin bir karedeki gorunusu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Face {
+    x: f32,
+    y: f32,
+    tilt: f32,
+    /// 1: basili.
+    press: f32,
+    /// Basma dalgasi: 0 yok, 1 bitti.
+    wave: f32,
+    glow: f32,
+    alpha: f32,
+}
+impl Face {
+    #[cfg(test)]
+    const REST: Face = Face { x: 0.0, y: 0.0, tilt: 0.0, press: 0.0, wave: 0.0, glow: 0.8, alpha: 1.0 };
+}
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+impl Anim {
+    fn new() -> Self {
+        Anim {
+            from: (0, 0),
+            to: (0, 0),
+            start: Instant::now(),
+            travel: 0,
+            ring_at: (0, 0),
+            tag: (0, 0),
+            pointer: true,
+            dpi: 96,
+            click: false,
+            fresh: false,
+            hold: true,
+            released: None,
+            drawn: None,
+        }
+    }
+    /// Imlecin gorunusu, etiketin saydamligi ve bitti mi.
+    fn frame(&self) -> (Face, f32, bool) {
+        self.at(self.start.elapsed().as_secs_f32() * 1000.0)
+    }
+    fn at(&self, t: f32) -> (Face, f32, bool) {
+        let at = |t| pointer_frame(self.from, self.to, self.travel, t);
+        let travel = self.travel as f32;
+        let (f, tag) = if !self.hold {
+            let f = at(t);
+            (f, f.alpha)
+        } else {
+            let tag = at(step_time(t, travel, self.released));
+            let f = if self.pointer { at(step_time(t, travel, parked(self.released, travel))) } else { tag };
+            (f, tag.alpha)
+        };
+        let since = t - travel;
+        let click = |x: f32| if self.click { x } else { 0.0 };
+        let face = Face {
+            x: f.x,
+            y: f.y,
+            tilt: f.tilt,
+            press: click(smooth((since + 60.0) / 60.0) * (1.0 - smooth((since - 50.0) / 170.0))),
+            wave: click((since / WAVE_MS).clamp(0.0, 1.0)),
+            // Yavas nefes; 64 basamak, gereksiz yere cizilmesin.
+            glow: ((0.8 + 0.2 * (t / 480.0).sin()) * 64.0).round() / 64.0,
+            alpha: f.alpha * if self.fresh { smooth(t / 160.0) } else { 1.0 },
+        };
+        (face, tag * smooth(t / 140.0), f.done)
+    }
+}
+
+/// Etiket soner, imlec bir sure daha bekler.
+fn parked(released: Option<f32>, travel: f32) -> Option<f32> {
+    released.map(|r| r.max(travel + STEP_MIN_MS) + PARK_MS)
+}
+
+/// Suren adimin `pointer_frame`e verilecek zamani: kaldirilana dek hedefte bekler, sonra soner.
+fn step_time(t: f32, travel: f32, released: Option<f32>) -> f32 {
+    let end = released.unwrap_or(STEP_MAX_MS).max(travel + STEP_MIN_MS);
+    if t < end { t.min(travel) } else { travel + HOLD_MS + (t - end) }
 }
 
 /// (zemin, yazi)
@@ -176,39 +279,74 @@ pub(crate) fn render(g: &Gfx, b: &[Badge], s: &[Shape], screens: &[Screen]) -> R
     Ok(Some((dib, area)))
 }
 
-/// Imlec ve etiketi; (goruntu, ucun goruntudeki yeri).
-pub(crate) fn pointer_image(g: &Gfx, to: (i32, i32), label: &str, s: &Screen) -> Result<(Dib, (i32, i32))> {
+/// Etiketin imlec ucuna gore yeri; ekrandan tasacaksa obur yana gecer.
+fn tag_offset(to: (i32, i32), (w, h): (i32, i32), s: &Screen) -> (i32, i32) {
     let p = |v| px(v, s.dpi);
-    let arrow = Rect { x: -p(3), y: -p(3), w: p(22), h: p(30) };
-    let mut all = arrow;
-    let mut tag = None;
-    let label = one_line(label, 60);
-    if !label.is_empty() {
-        let (t, w, h) = pill(g, &label, s.dpi)?;
-        let (mut x, mut y) = (p(16), p(24));
-        if to.0 + x + w > s.area.x + s.area.w {
-            x = -w - p(4);
+    let x = if to.0 + p(12) + w > s.area.x + s.area.w { -w - p(2) } else { p(12) };
+    let y = if to.1 + p(29) + h > s.area.y + s.area.h { -h - p(4) } else { p(29) };
+    (x, y)
+}
+
+/// Imlec goruntusunun kenari ve ucun icindeki yeri (96 DPI).
+const FACE: i32 = 84;
+const TIP: i32 = 32;
+
+/// Koseleri yumusak ok, arkasinda arayuzun isigi. Ucun yeri kesirli olabilir: yavas hareket titremez.
+pub(crate) fn pointer_image(g: &Gfx, f: &Face, dpi: u32) -> Result<Dib> {
+    let u = pxf(1.0, dpi);
+    let side = px(FACE, dpi);
+    let dib = Dib::new(side, side)?;
+    let tip = (px(TIP, dpi) as f32 + f.x.fract(), px(TIP, dpi) as f32 + f.y.fract());
+    let h = 27.0 * u * (1.0 - 0.13 * f.press);
+    let (sin, cos) = f.tilt.sin_cos();
+    let at = |(a, b): (f32, f32)| (tip.0 + (a * cos - b * sin) * h, tip.1 + (a * sin + b * cos) * h);
+    g.paint(dib.dc, side, side, |p| {
+        p.glow(at((0.30, 0.30)), 26.0 * u, SKY[0], 0.40 * f.glow);
+        p.glow(at((0.62, 0.62)), 22.0 * u, SKY[2], 0.34 * f.glow);
+        if f.wave > 0.0 && f.wave < 1.0 {
+            let e = 1.0 - (1.0 - f.wave).powi(3);
+            p.glow(tip, (8.0 + 20.0 * e) * u, SKY[1], 0.34 * (1.0 - f.wave));
+            p.ripple(tip, (5.0 + 23.0 * e) * u, SKY[1], 0.5 * (1.0 - f.wave), 3.0 * u);
+            p.ripple(tip, (5.0 + 23.0 * e) * u, 0xFFFFFF, 0.75 * (1.0 - f.wave), 1.6 * u);
         }
-        if to.1 + y + h > s.area.y + s.area.h {
-            y = -h - p(6);
-        }
-        let r = Rect { x, y, w, h };
-        all = union(all, grow(r, 2));
-        tag = Some((t, r));
-    }
-    let dib = Dib::new(all.w, all.h)?;
-    let (back, front) = tone(Tone::Accent);
-    g.paint(dib.dc, all.w, all.h, |pen| {
-        if let Some((t, r)) = &tag {
-            let r = shift(*r, all);
-            pen.fill(grow(r, 1), pxf(9.0, s.dpi), 0xFFFFFF, 0.95);
-            pen.fill(r, pxf(8.0, s.dpi), back, 1.0);
-            pen.text_center(t, r, front);
-        }
-        let shape = pointer_shape(pxf(24.0, s.dpi), -all.x as f32, -all.y as f32);
-        pen.poly(&shape, back, Some((0xFFFFFF, pxf(3.5, s.dpi))));
+        let body = [((0.0, 0.0), 0.10), ((0.98, 0.37), 0.17), ((0.47, 0.47), 0.10), ((0.37, 0.98), 0.17)];
+        p.soft_poly(&body.map(|(q, r)| (at(q), r * h)), (at((0.05, 0.05)), at((0.72, 0.72))), SKY, u);
     })?;
-    Ok((dib, (-all.x, -all.y)))
+    Ok(dib)
+}
+
+/// Cubukla ayni cam gorunumunde yuvarlak etiket.
+fn tag_image(g: &Gfx, label: &str, s: &Screen, th: &Theme) -> Result<Dib> {
+    let p = |v| px(v, s.dpi);
+    let u = pxf(1.0, s.dpi);
+    let t = g.text(&one_line(label, 60), bold(12.0), s.dpi, pxf(320.0, s.dpi), true)?;
+    let (w, h, m) = (t.w.ceil() as i32 + p(32), t.h.ceil() as i32 + p(10), p(TAG_EDGE));
+    let dib = Dib::new(w + 2 * m, h + 2 * m)?;
+    let r = Rect { x: m, y: m, w, h };
+    let round = |r: Rect| r.h as f32 / 2.0;
+    g.paint(dib.dc, dib.w, dib.h, |pen| {
+        for i in 1..=7 {
+            let mut s = grow(r, i * m / 9);
+            s.y += p(1);
+            pen.fill(s, round(s), 0x0C1226, 0.026);
+        }
+        pen.fill(r, round(r), if th.dark { 0x3A4258 } else { 0xFFFFFF }, 1.0);
+        let ic = grow(r, -1);
+        pen.fill(ic, round(ic), if th.dark { 0x151A27 } else { 0xF7F9FE }, 1.0);
+        let dot = (r.x as f32 + 13.0 * u, r.y as f32 + r.h as f32 / 2.0);
+        pen.glow(dot, 8.0 * u, SKY[0], 0.55);
+        pen.dot(dot, 3.0 * u, SKY[0], 1.0);
+        pen.text(&t, (r.x + p(21)) as f32, (r.y as f32 + (r.h as f32 - t.h) / 2.0).round(), th.text);
+    })?;
+    Ok(dib)
+}
+const TAG_EDGE: i32 = 10;
+
+/// Yeri olmayan adimin etiketi ve ekranin ust ortasindaki yeri.
+fn banner_image(g: &Gfx, label: &str, s: &Screen, th: &Theme) -> Result<(Dib, (i32, i32))> {
+    let dib = tag_image(g, label, s, th)?;
+    let at = (s.work.x + (s.work.w - dib.w) / 2, s.work.y + px(28, s.dpi));
+    Ok((dib, at))
 }
 
 impl Overlay {
@@ -217,6 +355,7 @@ impl Overlay {
             canvas: Layer::new(class)?,
             ring: Layer::new(class)?,
             arrow: Layer::new(class)?,
+            tag: Layer::new(class)?,
             halo: Layer::new(class)?,
             halo_on: false,
             badges: Vec::new(),
@@ -226,7 +365,7 @@ impl Overlay {
         })
     }
     pub(crate) fn excluded(&self) -> bool {
-        self.canvas.excluded && self.ring.excluded && self.arrow.excluded && self.halo.excluded
+        self.canvas.excluded && self.ring.excluded && self.arrow.excluded && self.tag.excluded && self.halo.excluded
     }
     pub(crate) fn visible(&self) -> bool {
         self.canvas.shown() || self.anim.is_some()
@@ -237,54 +376,108 @@ impl Overlay {
 
     pub(crate) fn target(&mut self, g: &Gfx, m: Mark, label: &str, travel: u32, below: Option<HWND>) -> Result<()> {
         let all = screens();
+        let old = self.anim.as_ref().filter(|a| a.pointer).map(|a| a.frame().0);
+        if let Some(f) = old {
+            // Yolda yeni hedef gelirse oldugu yerden doner.
+            self.last = Some((f.x as i32, f.y as i32));
+        }
+        let hold = matches!(m, Mark::Step(_) | Mark::Click(_));
         let (to, area) = match m {
-            Mark::Rect(r) => {
+            Mark::Hide => {
+                self.release_target();
+                return Ok(());
+            }
+            Mark::Step(None) => {
+                let Some(s) = all.first() else { return Ok(()) };
+                let (dib, at) = banner_image(g, label, s, &theme())?;
+                self.end_target();
+                self.tag.set(dib);
+                self.start(g, Anim { from: at, to: at, pointer: false, dpi: s.dpi, hold, ..Anim::new() }, below);
+                return Ok(());
+            }
+            Mark::Rect(r) | Mark::Step(Some(r)) | Mark::Click(r) => {
                 let r = safe_rect(r);
-                (r.center(), Some(r))
+                // 1x1: yalniz nokta biliniyor.
+                (r.center(), (r.w > 1 || r.h > 1).then_some(r))
             }
             Mark::Point(x, y) => ((safe(x), safe(y)), None),
         };
         let Some(s) = screen_at(&all, to.0, to.1) else { return Ok(()) };
-        let from = match &self.anim {
-            Some(a) => {
-                let f = pointer_frame(a.from, a.to, a.travel, a.start.elapsed().as_secs_f32() * 1000.0);
-                (f.x as i32, f.y as i32)
-            }
-            None => self.last.unwrap_or_else(cursor),
-        };
-        let shape = match area {
-            Some(rect) if !rect.is_empty() => Shape::Box { rect, tone: Tone::Accent },
-            _ => Shape::Circle { x: to.0, y: to.1, r: px(18, s.dpi), tone: Tone::Accent },
-        };
+        let from = self.last.unwrap_or_else(cursor);
         self.ring.hide();
+        self.tag.hide();
         let mut ring_at = (0, 0);
-        if let Some((dib, at)) = render(g, &[], &[shape], &all)? {
-            self.ring.set(dib);
-            ring_at = (at.x, at.y);
+        // Yapilan adimda cerceve yoktur; rehberde kullanici nereye basacagini gorsun.
+        if !hold {
+            let shape = match area {
+                Some(rect) if !rect.is_empty() => Shape::Box { rect, tone: Tone::Accent },
+                _ => Shape::Circle { x: to.0, y: to.1, r: px(18, s.dpi), tone: Tone::Accent },
+            };
+            if let Some((dib, at)) = render(g, &[], &[shape], &all)? {
+                self.ring.set(dib);
+                ring_at = (at.x, at.y);
+            }
         }
-        let (dib, tip) = pointer_image(g, to, label, &s)?;
-        self.arrow.set(dib);
+        let mut tag = (0, 0);
+        if !one_line(label, 60).is_empty() {
+            let dib = tag_image(g, label, &s, &theme())?;
+            tag = tag_offset(to, (dib.w, dib.h), &s);
+            self.tag.set(dib);
+        }
         self.last = Some(to);
-        self.anim = Some(Anim { from, to, start: Instant::now(), travel, ring_at, tip });
-        self.tick(below);
+        let click = matches!(m, Mark::Click(_));
+        let a = Anim { from, to, travel, ring_at, tag, dpi: s.dpi, click, fresh: old.is_none(), hold, ..Anim::new() };
+        self.start(g, a, below);
         Ok(())
+    }
+    fn start(&mut self, g: &Gfx, a: Anim, below: Option<HWND>) {
+        self.anim = Some(a);
+        self.tick(g, below);
+    }
+    /// Goruntuden dislanamiyorsa hemen kalkar, yoksa en az suresini doldurup soner.
+    fn release_target(&mut self) {
+        if !self.excluded() {
+            self.end_target();
+        } else if let Some(a) = self.anim.as_mut().filter(|a| a.hold && a.released.is_none()) {
+            a.released = Some(a.start.elapsed().as_secs_f32() * 1000.0);
+        }
     }
 
     /// Bir animasyon karesi.
-    pub(crate) fn tick(&mut self, below: Option<HWND>) {
-        let Some(a) = &self.anim else { return };
-        let f = pointer_frame(a.from, a.to, a.travel, a.start.elapsed().as_secs_f32() * 1000.0);
-        if f.done {
+    pub(crate) fn tick(&mut self, g: &Gfx, below: Option<HWND>) {
+        let Some(a) = &mut self.anim else { return };
+        let (f, tag, done) = a.frame();
+        if done {
             self.end_target();
             return;
         }
-        self.ring.show(a.ring_at.0, a.ring_at.1, f.alpha, below);
-        self.arrow.show(f.x.round() as i32 - a.tip.0, f.y.round() as i32 - a.tip.1, f.alpha, below);
+        let old = a.drawn.replace((f, tag));
+        if old == Some((f, tag)) {
+            return;
+        }
+        // Uc eksi koordinatta da dogru pikselde: `fract` isaretlidir, `trunc` onunla toplanir.
+        let (x, y) = (f.x.trunc() as i32, f.y.trunc() as i32);
+        if a.pointer {
+            if let Ok(dib) = pointer_image(g, &f, a.dpi) {
+                self.arrow.set(dib);
+                self.arrow.show(x - px(TIP, a.dpi), y - px(TIP, a.dpi), f.alpha, below);
+            }
+        }
+        if !a.hold {
+            self.ring.show(a.ring_at.0, a.ring_at.1, f.alpha, below);
+        }
+        if tag > 0.0 {
+            let (rx, ry) = (f.x.round() as i32, f.y.round() as i32);
+            self.tag.show(rx + a.tag.0, ry + a.tag.1, tag, below);
+        } else if old.is_some_and(|o| o.1 > 0.0) {
+            self.tag.hide();
+        }
     }
     fn end_target(&mut self) {
         self.anim = None;
         self.ring.hide();
         self.arrow.hide();
+        self.tag.hide();
     }
 
     pub(crate) fn numbers(&mut self, g: &Gfx, items: &[(u32, Rect)], below: Option<HWND>) -> Result<()> {
@@ -338,6 +531,30 @@ impl Overlay {
     }
 }
 
+/// Bir tiklamanin kareleri (goz denetimi): yol, basma ve bekleme.
+#[cfg(test)]
+pub(crate) fn film(g: &Gfx, label: &str, s: &Screen, th: &Theme) -> Vec<Dib> {
+    use windows::Win32::Graphics::Gdi::*;
+    let a = Anim { from: (60, 330), to: (560, 90), travel: glide_ms((60, 330), (560, 90)), click: true, fresh: true, dpi: s.dpi, ..Anim::new() };
+    let tag = tag_image(g, label, s, th).unwrap();
+    let off = tag_offset(a.to, (tag.w, tag.h), s);
+    let mut out = vec![];
+    for i in 0..60 {
+        let (f, k, _) = a.at(i as f32 * 1000.0 / 60.0);
+        let kare = Dib::new(860, 420).unwrap();
+        g.paint(kare.dc, kare.w, kare.h, |p| p.fill(Rect { x: 0, y: 0, w: 860, h: 420 }, 0.0, if th.dark { 0x20242E } else { 0xE9EDF5 }, 1.0)).unwrap();
+        let koy = |d: &Dib, x: i32, y: i32, al: f32| unsafe {
+            let b = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (al * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let _ = GdiAlphaBlend(kare.dc, x, y, d.w, d.h, d.dc, 0, 0, d.w, d.h, b);
+        };
+        let ok = pointer_image(g, &f, s.dpi).unwrap();
+        koy(&ok, f.x.trunc() as i32 - px(TIP, s.dpi), f.y.trunc() as i32 - px(TIP, s.dpi), f.alpha);
+        koy(&tag, f.x.round() as i32 + off.0, f.y.round() as i32 + off.1, k);
+        out.push(kare);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +567,98 @@ mod tests {
         let Shape::Label { text, .. } = sanitize(Shape::Label { x: 0, y: 0, text: "a\u{202e}".into(), tone: Tone::Ok })
         else { panic!() };
         assert_eq!(text, "a⟨U+202E⟩");
+    }
+    #[test]
+    fn suren_adim_kaldirilinca_soner() {
+        let alpha = |t: f32, released| {
+            let f = pointer_frame((0, 0), (10, 10), 120, step_time(t, 120.0, released));
+            (f.alpha, f.done)
+        };
+        assert_eq!(alpha(20_000.0, None), (1.0, false), "uzun yazi boyunca kalir");
+        assert_eq!(alpha(300.0, Some(5.0)), (1.0, false), "aninda biten adim da gorunur");
+        assert!(alpha(120.0 + STEP_MIN_MS + FADE_MS / 2.0, Some(5.0)).0 < 0.6);
+        assert!(alpha(120.0 + STEP_MIN_MS + FADE_MS, Some(5.0)).1);
+        assert!(alpha(4000.0 + FADE_MS, Some(4000.0)).1);
+        assert!(alpha(STEP_MAX_MS + FADE_MS, None).1, "kaldirma gelmezse de biter");
+    }
+    #[test]
+    fn adim_bitince_etiket_soner_imlec_bekler() {
+        let a = Anim { to: (100, 50), travel: 300, released: Some(5.0), click: true, ..Anim::new() };
+        let son = 300.0 + STEP_MIN_MS + FADE_MS + 50.0;
+        let (f, etiket, bitti) = a.at(son);
+        assert_eq!((f.x, f.y, f.alpha, f.press, bitti, etiket), (100.0, 50.0, 1.0, 0.0, false, 0.0));
+        assert!(a.at(son + PARK_MS).2, "is bitince imlec de gider");
+        assert!(a.at(300.0).0.press > 0.9 && a.at(120.0).0.press == 0.0, "varinca basar");
+        assert!(Anim { pointer: false, ..a }.at(son).2, "yeri olmayan adimda imlec yok");
+    }
+    #[test]
+    fn imlec_ekrana_uyar() {
+        let g = Gfx::new().unwrap();
+        for dpi in [96, 144, 192] {
+            let d = pointer_image(&g, &Face { press: 1.0, wave: 0.9, tilt: 0.2, ..Face::REST }, dpi).unwrap();
+            let v = |x: i32, y: i32| d.pixels()[((y * d.w + x) * 4 + 3) as usize];
+            assert!((0..d.w).all(|i| v(i, 0) < 8 && v(0, i) < 8 && v(i, d.h - 1) < 8 && v(d.w - 1, i) < 8), "kenardan tasmaz");
+            assert_eq!(v(px(TIP + 6, dpi), px(TIP + 6, dpi)), 255);
+        }
+    }
+    /// Gercek katmanlar ekranda birkac saniye gorunur; girdi gonderilmez.
+    #[test]
+    #[ignore = "ekranda gosterir"]
+    fn imlec_adimdan_adima_gider() {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+        let app = crate::canli::local_app();
+        let mut o = app.overlay.borrow_mut();
+        let gorunur = |l: &Layer| unsafe { IsWindowVisible(l.hwnd) }.as_bool();
+        let uc = |o: &Overlay| {
+            let mut r = Default::default();
+            unsafe { GetWindowRect(o.arrow.hwnd, &mut r) }.unwrap();
+            let t = px(TIP, o.anim.as_ref().unwrap().dpi);
+            (r.left + t, r.top + t)
+        };
+        let oynat = |o: &mut Overlay, ms: u64| {
+            let son = Instant::now() + std::time::Duration::from_millis(ms);
+            while Instant::now() < son {
+                o.tick(&app.gfx, None);
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+        };
+        let kare = |x, y| Mark::Click(Rect { x, y, w: 120, h: 40 });
+        o.target(&app.gfx, kare(300, 300), "Tıklıyor: Kaydet", 120, None).unwrap();
+        oynat(&mut o, 250);
+        assert_eq!(uc(&o), (360, 320));
+        assert!(gorunur(&o.arrow) && gorunur(&o.tag) && !gorunur(&o.ring), "imlec ve etiketi");
+        o.target(&app.gfx, Mark::Hide, "", 120, None).unwrap();
+        oynat(&mut o, 900);
+        assert!(gorunur(&o.arrow) && !gorunur(&o.tag), "etiket gitti, imlec bekliyor");
+        // Yeri olmayan adimdan sonra da son yerinden devam eder.
+        o.target(&app.gfx, Mark::Step(None), "Açıyor: Hesap", 120, None).unwrap();
+        assert!(!gorunur(&o.arrow) && gorunur(&o.tag));
+        o.target(&app.gfx, kare(900, 500), "Yazıyor", 120, None).unwrap();
+        assert_eq!(o.anim.as_ref().unwrap().from, (360, 320));
+        oynat(&mut o, 250);
+        assert_eq!(uc(&o), (960, 520));
+        o.clear();
+        assert!(!gorunur(&o.arrow) && !gorunur(&o.tag), "durdurunca hemen kalkar");
+    }
+    #[test]
+    fn etiket_ekrandan_tasmaz() {
+        let area = Rect { x: 0, y: 0, w: 800, h: 600 };
+        let s = Screen { area, work: area, dpi: 96 };
+        for to in [(5, 5), (795, 595), (795, 5), (5, 595)] {
+            let (x, y) = tag_offset(to, (120, 24), &s);
+            assert!(to.0 + x >= 0 && to.0 + x + 120 <= 800 && to.1 + y >= 0 && to.1 + y + 24 <= 600, "{to:?}");
+        }
+    }
+    #[test]
+    fn yersiz_adimin_etiketi_ekranda_kalir() {
+        let g = Gfx::new().unwrap();
+        let area = Rect { x: -1920, y: 100, w: 1920, h: 1080 };
+        for dpi in [96, 192] {
+            let s = Screen { area, work: area, dpi };
+            let (dib, (x, y)) = banner_image(&g, &"Açıyor: çok uzun bir uygulama adı ".repeat(5), &s, &DARK).unwrap();
+            assert!(x >= area.x && x + dib.w <= area.x + area.w && y > area.y, "{x},{y} {}", dib.w);
+            assert!(dib.pixels().chunks(4).any(|p| p[3] == 255));
+        }
     }
     #[test]
     fn tuval_masaustune_kirpilir_ve_cizer() {

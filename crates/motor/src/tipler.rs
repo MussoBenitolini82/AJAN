@@ -13,10 +13,26 @@ pub const MAX_WAIT_MS: u32 = 10_000;
 pub const MAX_SCROLL: i32 = 100;
 pub const MAX_URL: usize = 2048;
 
+/// Yapilmak uzere olan adimin ekranda gosterilecek hali. Yazilan metin ve adres burada yoktur.
+#[derive(Debug, Clone, Copy)]
+pub struct Cue<'a> {
+    /// Hedefin yeri; 1x1 ise bir nokta, yoksa adimin ekranda yeri yok (uygulama acma).
+    pub rect: Option<Rect>,
+    /// "Tıklıyor", "Yazıyor", "Enter"...
+    pub verb: &'a str,
+    /// Hedefin adi; parola alaninda verilmez. Ekrandan gelir, guvenilmez.
+    pub name: Option<&'a str>,
+    pub window: Option<&'a WindowInfo>,
+    pub click: bool,
+    /// `None` gelene dek kalsin; degilse (Goster kipi) kendi kendine soner.
+    pub hold: bool,
+}
+/// Adimi ekranda gosterir, `None` ile kaldirir; beklemeden donmelidir. Donen sure: gostergenin hedefe varmasi.
+pub type PointerFn = Arc<dyn Fn(Option<Cue<'_>>) -> Duration + Send + Sync>;
 /// (acilir pencere hwnd, hedef pencere hwnd) -> ona mi ait.
-/// Hedefi ekranda gosterir; beklemeden donmelidir.
-pub type PointerFn = Arc<dyn Fn(Rect, &str) + Send + Sync>;
 pub type PopupFn = Arc<dyn Fn(isize, isize) -> bool + Send + Sync>;
+/// `risk` onay istediyse, o neden kullanicinin otomatik izniyle sorulmadan gecebilir mi?
+pub type SiradanFn = Arc<dyn Fn(&Action, &RiskContext, &str) -> bool + Send + Sync>;
 pub type RiskFn = Arc<dyn Fn(&Action, &RiskContext) -> Risk + Send + Sync>;
 
 #[derive(Clone)]

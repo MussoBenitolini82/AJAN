@@ -955,7 +955,7 @@ mod tests {
         assert!(acilista_goster(false, None, Vec::new).is_none());
     }
 
-    /// Salt okunur: AJAN_DENEME_KASA=C:\Beynim ile, --ignored --nocapture.
+    /// Salt okunur: AJAN_DENEME_KASA=C:\Kasa ile, --ignored --nocapture.
     #[test]
     #[ignore]
     fn gercek_sabah() {

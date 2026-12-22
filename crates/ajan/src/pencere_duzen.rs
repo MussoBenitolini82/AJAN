@@ -74,6 +74,11 @@ static UYGULAMALAR: &[Uygulama] = &[
     uyg("PowerPoint", &["powerpoint"], &["powerpnt.exe"]),
 ];
 
+/// Uygulamanin program dosyalari; tablo disindakiler icin bos.
+pub(crate) fn exeler(ad: &str) -> &'static [&'static str] {
+    UYGULAMALAR.iter().find(|u| u.ad == ad).map_or(&[], |u| u.exe)
+}
+
 const YASLA: &[&str] = &["yasla", "yaslasana", "yaslar misin", "yaslayabilir misin"];
 
 /// "chrome'u", "bu pencereyi", "chrome penceresini"

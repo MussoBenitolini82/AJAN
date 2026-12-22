@@ -12,22 +12,57 @@ pub struct Ayar {
     /// Bu kadar sessizlik olunca kayit biter. `VARSAYILAN_SESSIZLIK` ise sure konusmanin
     /// uzunluguna gore secilir; baska her deger aynen gecerlidir.
     pub sessizlik: Duration,
+    /// Sure konusmaya gore secilirken `KISA_KONUSMA`dan kisa sozun ("dur") bitis payi.
+    pub kisa_sessizlik: Duration,
     /// Bu sure icinde konusma baslamazsa `Ok(None)`.
     pub baslama_bekle: Duration,
 }
 
-/// Bu degerle bitis dinamiktir: kisa konusmada `KISA_SESSIZLIK`, uzunda `UZUN_SESSIZLIK`.
+/// Bu degerle bitis dinamiktir: konusma uzadikca dusunme payi da uzar (`beklenen_sessizlik`).
 pub const VARSAYILAN_SESSIZLIK: Duration = Duration::from_millis(850);
-const KISA_SESSIZLIK: Duration = Duration::from_millis(600);
-const UZUN_SESSIZLIK: Duration = Duration::from_millis(900);
-/// Bundan kisa konusma (sondaki sessizlik haric) kisa komut sayilir.
-const KISA_KONUSMA: Duration = Duration::from_secs(2);
+const KISA_KONUSMA: Duration = Duration::from_millis(1300);
+/// Basili tutarken tek sinir: birakma olayi kaybolsa bile kayit bundan uzun surmez.
+pub const BASILI_EN_UZUN: Duration = Duration::from_secs(120);
+
+/// Bu kadar konusmadan sonra (sondaki sessizlik haric) kayit ne kadar susunca biter.
+fn beklenen_sessizlik(konusma: Duration, kisa: Duration) -> Duration {
+    if konusma < KISA_KONUSMA {
+        return kisa;
+    }
+    Duration::from_millis(match konusma.as_millis() {
+        0..2000 => 1050,
+        2000..5000 => 1400,
+        _ => 2000,
+    })
+}
+
+/// Dinlerken saniyede ~10 kez verilen bilgi.
+#[derive(Clone, Copy, Debug)]
+pub struct Anlik<'a> {
+    /// Konusma basladigindan (basili tutarken mikrofon acildigindan) beri gecen sure.
+    pub sure: Duration,
+    /// Son 100 ms'nin en yuksek ses duzeyi, 0-1.
+    pub seviye: f32,
+    /// Dogal duraksamada: onceki duraksamadan beri kaydedilen ses. Sozcuk ortasindan bolunmez.
+    pub parca: Option<&'a [f32]>,
+}
+
+/// Suren kaydin disaridan yonetimi. Butun islevler kayit is parcaciginda cagrilir; beklememelidir.
+pub struct Denetim<'a> {
+    /// true olunca o ana kadarki ses sessizlik beklenmeden doner.
+    pub bitir: &'a dyn Fn() -> bool,
+    pub iptal: &'a dyn Fn() -> bool,
+    /// true oldukca kaydi yalniz `bitir`, `iptal` ve `BASILI_EN_UZUN` bitirir.
+    pub basili: &'a dyn Fn() -> bool,
+    pub izle: &'a dyn Fn(Anlik),
+}
 
 impl Default for Ayar {
     fn default() -> Self {
         Ayar {
-            en_uzun: Duration::from_secs(15),
+            en_uzun: Duration::from_secs(90),
             sessizlik: VARSAYILAN_SESSIZLIK,
+            kisa_sessizlik: Duration::from_millis(1050),
             baslama_bekle: Duration::from_secs(6),
         }
     }
@@ -42,8 +77,14 @@ const CERCEVE_MS: u128 = 20;
 const ON_KAYIT_CERCEVE: usize = 14;
 /// Konusma sonundan sonra birakilan ~200 ms.
 const KUYRUK_CERCEVE: usize = 10;
-/// Konusma baslamadan once tutulan en cok ses (~2 sn).
+/// Konusma baslamadan once tutulan en cok ses (~2 sn). Basili tutarken hepsi tutulur.
 const ON_TAMPON_CERCEVE: usize = 100;
+/// `Denetim::izle` araligi (100 ms).
+const IZLEME_CERCEVE: usize = 5;
+/// Bu kadar susunca (400 ms) o ana kadarki parca onizlemeye verilir.
+const DURAKSAMA_CERCEVE: usize = 20;
+/// Birakinca sondaki sessizligin en cok bu kadari (1 sn) kalir; uzun sessizlikte model metin uydurur.
+const BIRAKMA_KUYRUGU: usize = 50;
 
 // ---------------------------------------------------------------------------
 // Konusma algilama
@@ -60,10 +101,29 @@ const MUTLAK_BASLAMA: f32 = 0.003;
 /// Devam esigi (histerezis): tabanin 2 kati, en az ~ -54 dBFS.
 const DEVAM_KAT: f32 = 2.0;
 const MUTLAK_DEVAM: f32 = 0.002;
+/// Gurultulu yerde konusma tabanin uc katina cikamayabilir: `TABAN_ILK_UST`ten sonra kat bu degerlere iner.
+const BASLAMA_KAT_GURULTU: f32 = 2.0;
+const DEVAM_KAT_GURULTU: f32 = 1.7;
 /// Gurultu tabani sinirlari. Ilk ogrenmedeki ust sinir, kullanici hemen konusmaya basladiysa
 /// tabanin konusmadan ogrenilip esigi asiri yukseltmesini engeller; sonra uyarlama yukseltebilir.
 const TABAN_ALT: f32 = 1e-5;
 const TABAN_ILK_UST: f32 = 0.005;
+const TABAN_UST: f32 = 0.05;
+/// Ilk 300 ms'de duzey bu orandan az oynuyorsa konusma degil surekli gurultudur (fan, klima).
+const SABIT_ORAN: f32 = 1.6;
+/// Konusurken taban, son 3 sn'nin en sessiz onda birinden yukseltilir: sonradan acilan fan ya da dusuk
+/// ogrenilmis taban kaydi en uzun sureye kadar acik tutmasin. Hece aralari yuzunden konusmayi kesmez.
+const CANLI_PENCERE: usize = 150;
+
+fn kademeli_esik(taban: f32, kat: f32, kat_gurultu: f32, mutlak: f32) -> f32 {
+    (taban * kat).min(TABAN_ILK_UST * kat).max(taban * kat_gurultu).max(mutlak)
+}
+fn baslama_esigi(taban: f32) -> f32 {
+    kademeli_esik(taban, BASLAMA_KAT, BASLAMA_KAT_GURULTU, MUTLAK_BASLAMA)
+}
+fn devam_esigi(taban: f32) -> f32 {
+    kademeli_esik(taban, DEVAM_KAT, DEVAM_KAT_GURULTU, MUTLAK_DEVAM)
+}
 
 /// `Vad::cerceve` sonucu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,9 +148,15 @@ pub(crate) struct Vad {
     bitti: bool,
     konusma_cerceve: usize,
     sessiz_sayac: usize,
-    /// Kisa ve uzun konusmadan sonra beklenen sessizlik; sabit ayarda ikisi ayni.
-    kisa_c: usize,
-    uzun_c: usize,
+    /// Onceki cerceve esigin ustundeydi.
+    onceki_ustte: bool,
+    /// Son `CANLI_PENCERE` cercevenin duzeyi.
+    son_rms: VecDeque<f32>,
+    /// Sessizlik ve bekleme sureleri kaydi bitirmez.
+    basili: bool,
+    /// None: konusmanin uzunluguna gore.
+    sessiz_c: Option<usize>,
+    kisa_sessiz: Duration,
     en_uzun_c: usize,
     bekle_c: usize,
 }
@@ -101,10 +167,6 @@ fn cerceve_sayisi(sure: Duration) -> usize {
 
 impl Vad {
     pub(crate) fn yeni(ayar: &Ayar) -> Self {
-        let (kisa, uzun) = match ayar.sessizlik {
-            VARSAYILAN_SESSIZLIK => (KISA_SESSIZLIK, UZUN_SESSIZLIK),
-            s => (s, s),
-        };
         Vad {
             ogrenilen: Vec::with_capacity(OGRENME_CERCEVE),
             taban: TABAN_ALT,
@@ -114,8 +176,11 @@ impl Vad {
             bitti: false,
             konusma_cerceve: 0,
             sessiz_sayac: 0,
-            kisa_c: cerceve_sayisi(kisa),
-            uzun_c: cerceve_sayisi(uzun),
+            onceki_ustte: false,
+            son_rms: VecDeque::with_capacity(CANLI_PENCERE),
+            basili: false,
+            sessiz_c: (ayar.sessizlik != VARSAYILAN_SESSIZLIK).then(|| cerceve_sayisi(ayar.sessizlik)),
+            kisa_sessiz: ayar.kisa_sessizlik,
             en_uzun_c: cerceve_sayisi(ayar.en_uzun),
             bekle_c: cerceve_sayisi(ayar.baslama_bekle),
         }
@@ -127,6 +192,14 @@ impl Vad {
         self.taban
     }
 
+    /// Konusurken gecerli taban.
+    fn canli_taban(&self) -> f32 {
+        if self.son_rms.len() < CANLI_PENCERE {
+            return self.taban;
+        }
+        self.taban.max(onda_bir(self.son_rms.iter().copied()).min(TABAN_UST))
+    }
+
     /// Bir cerceve (tercihen `CERCEVE` ornek) isler.
     pub(crate) fn cerceve(&mut self, ornekler: &[f32]) -> Olay {
         if self.bitti {
@@ -134,18 +207,27 @@ impl Vad {
         }
         let rms = rms_dc_siz(ornekler);
         self.sayac += 1;
+        if self.son_rms.len() == CANLI_PENCERE {
+            self.son_rms.pop_front();
+        }
+        self.son_rms.push_back(rms);
 
         if self.konusuyor {
             self.konusma_cerceve += 1;
-            let devam = (self.taban * DEVAM_KAT).max(MUTLAK_DEVAM);
-            if rms > devam {
+            let ustte = rms > devam_esigi(self.canli_taban());
+            // Tek cercevelik tikirti (fare, klavye) sessizligi bozmaz.
+            if ustte && self.onceki_ustte {
                 self.sessiz_sayac = 0;
             } else {
                 self.sessiz_sayac += 1;
             }
+            self.onceki_ustte = ustte;
             let konusma = self.konusma_cerceve - self.sessiz_sayac;
-            let yeter = if konusma < cerceve_sayisi(KISA_KONUSMA) { self.kisa_c } else { self.uzun_c };
-            if self.sessiz_sayac >= yeter || self.konusma_cerceve >= self.en_uzun_c {
+            let yeter = self.sessiz_c.unwrap_or_else(|| {
+                let konusma = Duration::from_millis((konusma as u128 * CERCEVE_MS) as u64);
+                cerceve_sayisi(beklenen_sessizlik(konusma, self.kisa_sessiz))
+            });
+            if !self.basili && (self.sessiz_sayac >= yeter || self.konusma_cerceve >= self.en_uzun_c) {
                 self.bitti = true;
                 return Olay::Bitti { sessiz: self.sessiz_sayac };
             }
@@ -157,11 +239,12 @@ impl Vad {
             if self.ogrenilen.len() == OGRENME_CERCEVE {
                 self.ogrenilen.sort_by(|a, b| a.total_cmp(b));
                 // Alt ceyrek: konusma ya da cit varsa bile sessiz kisimdan ogrenir.
-                self.taban = self.ogrenilen[self.ogrenilen.len() / 4].clamp(TABAN_ALT, TABAN_ILK_UST);
+                let (dusuk, yuksek) = (self.ogrenilen[OGRENME_CERCEVE / 4], self.ogrenilen[OGRENME_CERCEVE - 2]);
+                let ust = if yuksek < dusuk * SABIT_ORAN { TABAN_UST } else { TABAN_ILK_UST };
+                self.taban = dusuk.clamp(TABAN_ALT, ust);
             }
         } else {
-            let esik = (self.taban * BASLAMA_KAT).max(MUTLAK_BASLAMA);
-            let ustte = rms > esik;
+            let ustte = rms > baslama_esigi(self.taban);
             if self.pencere.len() == BASLAMA_PENCERE {
                 self.pencere.pop_front();
             }
@@ -173,6 +256,7 @@ impl Vad {
                 self.konusuyor = true;
                 self.konusma_cerceve = geri;
                 self.sessiz_sayac = 0;
+                self.onceki_ustte = true;
                 return Olay::Basladi { geri };
             }
             if !ustte {
@@ -182,12 +266,40 @@ impl Vad {
             }
         }
 
-        if self.sayac >= self.bekle_c {
+        if !self.basili && self.sayac >= self.bekle_c {
             self.bitti = true;
             return Olay::ZamanAsimi;
         }
         Olay::Yok
     }
+}
+
+/// En sessiz onda birin ust siniri.
+fn onda_bir(x: impl Iterator<Item = f32>) -> f32 {
+    let mut v: Vec<f32> = x.collect();
+    if v.is_empty() {
+        return 0.0;
+    }
+    let i = v.len() / 10;
+    *v.select_nth_unstable_by(i, |a, b| a.total_cmp(b)).1
+}
+
+/// Canli algilamanin kacirdigi (kisik ya da ilk andan suren) konusmanin ilk cercevesi. Butun ses eldeyken
+/// taban daha dogru bilinir.
+fn sonradan_bul(rmsler: &[f32]) -> Option<usize> {
+    if rmsler.len() < OGRENME_CERCEVE {
+        return None;
+    }
+    let esik = baslama_esigi(onda_bir(rmsler.iter().copied()).clamp(TABAN_ALT, TABAN_UST));
+    rmsler.windows(BASLAMA_PENCERE).enumerate().find_map(|(i, p)| {
+        let ilk = p.iter().position(|r| *r > esik)?;
+        (p.iter().filter(|r| **r > esik).count() >= BASLAMA_GEREKEN).then_some(i + ilk)
+    })
+}
+
+/// RMS'i gosterge duzeyine cevirir: -60 dBFS -> 0, -15 dBFS -> 1.
+fn seviye(rms: f32) -> f32 {
+    ((20.0 * rms.max(1e-6).log10() + 60.0) / 45.0).clamp(0.0, 1.0)
 }
 
 fn rms_dc_siz(x: &[f32]) -> f32 {
@@ -430,6 +542,12 @@ pub(crate) struct Toplayici {
     on: VecDeque<f32>,
     kayit: Option<Vec<f32>>,
     hazir_kayit: Option<Vec<f32>>,
+    /// Mikrofon acildigindan beri islenen cerceve.
+    toplam: usize,
+    /// Son `izle` cagrisindan beri en yuksek duzey.
+    tepe: f32,
+    /// Kaydin onizlemeye verilmis kismi (ornek).
+    verilen: usize,
 }
 
 impl Toplayici {
@@ -438,13 +556,16 @@ impl Toplayici {
         let on_kap = (ON_TAMPON_CERCEVE + 1) * CERCEVE;
         let kayit_kap = ((ayar.en_uzun.as_secs_f64() * HEDEF_HZ as f64).ceil() as usize
             + (ON_KAYIT_CERCEVE + BASLAMA_PENCERE) * CERCEVE)
-            .clamp(HEDEF_HZ as usize * 4, HEDEF_HZ as usize * 30);
+            .clamp(HEDEF_HZ as usize * 4, HEDEF_HZ as usize * (BASILI_EN_UZUN.as_secs() as usize + 1));
         Toplayici {
             vad: Vad::yeni(ayar),
             bekleyen: Vec::with_capacity(bekleyen_kap),
             on: VecDeque::with_capacity(on_kap),
             kayit: None,
             hazir_kayit: Some(Vec::with_capacity(kayit_kap)),
+            toplam: 0,
+            tepe: 0.0,
+            verilen: 0,
         }
     }
 
@@ -453,8 +574,14 @@ impl Toplayici {
         self.kayit.is_some()
     }
 
+    #[cfg(test)]
+    fn ekle(&mut self, ornekler: &[f32]) -> Sonuc {
+        self.isle(ornekler, false, &|_| {})
+    }
+
     /// 16 kHz ornekleri ekler; kayit bittiyse sonucu dondurur.
-    pub(crate) fn ekle(&mut self, ornekler: &[f32]) -> Sonuc {
+    pub(crate) fn isle(&mut self, ornekler: &[f32], basili: bool, izle: &dyn Fn(Anlik)) -> Sonuc {
+        self.vad.basili = basili;
         self.bekleyen.extend_from_slice(ornekler);
         let mut ofs = 0;
         let mut sonuc = Sonuc::Devam;
@@ -462,11 +589,15 @@ impl Toplayici {
             let c = &self.bekleyen[ofs..ofs + CERCEVE];
             ofs += CERCEVE;
             let olay = self.vad.cerceve(c);
+            self.toplam += 1;
+            self.tepe = self.tepe.max(rms_dc_siz(c));
             match self.kayit.as_mut() {
                 Some(k) => k.extend_from_slice(c),
                 None => {
-                    if self.on.len() >= ON_TAMPON_CERCEVE * CERCEVE {
-                        self.on.drain(..CERCEVE);
+                    // Basili tutma tek tika donerse biriken fazlalik da atilir.
+                    let fazla = (self.on.len() + CERCEVE).saturating_sub(ON_TAMPON_CERCEVE * CERCEVE);
+                    if !basili && fazla > 0 {
+                        self.on.drain(..fazla);
                     }
                     self.on.extend(c.iter().copied());
                 }
@@ -474,22 +605,10 @@ impl Toplayici {
             match olay {
                 Olay::Yok => {}
                 Olay::Basladi { geri } => {
-                    let al = ((geri + ON_KAYIT_CERCEVE) * CERCEVE).min(self.on.len());
-                    let bas = self.on.len() - al;
-                    let mut k = self
-                        .hazir_kayit
-                        .take()
-                        .unwrap_or_else(|| Vec::with_capacity(HEDEF_HZ as usize * 4));
-                    k.clear();
-                    let (d1, d2) = self.on.as_slices();
-                    if bas < d1.len() {
-                        k.extend_from_slice(&d1[bas..]);
-                        k.extend_from_slice(d2);
-                    } else {
-                        k.extend_from_slice(&d2[bas - d1.len()..]);
-                    }
-                    self.on.clear();
-                    self.kayit = Some(k);
+                    let ilk = self.on.len() / CERCEVE - geri.min(self.on.len() / CERCEVE);
+                    // Basili tutarken hicbir soz atilmaz: esigin altinda kalmis daha erken konusma da katilir.
+                    let ilk = if basili { self.kacan_konusma().map_or(ilk, |k| k.min(ilk)) } else { ilk };
+                    self.kayda_gec(ilk);
                 }
                 Olay::Bitti { sessiz } => {
                     let mut k = self.kayit.take().unwrap_or_default();
@@ -503,6 +622,24 @@ impl Toplayici {
                     break;
                 }
             }
+            if basili && self.toplam >= cerceve_sayisi(BASILI_EN_UZUN) {
+                sonuc = self.bitir().map_or(Sonuc::Yok, Sonuc::Tamam);
+                break;
+            }
+            let durakladi = self.kayit.is_some() && self.vad.sessiz_sayac == DURAKSAMA_CERCEVE;
+            if durakladi || self.toplam.is_multiple_of(IZLEME_CERCEVE) {
+                let sure = if basili { self.toplam } else { self.kayit.as_ref().map_or(0, |k| k.len() / CERCEVE) };
+                let parca = self.kayit.as_deref().filter(|_| durakladi).map(|k| &k[self.verilen..]);
+                izle(Anlik {
+                    sure: Duration::from_millis((sure as u128 * CERCEVE_MS) as u64),
+                    seviye: seviye(self.tepe),
+                    parca,
+                });
+                self.tepe = 0.0;
+                if let Some(k) = self.kayit.as_ref().filter(|_| durakladi) {
+                    self.verilen = k.len();
+                }
+            }
         }
         if ofs == self.bekleyen.len() {
             self.bekleyen.clear();
@@ -512,10 +649,31 @@ impl Toplayici {
         sonuc
     }
 
-    /// Duvar saati sure asiminda eldekini verir.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    fn kacan_konusma(&mut self) -> Option<usize> {
+        let r: Vec<f32> = self.on.make_contiguous().chunks_exact(CERCEVE).map(rms_dc_siz).collect();
+        sonradan_bul(&r)
+    }
+
+    /// On tamponu `ilk` cerceveden (ve biraz oncesinden) baslayarak kayda aktarir.
+    fn kayda_gec(&mut self, ilk: usize) {
+        let bas = ilk.saturating_sub(ON_KAYIT_CERCEVE) * CERCEVE;
+        let mut k = self.hazir_kayit.take().unwrap_or_default();
+        k.clear();
+        k.extend_from_slice(&self.on.make_contiguous()[bas..]);
+        self.on.clear();
+        self.kayit = Some(k);
+    }
+
+    /// Dugme birakilinca ya da sure asiminda eldekini verir; hic konusma yoksa None.
     pub(crate) fn bitir(&mut self) -> Option<Vec<f32>> {
-        self.kayit.take()
+        if self.kayit.is_none() {
+            let ilk = self.kacan_konusma()?;
+            self.kayda_gec(ilk);
+        }
+        let mut k = self.kayit.take()?;
+        let kes = self.vad.sessiz_sayac.saturating_sub(BIRAKMA_KUYRUGU) * CERCEVE;
+        k.truncate(k.len().saturating_sub(kes));
+        Some(k)
     }
 }
 
@@ -527,7 +685,7 @@ impl Toplayici {
 /// `sessizlik` kadar susunca ya da `en_uzun` dolunca biter. `baslama_bekle` içinde konuşma yoksa Ok(None).
 /// `iptal()` true dönerse en geç ~50 ms içinde Ok(None) ile çıkar. Konuşmanın başından ~200 ms önceki sesi de katar.
 pub fn dinle(ayar: &Ayar, iptal: &dyn Fn() -> bool) -> Result<Option<Vec<f32>>, String> {
-    dinle_bitirilebilir(ayar, &|| false, iptal)
+    dinle_denetimli(ayar, &Denetim { bitir: &|| false, iptal, basili: &|| false, izle: &|_| {} })
 }
 
 /// 16 kHz icin 2. dereceden 100 Hz Butterworth yuksek geciren filtre (fan/ugultu/DC temizler).
@@ -626,18 +784,13 @@ pub fn normalize_et(pcm: &mut [f32]) {
     }
 }
 
-/// `dinle` ile aynıdır; ek olarak `bitir()` true olunca (ör. basılı tutma bırakılınca) sessizlik
-/// beklemeden o ana kadar kaydedilen sesi döndürür.
-pub fn dinle_bitirilebilir(
-    ayar: &Ayar,
-    bitir: &dyn Fn() -> bool,
-    iptal: &dyn Fn() -> bool,
-) -> Result<Option<Vec<f32>>, String> {
+/// `dinle` ile aynıdır; kayıt sürerken dışarıdan bitirilebilir, basılı tutulabilir ve izlenebilir.
+pub fn dinle_denetimli(ayar: &Ayar, denetim: &Denetim) -> Result<Option<Vec<f32>>, String> {
     #[cfg(windows)]
     {
         // COM bekcisi en son birakilir: tum COM nesneleri dinle_ic icinde dusurulur.
         let _com = wasapi::Com::baslat()?;
-        let mut r = wasapi::dinle_ic(ayar, bitir, iptal)?;
+        let mut r = wasapi::dinle_ic(ayar, denetim)?;
         if let Some(ref mut pcm) = r {
             normalize_et(pcm);
         }
@@ -671,10 +824,10 @@ pub fn dinle_bitirilebilir(
             let mut pcm = [0.0f32; CERCEVE];
             let mut sonuc = None;
             loop {
-                if iptal() {
+                if (denetim.iptal)() {
                     break;
                 }
-                if bitir() {
+                if (denetim.bitir)() {
                     sonuc = top.bitir();
                     break;
                 }
@@ -683,7 +836,7 @@ pub fn dinle_bitirilebilir(
                         for (i, c) in bayt.chunks_exact(2).enumerate() {
                             pcm[i] = i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0;
                         }
-                        match top.ekle(&pcm) {
+                        match top.isle(&pcm, (denetim.basili)(), denetim.izle) {
                             Sonuc::Devam => {}
                             Sonuc::Tamam(v) => {
                                 sonuc = Some(v);
@@ -704,7 +857,7 @@ pub fn dinle_bitirilebilir(
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (ayar, bitir, iptal);
+            let _ = (ayar, denetim);
             Err("Mikrofon bulunamadı".into())
         }
     }
@@ -737,11 +890,13 @@ pub(crate) mod wasapi {
     const HR_BULUNAMADI: HRESULT = HRESULT(0x8007_0490_u32 as i32);
     /// HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
     const HR_DOSYA_YOK: HRESULT = HRESULT(0x8007_0002_u32 as i32);
-    /// 100 ns biriminde paylasimli tampon suresi (200 ms).
-    const TAMPON_HNS: i64 = 2_000_000;
+    /// 100 ns biriminde paylasimli tampon suresi (1 sn): is parcacigi gecikirse sozcuk kaybolmasin.
+    const TAMPON_HNS: i64 = 10_000_000;
     const UYKU: Duration = Duration::from_millis(10);
     /// Aygit veri vermeyi keserse duvar saati emniyet payi.
     const EMNIYET_PAYI: Duration = Duration::from_secs(2);
+    /// Dugme genelde son hece bitmeden birakilir.
+    const BIRAKMA_PAYI: Duration = Duration::from_millis(200);
 
     /// Yalnizca kendi basariyla baslattigi COM'u kapatir.
     pub(crate) struct Com(bool);
@@ -909,9 +1064,9 @@ pub(crate) mod wasapi {
 
     pub(super) fn dinle_ic(
         ayar: &Ayar,
-        bitir: &dyn Fn() -> bool,
-        iptal: &dyn Fn() -> bool,
+        denetim: &Denetim,
     ) -> Result<Option<Vec<f32>>, String> {
+        let iptal = denetim.iptal;
         if iptal() {
             return Ok(None);
         }
@@ -944,21 +1099,24 @@ pub(crate) mod wasapi {
         let mut ornekler: Vec<f32> = Vec::with_capacity(HEDEF_HZ as usize / 4);
         let acilis = Instant::now();
         let mut konusma_basi: Option<Instant> = None;
+        let mut birakildi: Option<Instant> = None;
         let sessiz_bayrak = AUDCLNT_BUFFERFLAGS_SILENT.0 as u32;
 
         loop {
             if iptal() {
                 return Ok(None);
             }
-            if bitir() {
-                return Ok(topla.bitir());
+            if birakildi.is_none() && (denetim.bitir)() {
+                birakildi = Some(Instant::now());
             }
+            let basili = (denetim.basili)();
             std::thread::sleep(UYKU);
-            loop {
+            let okunan = (|| -> Result<Option<Sonuc>, String> {
+                loop {
                 let n = unsafe { yakala.GetNextPacketSize() }
                     .map_err(|e| hata("Mikrofon okunamadı", &e))?;
                 if n == 0 {
-                    break;
+                    return Ok(None);
                 }
                 let mut veri: *mut u8 = std::ptr::null_mut();
                 let mut cerceve: u32 = 0;
@@ -977,14 +1135,32 @@ pub(crate) mod wasapi {
                 unsafe { yakala.ReleaseBuffer(cerceve) }
                     .map_err(|e| hata("Mikrofon okunamadı", &e))?;
                 filtre.isle(&mut ornekler);
-                match topla.ekle(&ornekler) {
+                match topla.isle(&ornekler, basili, denetim.izle) {
                     Sonuc::Devam => {}
-                    Sonuc::Tamam(k) => return Ok(Some(k)),
-                    Sonuc::Yok => return Ok(None),
+                    son => return Ok(Some(son)),
                 }
             }
+            })();
+            match okunan {
+                Ok(None | Some(Sonuc::Devam)) => {}
+                Ok(Some(Sonuc::Tamam(k))) => return Ok(Some(k)),
+                Ok(Some(Sonuc::Yok)) => return Ok(None),
+                // Mikrofon koptu: o ana kadar soylenen kaybolmasin.
+                Err(e) if topla.basladi() => {
+                    eprintln!("{e}; o ana kadarki ses kullanılıyor");
+                    return Ok(topla.bitir());
+                }
+                Err(e) => return Err(e),
+            }
+            if birakildi.is_some_and(|b| b.elapsed() >= BIRAKMA_PAYI) {
+                return Ok(topla.bitir());
+            }
             // Duvar saati emniyeti: aygit veri vermeyi keserse sonsuza kadar bekleme.
-            if topla.basladi() {
+            if basili {
+                if acilis.elapsed() > BASILI_EN_UZUN + EMNIYET_PAYI {
+                    return Ok(topla.bitir());
+                }
+            } else if topla.basladi() {
                 let bas = *konusma_basi.get_or_insert_with(Instant::now);
                 if bas.elapsed() > ayar.en_uzun + EMNIYET_PAYI {
                     return Ok(topla.bitir());
@@ -1038,6 +1214,7 @@ mod testler {
             en_uzun: Duration::from_millis(en_uzun_ms),
             sessizlik: Duration::from_millis(sessizlik_ms),
             baslama_bekle: Duration::from_millis(bekle_ms),
+            ..Ayar::default()
         }
     }
 
@@ -1056,7 +1233,7 @@ mod testler {
     #[test]
     fn varsayilan_ayar() {
         let a = Ayar::default();
-        assert_eq!(a.en_uzun, Duration::from_secs(15));
+        assert_eq!(a.en_uzun, Duration::from_secs(90));
         assert_eq!(a.sessizlik, Duration::from_millis(850));
         assert_eq!(a.baslama_bekle, Duration::from_secs(6));
     }
@@ -1139,14 +1316,25 @@ mod testler {
     #[test]
     fn varsayilan_sessizlik_konusmaya_gore() {
         let a = Ayar::default();
-        assert_eq!(bitis_sessizligi(&a, 600), 30); // 600 ms
+        assert_eq!(bitis_sessizligi(&a, 600), 53); // 1050 ms -> 53 cerceve
         // Sondaki sessizlik sayilsaydi 1,8 sn'lik konusma uzun olurdu.
-        assert_eq!(bitis_sessizligi(&a, 1800), 30);
-        assert_eq!(bitis_sessizligi(&a, 2200), 45); // 900 ms
-        assert_eq!(bitis_sessizligi(&a, 5000), 45);
+        assert_eq!(bitis_sessizligi(&a, 1800), 53);
+        assert_eq!(bitis_sessizligi(&a, 2200), 70); // 1400 ms
+        assert_eq!(bitis_sessizligi(&a, 4500), 70);
+        assert_eq!(bitis_sessizligi(&a, 5500), 100); // 2000 ms
+        assert_eq!(bitis_sessizligi(&a, 30_000), 100);
         // Baska alanlar degisince de dinamik kalir (sohbet).
         let a = Ayar { baslama_bekle: Duration::from_secs(60), ..Ayar::default() };
-        assert_eq!(bitis_sessizligi(&a, 600), 30);
+        assert_eq!(bitis_sessizligi(&a, 600), 53);
+    }
+
+    #[test]
+    fn kisa_soz_payi_yalniz_kisa_sozu_etkiler() {
+        let a = Ayar { kisa_sessizlik: Duration::from_millis(700), ..Ayar::default() };
+        assert_eq!(bitis_sessizligi(&a, 400), 35);
+        assert_eq!(bitis_sessizligi(&a, 1000), 35);
+        assert_eq!(bitis_sessizligi(&a, 1800), 53);
+        assert_eq!(bitis_sessizligi(&a, 5500), 100);
     }
 
     #[test]
@@ -1160,8 +1348,9 @@ mod testler {
 
     #[test]
     fn varsayilanda_duraksama_siniri() {
-        // "Ajan... notlari ac": 500 ms'lik ara bolmez, 700 ms'lik ara boler.
-        for (ara, bitis) in [(500, 1), (700, 2)] {
+        // "Ajan... notlari ac": 900 ms'lik ara bolmez, 1200 ms'lik ara boler.
+        // 900 ms'lik arada iki parca birlesince toplam sure 2 sn'yi gectigi icin bitis 70 cerceve (1400 ms).
+        for (ara, bitis, beklenen_sessiz) in [(900, 1, 70), (1200, 2, 53)] {
             let mut g = Gurultu(11);
             let mut ses = gurultu(400, 0.001, &mut g);
             ses.extend(konusma(500, 0.08, &mut g));
@@ -1170,7 +1359,10 @@ mod testler {
             ses.extend(konusma(800, 0.08, &mut g));
             ses.extend(gurultu(1500, 0.001, &mut g));
             let o = calistir(&mut Vad::yeni(&Ayar::default()), &ses);
-            assert!(matches!(o[1].1, Olay::Bitti { sessiz: 30 }), "{o:?}");
+            assert!(
+                matches!(o[1].1, Olay::Bitti { sessiz } if sessiz == beklenen_sessiz),
+                "{ara}: {o:?}"
+            );
             assert_eq!(o[1].0 < ikinci, bitis == 2, "{ara}: {o:?}");
         }
     }
@@ -1262,6 +1454,192 @@ mod testler {
         assert_eq!(k.len() % CERCEVE, 0);
         // On kayit gercekten konusmadan oncesini icerir: ilk 150 ms sessiz.
         assert!(rms(&k[..16 * 150]) < 0.002);
+    }
+
+    #[test]
+    fn gurultude_sessizlik_algilanir() {
+        // Bastan beri suren gurultu, sonradan acilan fan ve arada fare tikirtisi.
+        for (once, sonra) in [(0.05f32, 0.05f32), (0.001, 0.03), (0.02, 0.06)] {
+            let mut g = Gurultu(21);
+            let mut ses = gurultu(600, once, &mut g);
+            let mut k = konusma(3000, 0.4, &mut g);
+            k.iter_mut().for_each(|x| *x += g.sonraki(sonra));
+            ses.extend(k);
+            let son = ses.len() / CERCEVE;
+            ses.extend(gurultu(8000, sonra, &mut g));
+            for i in (son..ses.len() / CERCEVE).step_by(25) {
+                ses[i * CERCEVE + 40] = 0.9;
+                ses[i * CERCEVE + 41] = -0.9;
+            }
+            let o = calistir(&mut Vad::yeni(&Ayar::default()), &ses);
+            assert!(matches!(o[..], [(b, Olay::Basladi { .. }), (_, Olay::Bitti { .. })] if b > 28), "{once}: {o:?}");
+            let gecikme = (o[1].0 - son) * 20;
+            assert!((1100..=4300).contains(&gecikme), "{once}/{sonra}: {gecikme} ms");
+        }
+    }
+
+    #[test]
+    fn surekli_konusma_ortasindan_kesilmez() {
+        // 85 sn hic susmadan, sonra kisilan sesle suren konusma.
+        let mut g = Gurultu(22);
+        let mut ses = gurultu(500, 0.001, &mut g);
+        ses.extend(konusma(80_000, 0.2, &mut g));
+        ses.extend(konusma(5_000, 0.05, &mut g));
+        let son = ses.len() / CERCEVE;
+        ses.extend(gurultu(4000, 0.001, &mut g));
+        let o = calistir(&mut Vad::yeni(&Ayar::default()), &ses);
+        assert_eq!(o.len(), 2, "{o:?}");
+        assert!(o[1].0 >= son + 90, "{o:?}");
+    }
+
+    /// Basili tutarken `ses`i isler, sonra birakir.
+    fn basili_kayit(ses: &[f32]) -> Option<Vec<f32>> {
+        let mut t = Toplayici::yeni(&Ayar::default());
+        for p in ses.chunks(777) {
+            assert!(matches!(t.isle(p, true, &|_| {}), Sonuc::Devam), "basiliyken bitti");
+        }
+        t.bitir()
+    }
+
+    #[test]
+    fn basili_tutma_sessizlikte_ve_gec_konusmada_kesilmez() {
+        let mut g = Gurultu(23);
+        // 20 sn dusunme, konusma, 10 sn dusunme, konusma.
+        let mut ses = gurultu(20_000, 0.001, &mut g);
+        ses.extend(konusma(1500, 0.1, &mut g));
+        ses.extend(gurultu(10_000, 0.001, &mut g));
+        ses.extend(konusma(1500, 0.1, &mut g));
+        let k = basili_kayit(&ses).unwrap();
+        let ms = k.len() / 16;
+        assert!((13_000..=13_600).contains(&ms), "{ms}");
+        assert!(rms(&k[k.len() - 16_000..]) > 0.02, "son sozler kayip");
+        // Sondaki uzun sessizlik 1 sn'ye iner.
+        ses.extend(gurultu(6_000, 0.001, &mut g));
+        let ms2 = basili_kayit(&ses).unwrap().len() / 16;
+        assert!((900..=1100).contains(&(ms2 - ms)), "{ms} {ms2}");
+        assert!(basili_kayit(&gurultu(15_000, 0.002, &mut g)).is_none(), "konusma yok");
+        assert!(basili_kayit(&[]).is_none());
+    }
+
+    #[test]
+    fn basili_tutarken_kacan_bas_kayda_katilir() {
+        // Ilk andan kisik baslayip yukselen ses: canli algilama basi kacirir.
+        let mut g = Gurultu(24);
+        let mut ses = gurultu(500, 0.0005, &mut g);
+        ses.extend(gurultu(100, 0.004, &mut g));
+        for _ in 0..12 {
+            ses.extend(konusma(60, 0.012, &mut g));
+            ses.extend(gurultu(60, 0.0005, &mut g));
+        }
+        ses.extend(konusma(1000, 0.2, &mut g));
+        let ms = basili_kayit(&ses).unwrap().len() / 16;
+        assert!(ms >= 2400, "{ms}");
+    }
+
+    #[test]
+    fn basili_tavani_eldekini_verir() {
+        let mut g = Gurultu(25);
+        let mut t = Toplayici::yeni(&Ayar::default());
+        let mut sn = 0;
+        let k = loop {
+            sn += 1;
+            assert!(sn <= 121, "tavan yok");
+            match t.isle(&konusma(1000, 0.1, &mut g), true, &|_| {}) {
+                Sonuc::Devam => {}
+                Sonuc::Tamam(k) => break k,
+                Sonuc::Yok => panic!("konusma kayboldu"),
+            }
+        };
+        assert_eq!(sn, 120);
+        assert!(k.len() > 16_000 * 118, "{}", k.len());
+        // Tavan 90 sn'lik en uzun kayittan bagimsiz; konusma yoksa bos doner.
+        let mut t = Toplayici::yeni(&Ayar::default());
+        assert!(matches!(t.isle(&vec![0.0; 16_000 * 119], true, &|_| {}), Sonuc::Devam));
+        assert!(matches!(t.isle(&vec![0.0; 16_000 * 2], true, &|_| {}), Sonuc::Yok));
+    }
+
+    #[test]
+    fn kisa_tik_otomatik_bitise_doner() {
+        let mut g = Gurultu(26);
+        let mut t = Toplayici::yeni(&Ayar::default());
+        assert!(matches!(t.isle(&gurultu(300, 0.001, &mut g), true, &|_| {}), Sonuc::Devam));
+        let mut ses = konusma(1000, 0.1, &mut g);
+        ses.extend(gurultu(1500, 0.001, &mut g));
+        assert!(matches!(t.isle(&ses, false, &|_| {}), Sonuc::Tamam(_)));
+    }
+
+    #[test]
+    fn izleme_sikligi_seviyesi_ve_parcalari() {
+        let mut g = Gurultu(27);
+        let mut ses = gurultu(1000, 0.0005, &mut g);
+        ses.extend(konusma(1500, 0.2, &mut g));
+        ses.extend(gurultu(700, 0.0005, &mut g));
+        ses.extend(konusma(1500, 0.2, &mut g));
+        ses.extend(gurultu(3000, 0.0005, &mut g));
+        let anlar = std::cell::RefCell::new(Vec::new());
+        let parcalar = std::cell::RefCell::new(Vec::<f32>::new());
+        let sayi = std::cell::Cell::new(0);
+        let mut t = Toplayici::yeni(&Ayar::default());
+        let Sonuc::Tamam(k) = t.isle(&ses, false, &|a| {
+            anlar.borrow_mut().push((a.sure, a.seviye));
+            if let Some(p) = a.parca {
+                assert!(rms(&p[p.len() - 16 * 200..]) < 0.001, "sozcuk ortasindan bolundu");
+                parcalar.borrow_mut().extend_from_slice(p);
+                sayi.set(sayi.get() + 1);
+            }
+        }) else {
+            panic!("bitmedi")
+        };
+        let anlar = anlar.into_inner();
+        assert_eq!(sayi.get(), 2);
+        // Parcalar art arda kaydin kendisidir: ne kayip ne yineleme.
+        let p = parcalar.into_inner();
+        let ortak = p.len().min(k.len());
+        assert!(ortak > 16 * 3900 && p[..ortak] == k[..ortak], "{} {}", p.len(), k.len());
+        assert_eq!(anlar[5].0, Duration::ZERO, "konusmadan once sure islemez");
+        assert!(anlar[5].1 < 0.1 && anlar[15].1 > 0.7, "{anlar:?}");
+        assert!((50..=62).contains(&anlar.len()), "{}", anlar.len());
+        assert!(anlar.windows(2).all(|w| w[0].0 <= w[1].0));
+    }
+
+    /// Gercek model ile uctan uca: dosyadaki konusma mikrofondan geliyormus gibi islenir (bkz. tests/yazi.rs).
+    #[test]
+    fn dosyadan_dinleme_ve_onizleme() {
+        let al = |ad| std::env::var_os(ad).map(std::path::PathBuf::from);
+        let (Some(wav), Some(dll), Some(model)) = (al("AJAN_SES_DENEME"), al("AJAN_SES_DLL"), al("AJAN_WHISPER_MODEL"))
+        else {
+            return;
+        };
+        let b = std::fs::read(wav).unwrap();
+        let veri = b.windows(4).position(|w| w == b"data").unwrap() + 8;
+        let mut ses: Vec<f32> =
+            b[veri..].as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c) as f32 / 32768.0).collect();
+        let n = ses.len();
+        ses.resize(n + 16 * 4000, 0.0);
+        // Oda gurultusu.
+        let mut g = Gurultu(31);
+        ses.iter_mut().for_each(|x| *x += g.sonraki(0.004));
+        let mut y = crate::yazi::Yazici::yukle(&dll, &model).unwrap();
+        for basili in [false, true] {
+            let parcalar = std::cell::RefCell::new(Vec::new());
+            let mut t = Toplayici::yeni(&Ayar::default());
+            let izle = |a: Anlik| parcalar.borrow_mut().extend(a.parca.map(<[f32]>::to_vec));
+            let mut k = match t.isle(&ses, basili, &izle) {
+                Sonuc::Tamam(k) => k,
+                Sonuc::Devam => t.bitir().unwrap(),
+                Sonuc::Yok => panic!("konusma bulunamadi"),
+            };
+            normalize_et(&mut k);
+            println!("basili={basili}: {:.1} sn dosya, {:.1} sn kayit", n as f32 / HZ, k.len() as f32 / HZ);
+            for p in parcalar.into_inner() {
+                let bas = std::time::Instant::now();
+                let m = y.yaziya(&p).unwrap();
+                println!("  onizleme {:.1} sn, {} ms: {m}", p.len() as f32 / HZ, bas.elapsed().as_millis());
+            }
+            let bas = std::time::Instant::now();
+            println!("  kesin {}", y.yaziya(&k).unwrap());
+            println!("  {} ms", bas.elapsed().as_millis());
+        }
     }
 
     #[test]

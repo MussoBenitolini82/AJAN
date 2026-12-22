@@ -116,7 +116,7 @@ fn id_istemeyenler() {
 #[test]
 fn bakis_ile_eylem_arasinda_degisim() {
     type Change = fn(&mut World);
-    let cases: [(Change, Action); 10] = [
+    let cases: [(Change, Action); 11] = [
         (|w| w.front = Some(2), click(1)),
         (|w| w.front = None, typed("x")),
         (|w| w.win(1).pid += 1, click(1)),
@@ -124,8 +124,9 @@ fn bakis_ile_eylem_arasinda_degisim() {
         (|w| w.windows.clear(), click(1)),
         (|w| w.elements.clear(), click(1)),
         (|w| w.elements[0].name = "Sil".into(), click(1)),
-        // Pencere kaydi: nokta artik baska yeri gosterir.
-        (|w| w.win(1).rect.x += 5, point(20, 60)),
+        // Pencere kaydi: nokta artik baska ogeyi gosterir, ya da ne gosterdigi hic bilinmiyordu.
+        (|w| (w.win(1).rect.x, w.elements[1].rect.x) = (200, 210), point(20, 60)),
+        (|w| w.win(1).rect.x += 5, point(500, 500)),
         // Noktadaki oge kaydi.
         (|w| w.elements[1].rect.y += 300, point(20, 60)),
         // Araya baska uygulamanin penceresi girdi (odak almadan).
@@ -979,4 +980,296 @@ fn donmus_yakalama_beklemeyi_kesmeyi_geciktirmez() {
             assert!(o.total_ms < 1200 && o.observation.is_none(), "{o:?}");
         });
     }
+}
+
+// ---- liste suresi ----
+
+fn budgets(k: &Kit) -> Vec<u128> {
+    k.fake.with(|w| std::mem::take(&mut w.budgets)).iter().map(Duration::as_millis).collect()
+}
+
+#[test]
+fn yavas_liste_ikinci_denemede_gelir_ve_hatirlanir() {
+    let k = kit(Mode::Drive);
+    assert_eq!(k.look().elements.len(), 4);
+    assert_eq!(budgets(&k), [250], "hizli pencere tek denemede kalir");
+    k.fake.with(|w| w.list_needs = Duration::from_millis(500));
+    let o = k.look();
+    assert!(o.elements.len() == 4 && o.notes.is_empty(), "{o:?}");
+    assert_eq!(budgets(&k), [250, 1000]);
+    let o = k.look();
+    assert_eq!(budgets(&k), [1250], "yavasligi bilinen pencerede kisa deneme yok");
+    assert!(o.elements.len() == 4 && o.timing.list_ms < 900, "{:?}", o.timing);
+}
+
+#[test]
+fn ogesiz_pencere_her_bakista_uzamaz() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.elements.clear());
+    let o = k.look();
+    assert!(o.notes.iter().any(|n| n.contains("öğe bildirmiyor")), "{:?}", o.notes);
+    assert_eq!(budgets(&k), [250, 1000]);
+    k.look();
+    assert_eq!(budgets(&k), [250]);
+    // Yeni icerik (baslik) yeniden denenir; sure dolmasi "oge yok" diye anlatilmaz.
+    k.fake.with(|w| {
+        w.win(1).title = "Yeni".into();
+        w.list_needs = Duration::from_secs(9);
+    });
+    let o = k.look();
+    assert!(o.notes.iter().any(|n| n.contains("süre doldu")), "{:?}", o.notes);
+    assert!(o.timing.list_ms < 1600, "{:?}", o.timing);
+    assert_eq!(budgets(&k), [250, 1000]);
+    assert!(k.look().timing.list_ms < 600);
+}
+
+#[test]
+fn durdurma_uzun_listeyi_beklemez() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.list_needs = Duration::from_secs(9));
+    let s = k.stop.clone();
+    let start = std::time::Instant::now();
+    let r = std::thread::scope(|t| {
+        t.spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            s.stop();
+        });
+        k.engine.observe(&ObserveOptions::default())
+    });
+    assert!(matches!(r, Err(Error::Stopped)), "{r:?}");
+    assert!(start.elapsed() < Duration::from_millis(800), "{:?}", start.elapsed());
+}
+
+// ---- hedefi yenileme ----
+
+#[test]
+fn pencere_tasinsa_da_ayni_ogeye_basilir() {
+    let k = kit(Mode::Drive);
+    let id = k.look().id;
+    k.fake.with(|w| w.win(1).rect.x += 5);
+    let o = k.engine.act(Some(id), vec![point(20, 60)]);
+    assert!(o.ok(), "{o:?}");
+    assert_eq!(k.fake.sent(), ["tik 20,60 Left 1"]);
+    // Kaydirma da yalniz noktadaki oge ayniysa.
+    for (at, ok) in [((20, 60), true), ((500, 500), false)] {
+        let k = kit(Mode::Drive);
+        let id = k.look().id;
+        k.fake.with(|w| w.win(1).rect.x += 5);
+        let o = k.engine.act(Some(id), vec![Action::Scroll { dx: 0, dy: 1, at: Some(at) }]);
+        assert_eq!(o.ok(), ok, "{o:?}");
+        assert_eq!(k.fake.sent().len(), usize::from(ok));
+    }
+    // Noktanin ustune baska oge geldiyse basilmaz.
+    let k = kit(Mode::Drive);
+    let id = k.look().id;
+    k.fake.with(|w| {
+        w.win(1).rect.x += 5;
+        let mut e = element(8, "button", "Baska", 0, &[]);
+        e.rect = Rect { x: 0, y: 30, w: 500, h: 60 };
+        w.elements.insert(0, e);
+    });
+    assert!(stale(&k.engine.act(Some(id), vec![point(20, 60)]), 0));
+    assert!(k.fake.sent().is_empty());
+}
+
+#[test]
+fn tazelenen_oge_bir_kez_yeniden_aranir() {
+    let run = |misses: usize, a: Vec<Action>, change: fn(&mut World)| {
+        let k = kit(Mode::Drive);
+        let id = k.look().id;
+        k.fake.with(|w| {
+            w.refind_misses = misses;
+            change(w);
+        });
+        (k.engine.act(Some(id), a), k)
+    };
+    let (o, k) = run(1, vec![click(1)], |_| {});
+    assert!(o.ok() && k.fake.sent() == ["oge Kaydet Invoke -"], "{o:?}");
+    let (o, k) = run(1, vec![point(20, 60)], |_| {});
+    assert!(o.ok() && k.fake.sent() == ["tik 20,60 Left 1"], "{o:?}");
+    // En cok bir kez; baska ada, kimlige, parolaya donusen ya da iki kez gorunen oge ayni sayilmaz.
+    let changes: [(usize, fn(&mut World)); 6] = [
+        (2, |_| {}),
+        (1, |w| w.elements[0].name = "Gonder".into()),
+        (1, |w| w.elements[0].runtime_id = vec![77]),
+        (1, |w| w.elements[0].password = true),
+        (1, |w| w.elements.push(w.elements[0].clone())),
+        (1, |w| w.front = Some(2)),
+    ];
+    for (i, (misses, change)) in changes.into_iter().enumerate() {
+        let (o, k) = run(misses, vec![click(1)], change);
+        assert!(stale(&o, 0), "{i}: {o:?}");
+        assert!(k.fake.sent().is_empty(), "{i}");
+    }
+    // Devre disi kalmissa da basilmaz.
+    let (o, k) = run(1, vec![click(1)], |w| w.elements[0].enabled = false);
+    assert!(!o.ok() && k.fake.sent().is_empty());
+    // Risk tazelenen hedefle olculur ve onay yine sorulur.
+    let k = confirm_kit();
+    let id = k.look().id;
+    k.fake.with(|w| w.refind_misses = 1);
+    assert!(k.engine.act(Some(id), vec![click(1)]).ok());
+    assert_eq!(k.fake.with(|w| w.asked.len()), 1);
+    // Onay beklerken kaybolan hedef yenilenmez.
+    let k = confirm_kit();
+    k.fake.with(|w| w.on_confirm = Some(Box::new(|w| w.refind_misses = 1)));
+    assert!(stale(&k.go(vec![click(1)]), 0));
+    assert!(k.fake.sent().is_empty());
+    // Partide girdi gittikten sonra koordinat yenilenmez, numara yenilenir.
+    for (a, ok) in [(point(20, 60), false), (click(2), true)] {
+        let k = kit(Mode::Drive);
+        k.fake.with(|w| w.on_send = Some(Box::new(|w| w.refind_misses = usize::from(w.sent.len() == 1))));
+        let o = k.go(vec![click(1), a]);
+        assert_eq!(o.ok(), ok, "{o:?}");
+        assert_eq!(k.fake.sent().len(), 1 + usize::from(ok));
+    }
+}
+
+#[test]
+fn onceki_bakisin_numarasi_girdi_yoksa_gecer() {
+    let k = kit(Mode::Drive);
+    let (a, _) = (k.look().id, k.look().id);
+    // Taninmayan nokta ve odagi bilinmeyen yazi eski bakisla gitmez.
+    for x in [point(500, 500), typed("x"), press("enter")] {
+        assert!(stale(&k.engine.act(Some(a), vec![x]), 0));
+    }
+    assert!(k.engine.act(Some(a), vec![click(1)]).ok());
+    // Girdi gitti: o bakis artik hic kullanilamaz.
+    assert!(stale(&k.engine.act(Some(a), vec![click(1)]), 0));
+    assert_eq!(k.fake.sent().len(), 1);
+
+    let k = kit(Mode::Drive);
+    let (a, _) = (k.look().id, k.look().id);
+    k.fake.with(|w| w.elements[0].name = "Sil".into());
+    assert!(stale(&k.engine.act(Some(a), vec![click(1)]), 0));
+    assert!(k.fake.sent().is_empty());
+
+    // Partinin kendi tiklamasindan sonra yazi her zamanki gibi odaga gider.
+    let k = kit(Mode::Drive);
+    let (a, _) = (k.look().id, k.look().id);
+    assert!(k.engine.act(Some(a), vec![click(4), typed("x")]).ok());
+    assert_eq!(k.fake.sent(), ["tik 60,140 Left 1", "yaz x"]);
+
+    // Yazi: odak modelin gordugu ogedeyse ve sayfa (baslik) ayniysa.
+    let focus: [(fn(&mut World), bool); 3] =
+        [(|_| {}, true), (|w| w.focused = Some(w.elements[3].clone()), false), (|w| w.win(1).title = "B".into(), false)];
+    for (change, ok) in focus {
+        let k = kit(Mode::Drive);
+        k.fake.with(|w| w.elements[2].focused = true);
+        let (a, _) = (k.look().id, k.look().id);
+        k.fake.with(change);
+        let o = k.engine.act(Some(a), vec![typed("x")]);
+        assert_eq!(o.ok(), ok, "{o:?}");
+        assert_eq!(k.fake.sent().len(), usize::from(ok));
+    }
+}
+
+#[test]
+fn gunluk_eski_nedenini_kodla_yazar() {
+    let p = std::env::temp_dir().join(format!("motor-neden-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&p);
+    let k = kit_cfg(Config { log_path: Some(p.clone()), ..config(Mode::Drive) });
+    let id = k.look().id;
+    k.fake.with(|w| w.refind_misses = 1);
+    assert!(k.engine.act(Some(id), vec![click(1)]).ok());
+    let id = k.look().id;
+    k.fake.with(|w| w.front = Some(2));
+    assert!(stale(&k.engine.act(Some(id), vec![click(1)]), 0));
+    let log = std::fs::read_to_string(&p).unwrap();
+    let _ = std::fs::remove_file(&p);
+    assert!(log.contains("\"neden\":\"onde_degil\"") && log.contains("\"yenilendi\":true"), "{log}");
+    assert!(log.contains("\"liste\":\"dolu\""), "{log}");
+}
+
+// ---- canli gosterim ----
+
+#[test]
+fn adim_gonderilmeden_gosterilir_ve_bitince_kalkar() {
+    let k = kit(Mode::Drive);
+    let o = k.go(vec![
+        click(1),
+        Action::ClickPoint { x: 20, y: 60, button: Button::Left, count: 2 },
+        Action::SetText { no: 3, text: "cokgizli".into() },
+        typed("dahagizli"),
+        press("ctrl+s"),
+        press("x"),
+        Action::Scroll { dx: 0, dy: 1, at: None },
+        Action::OpenApp { name: "hesap".into() },
+        Action::OpenUrl { url: "https://a.b/?q=gizli".into() },
+    ]);
+    assert!(o.ok(), "{o:?}");
+    let cues = k.fake.with(|w| w.cues.clone());
+    let text: Vec<&str> = cues.iter().map(|c| c.0.as_str()).collect();
+    assert_eq!(
+        text,
+        [
+            "Tıklıyor|Kaydet 10,10,100,20", "-",
+            "Çift tıklıyor|Tuval 10,50,100,20", "-",
+            "Yazıyor| 10,90,100,20", "-",
+            "Yazıyor| 10,90,100,20", "-",
+            "Ctrl+S| 10,90,100,20", "-",
+            "Tuşa basıyor| 10,90,100,20", "-",
+            "Kaydırıyor| 500,400,1,1", "-",
+            "Açıyor|hesap", "-",
+            "Adres açıyor|", "-",
+        ]
+    );
+    // Her gosterim kendi girdisinden once, kaldirma sonra.
+    for (i, pair) in cues.chunks(2).enumerate() {
+        assert_eq!((pair[0].1, pair[1].1), (i, i + 1), "{i}");
+    }
+}
+
+#[test]
+fn gosterim_hatada_ve_panikte_kalkar() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.act_error = Some(Error::Timeout));
+    assert!(!k.go(vec![click(1)]).ok());
+    assert_eq!(k.fake.with(|w| w.cues.last().unwrap().0.clone()), "-");
+    let k = kit(Mode::Drive);
+    let id = k.look().id;
+    k.fake.with(|w| w.panic_on_send = true);
+    assert!(catch_unwind(AssertUnwindSafe(|| k.engine.act(Some(id), vec![click(2)]))).is_err());
+    assert_eq!(k.fake.with(|w| w.cues.last().unwrap().0.clone()), "-");
+    // Reddedilen adim hic gosterilmez.
+    let k = confirm_kit();
+    k.fake.with(|w| w.approve = false);
+    k.go(vec![click(1)]);
+    assert!(k.fake.with(|w| w.cues.is_empty()));
+    // Goster kipi: kendi kendine soner.
+    let k = kit(Mode::Guide);
+    k.go(vec![click(1)]);
+    assert_eq!(k.fake.with(|w| w.cues.clone()), [("Tıklıyor|Kaydet 10,10,100,20 soner".to_string(), 0)]);
+}
+#[test]
+fn gosterge_varinca_basilir_ve_yolda_degisen_hedefe_basilmaz() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.glide = Duration::from_millis(120));
+    let t = std::time::Instant::now();
+    assert!(k.go(vec![click(1)]).ok());
+    assert!(t.elapsed() >= Duration::from_millis(120));
+    let cues = k.fake.with(|w| w.cues.clone());
+    assert_eq!(cues.iter().map(|c| c.1).collect::<Vec<_>>(), [0, 1], "bir kez gosterilir, girdiden once");
+    // Imlec yoldayken kullanici durdurursa hic basilmaz.
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.glide = Duration::from_millis(400));
+    let s = k.stop.clone();
+    let p = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        s.stop();
+    });
+    assert!(!k.go(vec![click(1)]).ok());
+    p.join().unwrap();
+    assert!(k.fake.sent().is_empty());
+    // Yoldayken hedef yok olursa eski yerine basilmaz.
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.glide = Duration::from_millis(400));
+    let f = k.fake.clone();
+    let p = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        f.with(|w| w.elements.retain(|e| e.no != 1));
+    });
+    assert!(!k.go(vec![click(1)]).ok());
+    p.join().unwrap();
+    assert!(k.fake.sent().is_empty(), "{:?}", k.fake.sent());
 }

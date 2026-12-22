@@ -139,6 +139,21 @@ impl Sohbet {
     }
 }
 
+/// Basarisiz, iptal edilmis ya da anlasilamamis cevaplari sohbet hafizasina
+/// almayarak sonraki turlarin kirlenmesini onler.
+pub fn kirli_cevap_mi(cevap: &str) -> bool {
+    let k = guvenlik::fold(cevap);
+    [
+        "fareyi ya da klavyeyi kullandigin icin",
+        "durduruldu",
+        "anlayamadim",
+        "anlamadim",
+        "bunu hangi ozellikle yapacagimi",
+    ]
+    .iter()
+    .any(|p| k.contains(p))
+}
+
 /// Metni UTF-8 karakter sinirlarina saygi gostererek en fazla `max_karakter` karaktere kirpar.
 fn kisalt(metin: &str, max_karakter: usize) -> String {
     if metin.chars().count() <= max_karakter {
@@ -252,5 +267,21 @@ mod tests {
         }
         let guard = paylasimli.lock().unwrap();
         assert_eq!(guard.adet(), 4);
+    }
+
+    #[test]
+    fn kirli_cevaplar_ayrilir() {
+        for m in [
+            "Fareyi ya da klavyeyi kullandığın için işi bıraktım; hazır olunca yeniden iste.",
+            "Durduruldu.",
+            "İsteğini anlayamadım.",
+            "ANLAMADIM, tekrar söyler misin?",
+            "Bunu hangi özellikle yapacağımı anlayamadım; başka türlü söyler misin?",
+        ] {
+            assert!(kirli_cevap_mi(m), "{m}");
+        }
+        for m in ["Açtım.", "Tamam, mesaj gönderildi.", ""] {
+            assert!(!kirli_cevap_mi(m), "{m}");
+        }
     }
 }

@@ -15,13 +15,36 @@ fn e(m: &str) -> Option<Ekran> {
 }
 
 #[test]
-fn orta_isler_guclu_modele() {
+fn agir_ve_riskli_isler_guclu_modele() {
     for m in [
-        "son gelen faturayı Excel'e ekle", "hocaya kibar bir mail yaz", "chrome'u açıp hava durumuna gir",
-        "indirilenleri sil", "bunu özetle", "bu hatanın nedeni ne", "dosyayı kaydet", "tüm sekmeleri kapat", "belgedeki metni büyük harfe çevirip aynı yere yaz", "gönder tuşuna bas", "sepeti onayla butonuna tıkla", "sil düğmesine tıkla", "ahmete bi yazsana", "en ucuz bileti aç",
-        "youtube'u aç sonra lofi ara", "bunu satın al", "kendine iyi davran olur mu dostum",
+        "son gelen faturayı Excel'e ekle", "hocaya kibar bir mail yaz", "Hoca'ya kibar bir mail yaz",
+        "indirilenleri sil", "bunu özetle", "bu hatanın nedeni ne", "belgedeki metni büyük harfe çevirip aynı yere yaz",
+        "sepeti onayla butonuna tıkla", "sil düğmesine tıkla", "ahmete bi yazsana", "en ucuz bileti aç",
+        "bunu satın al", "kendine iyi davran olur mu dostum",
+        "bu iki PDF'i karşılaştırıp rapor hazırla", "eski dosyaları sil", "eski dosyaları çöpe at", "masaüstündeki dosyaları at",
+        "WhatsApp'ı sil", "python kur", "Ahmet'e 500 lira para gönder", "faturayı öde", "hatayı bul",
+        "Excel'e şu listeyi özetleyip yaz", "not defterine alışveriş listesi yaz", "her dosyayı açıp kaydet",
+        "mesajlara bakıp varsa cevap yaz", "bana uygun olanı seç", "raporu özetleyip Ahmet'e gönder", "şu dosyayı siler misin",
+        "eski dosyaları silip Ahmet'e bitti diye yaz", "dosyaları silip bitti diye yaz",
+        "chrome'u aç, youtube'a gir, lofi ara, ilkini oynat, sesi aç, sonra pencereyi kapat",
     ] {
         assert_eq!(s(m), "zor", "{m}");
+    }
+}
+
+#[test]
+fn gunluk_zincirler_ve_dikte_hizli_modele() {
+    let uzun = "Antigravity'ye şunu yaz: projedeki bütün testleri çalıştır, hata varsa nedenini araştır ve düzelt, sonra eski \
+                dosyaları sil, her adımı özetle ve bana kısa bir rapor hazırla; bittiğinde neler değiştiğini tek tek anlat";
+    for m in [
+        "WhatsApp'ı açıp Ahmet'e yaz ki yarın geliyorum", uzun, "chrome'u açıp hava durumuna gir", "youtube'u aç sonra lofi ara",
+        "tüm sekmeleri kapat", "dosyayı kaydet", "gönder tuşuna bas", "WhatsApp'tan Ahmet'e selam gönder",
+        "WhatsApp'ta Ahmet'e yarın akşam sekizde her zamanki yerde buluşalım, sen de iki kahve al ve oku yaz",
+        "Ahmet'e WhatsApp'tan eve varınca haber ver diye yaz", "WhatsApp'ta Ahmet'i bulup selam yaz", "Ahmet'e selam at",
+        "Ahmet'e yarın geliyorum diye mesaj at", "YouTube'da lofi bul", "WhatsApp'ta Ahmet'e \"ne zaman geliyorsun?\" yaz",
+        "şu yazıyı kopyalayıp not defterine yapıştır", "yeni sekme açıp github'a gir", "whatsapp'ta ahmete selam yazar mısın",
+    ] {
+        assert_eq!(s(m), "kolay", "{m}");
     }
 }
 
@@ -60,7 +83,7 @@ fn bozuk_girdi_panik_etmez() {
 fn takilan_is_devredilir() {
     let g = Gidis::default();
     assert_eq!(g.devret(), None);
-    assert!(Gidis { hata: 2, ..g }.devret().is_some());
-    assert!(Gidis { adim: 10, ..g }.devret().is_some());
-    assert_eq!(Gidis { adim: 9, hata: 1 }.devret(), None);
+    assert!(Gidis { hata: 3, ..g }.devret().is_some());
+    assert!(Gidis { adim: 16, ..g }.devret().is_some());
+    assert_eq!(Gidis { adim: 15, hata: 2 }.devret(), None);
 }

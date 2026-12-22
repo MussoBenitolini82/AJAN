@@ -23,6 +23,8 @@ use wry::WebViewExtWindows;
 
 pub(crate) const CLASS: PCWSTR = w!("Ajan.Arayuz.Cubuk");
 const MAX_TEXT: usize = 8000;
+/// Mikrofon dugmesi bundan uzun basilirsa basili tutma, kisaysa tek tik sayilir.
+const BASILI_SAYILIR: std::time::Duration = std::time::Duration::from_millis(350);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Button {
@@ -76,6 +78,8 @@ pub(crate) struct Bar {
     pressed: Cell<Option<(Button, Option<u64>)>>,
     /// Mikrofon dugmesine basilma ani (basili tutup konusma ayrimi icin).
     mic_down: Cell<Option<std::time::Instant>>,
+    /// Sayfadaki mikrofon dugmesi bu andan beri basili.
+    mic_web: Cell<Option<std::time::Instant>>,
     pointer: Pointer,
     was_empty: Cell<bool>,
     prev: Cell<Option<HWND>>,
@@ -178,9 +182,10 @@ pub(crate) fn draw(g: &Gfx, p: &Pen, t: &Theme, l: &BarLayout, k: &Look) {
     let (line, col) = match k.hover {
         Some(Button::Mode) => ("Modu değiştir: Göster (ekranda işaretle) ↔ Yap (uygula)".to_owned(), t.dim),
         Some(Button::Clear) => ("Yazıyı ve ekrandaki çizimleri temizle".to_owned(), t.dim),
-        Some(Button::Chat) if k.chat_mode => ("Sürekli dinleme açık — kapatmak için tıkla".to_owned(), t.dim),
+        Some(Button::Chat) if k.chat_mode => ("Sürekli dinleme açık (iş sürerken de “dur” diyebilirsin) — kapatmak için tıkla".to_owned(), t.dim),
         Some(Button::Chat) => ("Sürekli dinleme (eller serbest sohbet)".to_owned(), t.dim),
-        Some(Button::Mic) if listening => ("Dinlemeyi bitir".to_owned(), t.dim),
+        Some(Button::Mic) if listening && k.chat_mode => ("Bu sözü atla (sürekli dinleme açık kalır)".to_owned(), t.dim),
+        Some(Button::Mic) if listening => ("Dinlemeyi bitir ve yazıya çevir".to_owned(), t.dim),
         Some(Button::Mic) => ("Konuş (tıkla ya da basılı tut)".to_owned(), t.dim),
         Some(Button::Stop) if stopped => ("Devam et".to_owned(), t.dim),
         Some(Button::Stop) => ("Durdur (veya iki kez Esc)".to_owned(), t.dim),
@@ -199,6 +204,10 @@ fn sayfa() -> String {
     use std::hash::{BuildHasher, RandomState};
     let nonce = format!("{:016x}{:016x}", RandomState::new().hash_one(1), RandomState::new().hash_one(2));
     include_str!("skydive.html").replace("AJAN_NONCE", &nonce)
+}
+
+fn birakma_olayi(basili: std::time::Duration) -> UiEvent {
+    if basili >= BASILI_SAYILIR { UiEvent::MicHoldEnd } else { UiEvent::MicTap }
 }
 
 /// Imlecten onceki sozcugun basi (Ctrl+Geri).
@@ -248,6 +257,7 @@ impl Bar {
             hover: Cell::new(None),
             pressed: Cell::new(None),
             mic_down: Cell::new(None),
+            mic_web: Cell::new(None),
             pointer: Pointer::default(),
             was_empty: Cell::new(true),
             prev: Cell::new(None),
@@ -405,6 +415,7 @@ impl Bar {
             "status": status,
             "mode": mode,
             "chat_mode": app.chat_mode.get(),
+            "dinleme": app.dinleme.get().is_some(),
             "dark": app.theme.get().dark,
             "active_app": active_app,
             "chips": chips,
@@ -489,10 +500,13 @@ impl Bar {
             .and_then(|p| crate::dosya::ayar_oku(&p).ok())
             .unwrap_or_default();
         obj.entry("saglayici").or_insert_with(|| serde_json::json!("claude"));
+        obj.entry("claude_hizli").or_insert_with(|| serde_json::json!("claude-sonnet-5-6"));
+        obj.entry("claude_guclu").or_insert_with(|| serde_json::json!("claude-opus-5-6"));
         obj.entry("claude_acik_tut").or_insert_with(|| serde_json::json!(true));
         obj.entry("sohbet_modu").or_insert_with(|| serde_json::json!(false));
         obj.entry("uyandirma").or_insert(serde_json::Value::Null);
-        obj.entry("ollama_model").or_insert_with(|| serde_json::json!("qwen3:8b"));
+        obj.entry("ollama_model").or_insert_with(|| serde_json::json!("qwen3:4b"));
+        obj.entry("onaysiz_calis").or_insert_with(|| serde_json::json!(false));
         let val = serde_json::Value::Object(obj);
         let _ = web.view.evaluate_script(&format!("window.ajanSettings && window.ajanSettings({val});"));
     }
@@ -536,8 +550,13 @@ impl Bar {
                 }
                 "chat_toggle" => app.emit(UiEvent::ChatModeToggle),
                 "mic_toggle" => app.emit(UiEvent::MicToggle),
-                "mic_hold_start" => app.emit(UiEvent::MicHoldStart),
-                "mic_hold_end" => app.emit(UiEvent::MicHoldEnd),
+                "mic_hold_start" => {
+                    self.mic_web.set(Some(std::time::Instant::now()));
+                    app.emit(UiEvent::MicHoldStart);
+                }
+                // `mic_yokla` birakmayi once gorduyse ikinci kez bildirilmez.
+                "mic_hold_end" if self.mic_web.take().is_some() => app.emit(UiEvent::MicHoldEnd),
+                "mic_tap" if self.mic_web.take().is_some() => app.emit(UiEvent::MicTap),
                 "stop" => app.request_stop(),
                 "resume" => app.request_resume(recent_physical()),
                 "clear_overlay" => app.overlay.borrow_mut().clear(),
@@ -596,6 +615,47 @@ impl Bar {
                 _ => {}
             }
         }
+    }
+
+    /// Sayfa dugmenin birakildigini gormeyebilir (odak baska pencereye gecti, sayfa askida). Basili
+    /// tutma suruyorsa true.
+    pub(crate) fn mic_yokla(&self, app: &App) -> bool {
+        let Some(bas) = self.mic_web.get() else { return false };
+        // Tuslari yer degistirmis farede sol tus fiziksel sag tustur.
+        let basili = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0);
+        if basili || bas.elapsed() < std::time::Duration::from_millis(100) {
+            return true;
+        }
+        self.mic_web.set(None);
+        app.emit(birakma_olayi(bas.elapsed()));
+        false
+    }
+
+    /// Dinleme gostergesi; gizliyken sayfaya hicbir sey gonderilmez (gorununce `sync_web` duzeltir).
+    pub(crate) fn dinleme_yansit(&self, d: Option<(u32, f32)>, saniye_degisti: bool) {
+        if !self.visible.get() {
+            return;
+        }
+        let Some(ref web) = *self.web.borrow() else {
+            if saniye_degisti {
+                redraw(self.hwnd);
+            }
+            return;
+        };
+        let _ = web.view.evaluate_script(&match d {
+            Some((sn, seviye)) => format!("window.ajanDinleme && window.ajanDinleme({sn},{seviye:.2});"),
+            None => "window.ajanDinleme && window.ajanDinleme(null);".to_owned(),
+        });
+    }
+
+    pub(crate) fn push_onizleme(&self, metin: &str) {
+        if !self.visible.get() {
+            return;
+        }
+        let Some(ref web) = *self.web.borrow() else { return };
+        let _ = web
+            .view
+            .evaluate_script(&format!("window.ajanOnizleme && window.ajanOnizleme({});", serde_json::json!(metin)));
     }
 
     pub(crate) fn rect(&self) -> Rect {
@@ -897,9 +957,7 @@ impl Bar {
             let _ = ReleaseCapture();
         }
         if let Some(bas) = mic_down {
-            if bas.elapsed() >= std::time::Duration::from_millis(350) {
-                app.emit(UiEvent::MicHoldEnd);
-            }
+            app.emit(birakma_olayi(bas.elapsed()));
             return;
         }
         let Some((which, seq)) = pressed.filter(|(b, _)| self.hit(x, y) == Some(*b)) else { return };
@@ -946,7 +1004,10 @@ impl Bar {
         match msg {
             WM_PAINT => {
                 let (t, l) = (app.theme.get(), self.layout.get());
-                let note = app.note.borrow().clone();
+                let note = match app.dinleme.get() {
+                    Some((sn, _)) if sn > 0 => format!("Dinliyorum · {}:{:02}", sn / 60, sn % 60),
+                    _ => app.note.borrow().clone(),
+                };
                 let look = Look {
                     status: app.view(),
                     mode: app.mode.get(),
@@ -1022,9 +1083,7 @@ impl Bar {
             WM_CAPTURECHANGED => {
                 self.pressed.set(None);
                 if let Some(bas) = self.mic_down.take() {
-                    if bas.elapsed() >= std::time::Duration::from_millis(350) {
-                        app.emit(UiEvent::MicHoldEnd);
-                    }
+                    app.emit(birakma_olayi(bas.elapsed()));
                 }
             }
             WM_ENTERIDLE | WM_MENUSELECT => {
@@ -1216,6 +1275,120 @@ if (yol !== "C:\\O&#39;Brien &amp; co\\a.txt") { console.log("yol: " + yol); pro
         let betik = format!("function renderMd{islev}\n}}\n{dene}");
         let Ok(o) = std::process::Command::new("node").args(["-e", &betik]).output() else { return };
         assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+    /// Sayfanin betigi sahte bir belgeyle bastan sona calisir; node yoksa atlanir.
+    #[test]
+    fn dinleme_gostergesi_canli_ve_temizlenir() {
+        let s = include_str!("skydive.html").replace("\r\n", "\n");
+        let betik = s.split("<script nonce=\"AJAN_NONCE\">").nth(1).and_then(|k| k.split("</script>").next()).unwrap();
+        let on = r#"
+const olaylar = {}, giden = [];
+class Oge {
+  constructor(id) { this.id = id; this.s = new Set(); this.cocuk = []; this.style = { d: {}, setProperty(k, v) { this.d[k] = v; } };
+    this.textContent = ""; this.value = ""; this.dataset = {}; this.dinle = {}; this.scrollHeight = 32; this.parent = null;
+    const s = this.s;
+    this.classList = { add: (c) => s.add(c), remove: (c) => s.delete(c), contains: (c) => s.has(c),
+      toggle: (c, v) => { const y = v === undefined ? !s.has(c) : v; if (y) s.add(c); else s.delete(c); return y; } }; }
+  set className(v) { this.s.clear(); v.split(/\s+/).filter(Boolean).forEach((c) => this.s.add(c)); }
+  get className() { return [...this.s].join(" "); }
+  set innerHTML(v) { this.html = v; this.cocuk = v.includes("pulse-dot") ? [new Oge(), new Oge()] : []; }
+  get lastChild() { return this.cocuk[this.cocuk.length - 1]; }
+  get lastElementChild() { return this.lastChild; }
+  append(...a) { a.forEach((x) => this.appendChild(x)); }
+  appendChild(x) { x.parent = this; this.cocuk.push(x); return x; }
+  remove() { if (this.parent) this.parent.cocuk = this.parent.cocuk.filter((x) => x !== this); }
+  querySelector(q) { const c = q.split(".").filter(Boolean); return this.cocuk.find((x) => c.every((k) => x.s.has(k))) || null; }
+  querySelectorAll() { return []; }
+  addEventListener(t, f) { this.dinle[t] = f; }
+  setAttribute() {} getAttribute() { return null; } closest() { return null; } focus() {}
+}
+const ogeler = {};
+var document = { getElementById: (i) => (ogeler[i] ||= new Oge(i)), createElement: () => new Oge(), querySelectorAll: () => [],
+  documentElement: new Oge() };
+let kare = [];
+var requestAnimationFrame = (f) => (kare.push(f), kare.length), cancelAnimationFrame = (i) => { kare[i - 1] = () => {}; };
+const kareyiCiz = () => { const k = kare; kare = []; k.forEach((f) => f()); };
+var window = { ipc: { postMessage: (m) => giden.push(JSON.parse(m)) }, addEventListener: (t, f) => { olaylar[t] = f; } };
+let an = 1000; Date.now = () => an;
+"#;
+        let son = r#"
+const E = (k, m) => { if (!k) { console.log("HATA: " + m); process.exit(1); } };
+const el = (i) => document.getElementById(i);
+const gonderilen = () => giden.splice(0).map((g) => g.type);
+const durum = (s) => window.ajanState(Object.assign({ status: "listening", dinleme: true }, s));
+const balon = () => el("miniBubble").classList.contains("open");
+window.ajanState({ status: "ready", dinleme: false });
+
+// Kisa tik ve basili tutma ayri olay gonderir; dinlerken tiklamak yalniz mic_toggle.
+for (const d of ["btnMiniMic", "btnMic"]) {
+  const bas = () => el(d).dinle.mousedown({ button: 0, stopPropagation() {} });
+  gonderilen();
+  bas(); an += 100; olaylar.mouseup({});
+  E(gonderilen().join() === "mic_hold_start,mic_tap", d + " tik");
+  bas(); an += 900; olaylar.mouseup({}); olaylar.mouseup({});
+  E(gonderilen().join() === "mic_hold_start,mic_hold_end", d + " basili");
+  durum(); bas(); an += 900; olaylar.mouseup({});
+  E(gonderilen().join() === "mic_toggle", d + " dinlerken");
+  window.ajanState({ status: "ready", dinleme: false });
+}
+
+window.ajanSay("Dinliyorum…", false); kareyiCiz(); kareyiCiz(); durum(); gonderilen();
+window.ajanDinleme(0, 0.1);
+E(el("miniLabel").textContent === "Dinliyorum…", "konusmadan once");
+window.ajanDinleme(7, 0.42);
+E(el("miniLabel").textContent === "0:07" && el("barSure").textContent === "0:07", "sure " + el("miniLabel").textContent);
+E(el("miniWave").style.d["--sev"] === "0.42" && el("wave").style.d["--sev"] === "0.42", "seviye");
+window.ajanDinleme(67, 0.9); durum();
+E(el("miniLabel").textContent === "1:07", "durum yenilenince sure silinmez");
+E(!giden.length && balon(), "gosterge pencereyi boyutlandirmaz");
+
+window.ajanOnizleme("bir <b>iki</b>"); kareyiCiz();
+E(el("miniBubbleTxt").textContent === "bir <b>iki</b>", "onizleme duz metin");
+window.ajanOnizleme("sözcük ".repeat(60)); kareyiCiz();
+E(el("miniBubbleTxt").textContent.length < 170 && el("miniBubbleTxt").textContent.startsWith("…"), "onizleme kuyrugu");
+window.ajanDinleme(null);
+E(el("miniLabel").textContent === "Dinliyorum…" && !el("miniWave").classList.contains("on"), "bitince temiz");
+E(!balon() && !el("msgs").querySelector(".msg.status"), "onizleme kalmaz");
+window.ajanOnizleme("geç gelen"); kareyiCiz();
+E(!balon(), "gec onizleme gorunmez");
+
+// Ardindan durum yazisi geldiyse balon kapanip acilmaz.
+window.ajanDinleme(3, 0.5); window.ajanOnizleme("ara metin"); kareyiCiz(); gonderilen();
+window.ajanSay("Yazıya çevriliyor…", false); window.ajanDinleme(null); kareyiCiz(); kareyiCiz();
+E(balon() && el("miniBubbleTxt").textContent === "Yazıya çevriliyor…" && !giden.length, "titreme");
+
+// Bitis iletisi kaybolsa da (cubuk gizliydi) durum temizler; kapatilan balonu onizleme acmaz.
+window.ajanDinleme(3, 0.5); el("btnMiniBubbleClose").dinle.click({ stopPropagation() {} });
+window.ajanOnizleme("yeni"); kareyiCiz(); E(!balon(), "kapatilan balon");
+window.ajanState({ status: "ready", dinleme: false });
+E(el("miniLabel").textContent === "Ajan" && !el("wave").classList.contains("canli"), "gizliyken biten dinleme");
+
+// Konusulmadan kapatilan dinleme yazisiyla birlikte kalkar; suren isin durum yazisina dokunulmaz.
+window.ajanSay("Dinliyorum…", false); kareyiCiz(); kareyiCiz(); durum(); E(balon(), "dinliyorum balonu");
+window.ajanState({ status: "ready", dinleme: false });
+E(!balon() && !el("msgs").querySelector(".msg.status"), "sessiz kapanis");
+window.ajanSay("Dosya açılıyor…", false); kareyiCiz(); kareyiCiz(); durum(); gonderilen();
+window.ajanState({ status: "working", dinleme: false, chat_mode: true });
+E(balon() && el("miniBubbleTxt").textContent === "Dosya açılıyor…" && !giden.length, "is yazisi kalir");
+E(el("miniLabel").textContent === "Çalışıyor…" && el("btnMiniChat").title.includes("dur"), "is surerken dinleme");
+
+// Ipuclari dugmenin yaptigini soyler.
+E(el("btnMic").title.startsWith("Konuş"), "konus ipucu");
+durum({ chat_mode: false }); E(el("btnMiniMic").title.includes("yazıya çevir"), "bitir ipucu");
+durum({ chat_mode: true }); E(el("btnMic").title.includes("atla"), "atla ipucu");
+"#;
+        let yol = std::env::temp_dir().join(format!("ajan-sayfa-{}.js", std::process::id()));
+        std::fs::write(&yol, format!("{on}\n{betik}\n{son}")).unwrap();
+        let o = std::process::Command::new("node").arg(&yol).output();
+        let _ = std::fs::remove_file(&yol);
+        let Ok(o) = o else { return };
+        assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+    #[test]
+    fn kisa_basis_tik_uzun_basis_basili_tutma() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(birakma_olayi(ms(349)), UiEvent::MicTap);
+        assert_eq!(birakma_olayi(ms(350)), UiEvent::MicHoldEnd);
     }
     #[test]
     fn yapistirma_tek_satir() {

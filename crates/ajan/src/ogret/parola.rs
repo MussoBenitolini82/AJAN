@@ -37,7 +37,7 @@ pub fn tarayici_mi(exe: &str) -> bool {
 /// `@`, bosluk, denetim karakteri, ters bolu veya gecersiz host iceren her sey reddedilir.
 pub fn https_site(url: &str) -> Option<String> {
     let s = url.trim();
-    if s.len() < 9 || !s[..8].eq_ignore_ascii_case("https://") {
+    if s.len() < 9 || !s.get(..8).is_some_and(|b| b.eq_ignore_ascii_case("https://")) {
         return None;
     }
     let kalan = &s[8..];
@@ -96,14 +96,7 @@ pub fn yasak_parola_yeri(w: &WindowInfo, e: &Element, site: Option<&str>) -> boo
     }
     if let Some(s) = site {
         let host = s.split(':').next().unwrap_or(s);
-        let parcalar: Vec<&str> = host.split(['.', '-']).filter(|x| !x.is_empty()).collect();
-        const BANKA_ALAN: &[&str] = &[
-            "bank", "banka", "garanti", "ziraat", "isbank", "akbank", "yapikredi", "halkbank",
-            "vakifbank", "denizbank", "finansbank", "qnb", "enpara", "kuveytturk", "papara",
-            "iyzico", "paytr", "paypal", "stripe", "checkout", "odeme", "payment", "3dsecure",
-            "binance", "btcturk", "paribu", "coinbase",
-        ];
-        if parcalar.iter().any(|p| BANKA_ALAN.contains(p)) {
+        if guvenlik::is_banking_host(host) {
             return true;
         }
     }
@@ -204,6 +197,30 @@ mod tests {
         assert!(yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("Kart PIN"), Some("example.com")));
         assert!(!yasak_parola_yeri(&win("chrome.exe", "Sign in"), &el("Password"), Some("github.com")));
         assert!(!yasak_parola_yeri(&win("uygulama.exe", "Giriş"), &el("Parola"), None));
+    }
+
+    #[test]
+    fn gercek_banka_alan_adlari_yasak_masum_adlar_serbest() {
+        let yasak = |site: &str| yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("Parola"), Some(site));
+        for site in [
+            "sube.garantibbva.com.tr", "www.garantibbva.com.tr", "ziraatbank.com.tr", "bireysel.ziraatbank.com.tr",
+            "isbank.com.tr", "www.isbank.com.tr", "qnb.com.tr", "internetsubesi.qnb.com.tr", "qnbfinansbank.com",
+            "teb.com.tr", "www.cepteteb.com.tr", "ing.com.tr", "ingbank.com.tr", "akbank.com", "halkbank.com.tr",
+            "vakifbank.com.tr", "internetsube.yapikredi.com.tr", "kuveytturk.com.tr", "sekerbank.com.tr",
+            "odeabank.com.tr", "fibabanka.com.tr", "hsbc.com.tr", "ziraatkatilim.com.tr", "vakifkatilim.com.tr",
+            "albaraka.com.tr", "turkiyefinans.com.tr", "bankofamerica.com", "deutsche-bank.de", "fake.bank",
+            "bankabilgi.com", "guvenliodeme.com", "odemesayfasi.com", "securepayment.com", "enpara.com:8443",
+            "SUBE.GarantiBBVA.com.tr", "databankbank.com",
+        ] {
+            assert!(yasak(site), "{site}");
+        }
+        for site in [
+            "shopping.com", "databank.com", "powerbankshop.com", "kanbankit.com", "burbank.gov", "github.com",
+            "tebrikler.com", "learning.com", "garantiliurun.com", "paparazzi.com", "accounts.google.com",
+            "trendyol.com", "obs.universite.edu.tr", "stripes.com", "display.com", "cardiff.ac.uk", "modem.com",
+        ] {
+            assert!(!yasak(site), "{site}");
+        }
     }
 
     #[test]

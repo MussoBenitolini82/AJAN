@@ -38,6 +38,7 @@ AJAN ÖZELLİKLERİ: <istek> aşağıdakilerden biriyle tam karşılanıyorsa ar
 /tablo: ekrandaki tabloyu, listeyi ya da faturayı Excel dosyasına aktarır; /tablo kirp: ekrandan seçilen bölgeyi
 /bakim (değer yazma): bilgisayar neden yavaş; /bakim disk C: : diski ne dolduruyor; /bakim temizle: eski geçici dosyalar
 /sekmeler: tarayıcıda açık sekmeleri listeler
+/tarayici: Ajan'ın kendi ayrı tarayıcı penceresini açar (değer yazma); /tarayici kapat
 /sistem: ısınma, sıcaklık, işlemci, bellek, pil; /vram: ekran kartı belleği; /vram bosalt: boşaltır
 Biri tam uymuyorsa bu listeyi yok say, işi her zamanki gibi yap.
 ";
@@ -51,6 +52,9 @@ pub fn izin(komut: &str, istek: &str) -> Izin {
         // `/ciz` cizmeden once kendisi sorar.
         "/kasa" | "/ara" | "/not" | "/ciz" | "/sabah" | "/sistem" | "/oku" | "/cevir" | "/ozetle" | "/acikla" => Izin::Dogrudan,
         "/ayarlar" | "/gecmis" | "/tema" | "/sekmeler" => Izin::Dogrudan,
+        "/tarayici" if f.is_empty() => Izin::Dogrudan,
+        // Kapatmak yarim doldurulmus formu siler.
+        "/tarayici" => Izin::Onay,
         // Tasimadan once planini gosterip kendisi sorar.
         "/duzenle" if ilk == "sor" => Izin::Dogrudan,
         // Hepsi dokunmadan once planini gosterip kendisi sorar.
@@ -172,6 +176,9 @@ fn sabit(t: &str) -> Option<&'static str> {
         "goster moduna gec" | "gosterme moduna gec" => "/goster",
         "yap moduna gec" | "yapma moduna gec" => "/yap",
         "acik sekmelerim" | "acik sekmeleri goster" | "acik sekmelerimi goster" | "sekmeleri listele" | "sekmelerimi listele" => "/sekmeler",
+        // "Ajan" sozcugu bastan atilir: "Ajan tarayıcısını aç".
+        "tarayicisini ac" | "ajanin tarayicisini ac" | "kendi tarayicini ac" | "tarayicisini goster" => "/tarayici",
+        "tarayicisini kapat" | "ajanin tarayicisini kapat" | "kendi tarayicini kapat" => "/tarayici kapat",
         "neler yaptin" | "son yaptiklarin" | "son yaptiklarini goster" | "bugun neler yaptin" => "/zaman",
         "son duzenlemeyi geri al" | "klasor duzenlemeyi geri al" | "klasor duzenlemesini geri al" => "/geri",
         "dosyalarimi indeksle" | "dosyalari indeksle" | "arama kaydini yenile" => "/indeksle",
@@ -425,6 +432,9 @@ mod tests {
             ("ekrandaki tabloyu excel'e aktar", "/tablo"),
             ("bilgisayarım neden yavaş?", "/bakim"),
             ("ajan ayarlarını aç", "/ayarlar"),
+            ("Ajan tarayıcısını aç", "/tarayici"),
+            ("ajanın tarayıcısını açar mısın?", "/tarayici"),
+            ("Ajan tarayıcısını kapat", "/tarayici kapat"),
             ("geçmişi göster", "/gecmis"),
             ("Koyu temaya geç", "/tema koyu"),
             ("açık tema yap", "/tema acik"),
@@ -448,7 +458,7 @@ mod tests {
     #[test]
     fn baska_isler_modele_ya_da_aninda_komuta_kalir() {
         for m in ["Ahmet'e 12.50 lira borcu hatırlat", "3.15 sürümünü hatırlat",
-            "chrome'u aç", "müziği durdur", "not defterini aç", "notlarımı aç", "notlarıma şunu ekle süt", "bunu özetle", "bu sayfayı özetle",
+            "chrome'u aç", "tarayıcıyı aç", "Ajan tarayıcısında github.com'u aç", "müziği durdur", "not defterini aç", "notlarımı aç", "notlarıma şunu ekle süt", "bunu özetle", "bu sayfayı özetle",
             "yarın dersi hatırlat", "akşam 18:30'da ilacı hatırlat", "1 saat 20 dakika sonra çayı hatırlat", "0 dk sonra mola hatırlat",
             "bana bunu hatırlat", "şarkı bitince kapat", "bilgisayarı kapat", "bilgisayarı uyut", "pencereyi kapat", "ekrana ok çiz",
             "paint'te 2 kutu çiz", "kedi çiz", "google'da lineer özet dosyasını ara", "bu dosyayı bul", "kargom ne zaman gelecek", "sınav",
@@ -467,7 +477,7 @@ mod tests {
         for (k, b) in [
             ("/kasa lineer finali", Dogrudan), ("/kasa", Yok), ("/hatirlat 25 dk mola", Dogrudan), ("/hatirlat temizle", Onay),
             ("/bekle indirme bitince haber ver", Dogrudan), ("/bekle indirme bitince uyut", Onay), ("/bekle x kapanınca bilgisayarı KAPAT", Onay),
-            ("/ders", Onay), ("/vram", Dogrudan), ("/vram bosalt", Onay), ("/calis sil lineer", Onay), ("/calis lineer 5", Dogrudan),
+            ("/ders", Onay), ("/tarayici", Dogrudan), ("/tarayici kapat", Onay), ("/vram", Dogrudan), ("/vram bosalt", Onay), ("/calis sil lineer", Onay), ("/calis lineer 5", Dogrudan),
             ("/sayfa https://a.com/x", Dogrudan), ("/sayfa https://kotu.com/?q=gizli", Onay), ("/sayfa", Yok), ("/baslangic ac", Yok),
             ("/makro x", Yok), ("/duzenle C:\\x", Yok), ("/duzenle geri-al", Yok), ("/duzenle sor indirilenler", Dogrudan), ("/ayarlar", Dogrudan), ("/gorsel png a.jpg", Onay), ("/yap", Yok), ("/beceri ekle x", Yok), ("/yok", Yok), ("rm -rf", Yok), ("", Yok),
         ] {

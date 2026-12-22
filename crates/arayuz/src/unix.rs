@@ -105,6 +105,9 @@ impl Ui {
         *self.0.mode.lock().unwrap_or_else(|e| e.into_inner()) = m;
     }
 
+    pub fn dinleme_goster(&self, _sure: Duration, _seviye: f32) {}
+    pub fn dinleme_bitti(&self) {}
+    pub fn onizleme(&self, _metin: &str) {}
     pub fn set_chat_mode(&self, _on: bool) {}
     pub fn set_hotkey(&self, _combo: Option<&str>) {}
     pub fn hotkey_error(&self) -> Option<String> {
@@ -119,6 +122,10 @@ impl Ui {
     pub fn show_target(&self, _at: impl Into<Mark>, _label: &str) -> Duration {
         Duration::ZERO
     }
+    pub fn show_step(&self, _at: Option<ortak::Rect>, _label: &str, _click: bool) -> Duration {
+        Duration::ZERO
+    }
+    pub fn end_step(&self) {}
     pub fn show_numbers(&self, _elements: &[Element]) {}
     pub fn hide_numbers(&self) {}
     pub fn draw(&self, _shapes: Vec<Shape>) {}

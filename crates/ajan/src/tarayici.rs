@@ -1,7 +1,16 @@
 //! NOCA Browser Controller (CDP) ilhamiyla:
 //! Chrome/Edge yerel Chrome DevTools Protocol (127.0.0.1:9222) aciksa sekmeleri aninda listeler;
 //! kapaliysa acik tarayici pencerelerini UIA/Win32 uzerinden raporlar.
+//! Bu yol yalniz okur. Ajan'in kendi profiliyle acilan ayri tarayicisi alt modullerdedir.
+mod alan;
+mod cdp;
+mod surec;
+mod surucu;
+
+pub use surucu::AjanTarayici;
+
 use motor::Engine;
+use ortak::{Error, GuardState, Mode, StopToken};
 use serde_json::Value;
 use std::net::TcpStream;
 use std::time::Duration;
@@ -47,7 +56,59 @@ fn coz_cdp_json(bayt: &[u8]) -> Option<Vec<Sekme>> {
     Some(sekmeler)
 }
 
+/// `/tarayici`: Ajan'in ayri penceresini acar; `/tarayici kapat` kapatir.
+pub fn komut_isle(engine: &Engine, arg: &str, stop: &StopToken) -> String {
+    let Some(t) = engine.tarayici() else { return "Ajan tarayıcısı bu kurulumda yok.".into() };
+    match guvenlik::fold(arg).as_str() {
+        "kapat" => return if t.kapat() { "Ajan tarayıcısı kapandı.".into() } else { "Ajan tarayıcısı zaten kapalı.".into() },
+        "" | "ac" => {}
+        _ => return "Kullanım: `/tarayici` açar, `/tarayici kapat` kapatır.".into(),
+    }
+    match engine.mode() {
+        Mode::DryRun => return "Deneme modu, tarayıcı açılmadı.".into(),
+        _ if engine.status().only_app.is_some() => return "Yalnız seçili uygulama kullanılabilir; tarayıcı açılmadı.".into(),
+        _ => {}
+    }
+    let kes = || match stop.state() {
+        GuardState::Stopped => Err(Error::Stopped),
+        _ => Ok(()),
+    };
+    match t.goster(&kes) {
+        Ok(()) => "Ajan tarayıcısı açık. Bu, günlük tarayıcından ayrı bir penceredir: sitelere burada bir kez kendin giriş yap, \
+                   parola, kart ve kod alanlarına ben dokunmam. Sonra “Ajan tarayıcısında … yap” diye isteyebilirsin."
+            .into(),
+        Err(Error::Stopped) => "Durduruldu.".into(),
+        Err(Error::Blocked(s) | Error::Os(s) | Error::NotFound(s)) => format!("Ajan tarayıcısı açılamadı: {s}"),
+        Err(e) => format!("Ajan tarayıcısı açılamadı: {e}"),
+    }
+}
+
+/// Isteme yalniz gerektiginde eklenir: istek Ajan tarayicisini aniyorsa ya da pencere aciksa.
+pub fn istem_notu(engine: &Engine, istek: &str) -> Option<&'static str> {
+    (anildi_mi(istek) || engine.tarayici().is_some_and(|t| t.acik())).then_some(
+        "Ajan'ın ayrı tarayıcı penceresi: istek \"Ajan tarayıcısında\" diyorsa ya da o pencerede süren işe aitse yalnız `tarayici` aracını kullan (ac/bak → sayfa_id ve no ile tikla/yaz).\n\
+         Günlük tarayıcıdaki ve belirsiz işler öbür araçlarla yapılır. Parola, kart ve kod alanını kullanıcı doldurur; giriş gerekiyorsa ona söyle.\n",
+    )
+}
+
+fn anildi_mi(istek: &str) -> bool {
+    let f = guvenlik::fold(istek);
+    ["ajan tarayicisi", "ajanin tarayicisi", "kendi tarayicin"].iter().any(|s| f.contains(s))
+}
+
+/// Ajan'in kendi penceresindeki sekmeler; kapaliysa bos.
+fn ajan_sekmeleri(engine: &Engine) -> String {
+    let Some(t) = engine.tarayici().filter(|t| t.acik()) else { return String::new() };
+    let Ok(v) = t.sekmeler(&|| Ok(())) else { return String::new() };
+    let satir = |s: &motor::dis::Sekme| format!("- **{}. {}** — {}\n", s.no, s.baslik, s.adres);
+    format!("\n\n**Ajan tarayıcısı ({} sekme):**\n{}", v.len(), v.iter().take(15).map(satir).collect::<String>())
+}
+
 pub fn sekmeler_ozet(engine: &Engine) -> String {
+    format!("{}{}", gunluk_sekmeler(engine), ajan_sekmeleri(engine)).trim_end().to_string()
+}
+
+fn gunluk_sekmeler(engine: &Engine) -> String {
     if let Some(sekmeler) = cdp_sekmeler() {
         if sekmeler.is_empty() {
             return "Tarayıcı CDP bağlı ama açık sayfa sekmesi yok.".into();
@@ -83,6 +144,25 @@ pub fn sekmeler_ozet(engine: &Engine) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ajan_tarayicisi_istegi_aninda_komuta_kapilmaz() {
+        for m in ["Ajan tarayıcısını aç", "Ajan tarayıcısında github.com'u aç", "Ajan tarayıcısında haberleri aç", "Ajan tarayıcısında yukarı kaydır"] {
+            assert!(crate::aninda::sinifla(m).is_none(), "{m}");
+            assert!(crate::aninda::onden_acilacak(m).is_none(), "{m}");
+            assert_eq!(komut::Parser::new().parse(m, 0), komut::Parsed::NotInstant, "{m}");
+        }
+    }
+
+    #[test]
+    fn istem_notu_yalniz_ajan_tarayicisi_anilinca() {
+        for m in ["Ajan tarayıcısında siparişlerime bak", "ajanın tarayıcısında ara", "kendi tarayıcında aç"] {
+            assert!(anildi_mi(m), "{m}");
+        }
+        for m in ["Ajan, tarayıcıda açık sekmede gönder'e tıkla", "tarayıcıyı aç", "chrome'da ara", "ajandamı aç"] {
+            assert!(!anildi_mi(m), "{m}");
+        }
+    }
 
     #[test]
     fn cdp_json_ayiklanir() {

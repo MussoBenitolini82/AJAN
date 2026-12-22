@@ -1,4 +1,4 @@
-//! windows() ve list() sureleri. Yalniz sayi ve sure yazar; ad, baslik, deger yazmaz.
+//! windows() ve list() sureleri; `ogeler_olc whatsapp` one getirmeden o uygulamayi olcer. Yalniz sayi ve sure yazar; ad, baslik, deger yazmaz.
 use ogeler::{UiaElements, WinDesktop};
 use ortak::{Desktop, Elements};
 use std::time::{Duration, Instant};
@@ -26,10 +26,21 @@ fn main() {
     yaz("windows()", sureler);
     println!("pencere sayisi: {sayi}");
 
-    let Ok(Some(w)) = d.foreground() else {
-        println!("on planda pencere yok");
+    let hedef = match std::env::args().nth(1) {
+        Some(exe) => d.windows().ok().and_then(|v| v.into_iter().find(|w| w.exe.contains(&exe))),
+        None => d.foreground().ok().flatten(),
+    };
+    let Some(w) = hedef else {
+        println!("olculecek pencere yok");
         return;
     };
+    // Motorun izledigi sira: kisa deneme, olmazsa uzun; sonra yine kisa.
+    for ms in [250, 1000, 250] {
+        let t = Instant::now();
+        let r = u.list(&w, 150, Duration::from_millis(ms));
+        let sonuc = r.map_or_else(|e| format!("{e}"), |v| format!("{} oge", v.len()));
+        println!("list({ms} ms): {sonuc}, {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    }
     let bas = Instant::now();
     let (mut sureler, mut hata, mut oge, mut son) = (Vec::new(), 0, 0, None);
     while sureler.len() + hata < 40 && bas.elapsed() < Duration::from_secs(8) {

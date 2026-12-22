@@ -70,6 +70,9 @@ pub(crate) fn last_err(what: &str) -> Error {
 /// Durdurma ve onay iptali bu aralikla yoklanir.
 #[cfg(windows)]
 const POLL: Duration = Duration::from_millis(25);
+/// Gizlenen pencerenin ekrandan silinmesi: iki kare.
+#[cfg(windows)]
+const HIDE_WAIT: Duration = Duration::from_millis(35);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiEvent {
@@ -79,8 +82,11 @@ pub enum UiEvent {
     /// Yalniz fiziksel girdiyle. `resume_by_user` cagrisi dinleyene aittir.
     ResumeByUser,
     MicToggle,
-    /// Mikrofon dugmesine basildi (basili tutup konusma veya tek tik baslangici).
+    /// Mikrofon dugmesine basildi (basili tutup konusma veya tek tik baslangici). Ardindan hep tek bir
+    /// `MicTap` ya da `MicHoldEnd` gelir.
     MicHoldStart,
+    /// Basis kisa surdu: dinleme surer, konusma bitince kendiliginden biter.
+    MicTap,
     /// Mikrofon dugmesi basili tutulduktan sonra birakildi; kaydi hemen bitirip yaziya cevirir.
     MicHoldEnd,
     /// Tepsi menusunden surekli dinleme (sohbet modu) ac/kapa.
@@ -143,6 +149,12 @@ pub enum Shape {
 pub enum Mark {
     Rect(Rect),
     Point(i32, i32),
+    /// Suren adim: `Hide` gelene dek kalir. Yeri yoksa etiket birincil ekranin ustunde durur.
+    Step(Option<Rect>),
+    /// `Step` gibi; imlec varinca basma hareketi yapar.
+    Click(Rect),
+    /// Suren adimi kaldirir; goz secebilsin diye en az kisa bir sure gorunmus olur.
+    Hide,
 }
 impl From<Rect> for Mark {
     fn from(r: Rect) -> Self {
@@ -183,7 +195,7 @@ impl Default for UiConfig {
         let place = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Ajan").join("cubuk.txt"));
         Self {
             hotkey: Some("ctrl+alt+space".into()),
-            pointer_ms: 120,
+            pointer_ms: 420,
             place_file: place,
             tray: true,
             autostart_args: String::new(),
@@ -212,6 +224,8 @@ struct Inner {
     ids: AtomicU64,
     stop: StopToken,
     pointer_ms: u32,
+    /// Gostergenin son hedefi: yolun suresi buradan bulunur.
+    pointer_at: Mutex<Option<(i32, i32)>>,
     report: Arc<Mutex<Report>>,
 }
 #[cfg(windows)]
@@ -276,6 +290,7 @@ impl Ui {
             ids: AtomicU64::new(1),
             stop,
             pointer_ms,
+            pointer_at: Mutex::new(None),
             report,
         })))
     }
@@ -305,6 +320,17 @@ impl Ui {
     /// Sonucu gosterir: cubuk gizliyse odak almadan acilir. Model calisirken kullanma; cubuk tiklamalarin onune gecer.
     pub fn notify(&self, text: &str) {
         self.0.send(Cmd::Notify(text.to_owned()));
+    }
+    /// Dinlerken gecen sure ve ses duzeyi (0-1); odak almaz, cubugu acmaz. `dinleme_bitti` ile kalkar.
+    pub fn dinleme_goster(&self, sure: Duration, seviye: f32) {
+        self.0.send(Cmd::Dinleme(Some((sure.as_secs() as u32, seviye))));
+    }
+    pub fn dinleme_bitti(&self) {
+        self.0.send(Cmd::Dinleme(None));
+    }
+    /// Konusma surerken gecici metin; yalniz `dinleme_goster` ile `dinleme_bitti` arasinda gorunur.
+    pub fn onizleme(&self, metin: &str) {
+        self.0.send(Cmd::Onizleme(metin.to_owned()));
     }
     pub fn set_mode(&self, m: Mode) {
         self.0.send(Cmd::Mode(m));
@@ -338,8 +364,28 @@ impl Ui {
 
     /// Hedefi gosterir ve hemen doner. Donen sure: eylemden once beklenmesi onerilen sure.
     pub fn show_target(&self, at: impl Into<Mark>, label: &str) -> Duration {
-        let sent = self.0.send(Cmd::Target(at.into(), label.to_owned()));
-        Duration::from_millis(if sent { self.0.pointer_ms.into() } else { 0 })
+        let m = at.into();
+        let to = match m {
+            Mark::Rect(r) | Mark::Click(r) | Mark::Step(Some(r)) => Some(r.center()),
+            Mark::Point(x, y) => Some((x, y)),
+            Mark::Step(None) | Mark::Hide => None,
+        };
+        let travel = to.map_or(0, |to| {
+            let from = self.0.pointer_at.lock().unwrap_or_else(|e| e.into_inner()).replace(to);
+            yerlesim::glide_ms(from.unwrap_or_else(cizim::cursor), to).min(self.0.pointer_ms)
+        });
+        let sent = self.0.send(Cmd::Target(m, label.to_owned(), travel));
+        Duration::from_millis(if sent { travel.into() } else { 0 })
+    }
+    /// Yapilan adimi `end_step`e dek gosterir ve hemen doner. Donen sure: imlecin hedefe varmasi.
+    pub fn show_step(&self, at: Option<Rect>, label: &str, click: bool) -> Duration {
+        self.show_target(at.filter(|_| click).map_or(Mark::Step(at), Mark::Click), label)
+    }
+    /// Pencereler goruntuden dislanamiyorsa sonraki yakalamaya girmesin diye kalkmasini bekler.
+    pub fn end_step(&self) {
+        if self.0.send(Cmd::Target(Mark::Hide, String::new(), 0)) && !self.capture_excluded() {
+            std::thread::sleep(HIDE_WAIT);
+        }
     }
     pub fn show_numbers(&self, elements: &[Element]) {
         self.0.send(Cmd::Numbers(elements.iter().map(|e| (e.no, e.rect)).collect()));

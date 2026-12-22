@@ -11,10 +11,10 @@ use std::process::{Command, Stdio};
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(windows)]
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
+use std::sync::Mutex;
 #[cfg(windows)]
 use std::thread::{self, JoinHandle};
-#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -37,6 +37,27 @@ use windows::Win32::System::Com::{
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 static WAV_SAYAC: AtomicU64 = AtomicU64::new(1);
+
+/// Son seslendirilen metin ve bittigi (tahmini) an; None: suruyor.
+static SOYLENEN: Mutex<Option<(String, Option<Instant>)>> = Mutex::new(None);
+
+/// Su anda ya da en cok `pay` once seslendirilen metin: mikrofon onu kullanicinin sozu sanmasin.
+pub fn soylenen(pay: Duration) -> Option<String> {
+    let s = SOYLENEN.lock().unwrap_or_else(|e| e.into_inner());
+    s.as_ref().filter(|(_, bitis)| bitis.is_none_or(|b| Instant::now() < b + pay)).map(|(m, _)| m.clone())
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+fn soylenen_yaz(metin: &str, bitis: Option<Instant>) {
+    *SOYLENEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((metin.to_string(), bitis));
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn soylenen_bitti() {
+    if let Some((_, b @ None)) = SOYLENEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        *b = Some(Instant::now());
+    }
+}
 
 /// Yerel Piper (sinir agi) TTS yapilandirmasi.
 #[derive(Debug, Clone)]
@@ -284,7 +305,7 @@ fn is_parcacigi_dongusu(
             let kalan = son.saturating_duration_since(Instant::now());
             if kalan.is_zero() {
                 bitis = None;
-                konusuyor.store(false, Ordering::SeqCst);
+                sustu(&konusuyor);
                 continue;
             }
             match komut_rx.recv_timeout(kalan.min(Duration::from_millis(50))) {
@@ -317,6 +338,7 @@ fn is_parcacigi_dongusu(
                 if let Some(ref s) = ses {
                     sustur(s);
                 }
+                soylenen_yaz(&metin, None);
                 konusuyor.store(true, Ordering::SeqCst);
                 if let Some(sure) = piper.as_ref().and_then(|p| piper_seslendir(p, &metin, &mut aktif_wav)) {
                     bitis = Some(Instant::now() + sure);
@@ -326,7 +348,7 @@ fn is_parcacigi_dongusu(
                     let ms = (metin.chars().count() as u64 * 75).clamp(400, 20_000) + 400;
                     bitis = Some(Instant::now() + Duration::from_millis(ms));
                 } else {
-                    konusuyor.store(false, Ordering::SeqCst);
+                    sustu(&konusuyor);
                     bitis = None;
                 }
             }
@@ -335,19 +357,24 @@ fn is_parcacigi_dongusu(
                 if let Some(ref s) = ses {
                     sustur(s);
                 }
-                konusuyor.store(false, Ordering::SeqCst);
+                sustu(&konusuyor);
                 bitis = None;
             }
             Komut::Kapat => break,
         }
     }
 
-    konusuyor.store(false, Ordering::SeqCst);
+    sustu(&konusuyor);
     piper_sustur(&mut aktif_wav);
     if let Some(ref s) = ses {
         sustur(s);
     }
     drop(ses);
+}
+
+fn sustu(konusuyor: &AtomicBool) {
+    konusuyor.store(false, Ordering::SeqCst);
+    soylenen_bitti();
 }
 
 fn wav_suresi(wav: &[u8]) -> Duration {
@@ -519,6 +546,8 @@ impl Konusmaci {
         }
         #[cfg(target_os = "macos")]
         {
+            let sure = Duration::from_millis(temiz.chars().count() as u64 * 75 + 400);
+            soylenen_yaz(&temiz, Some(Instant::now() + sure));
             let _ = std::process::Command::new("say").arg(&temiz).spawn();
         }
     }
@@ -544,6 +573,15 @@ mod tests {
         fn kontrol<T: Send + Sync>() {}
         kontrol::<Konusmaci>();
     };
+
+    #[test]
+    fn soylenen_metin_bitince_kisa_sure_hatirlanir() {
+        soylenen_yaz("Bitti efendim", None);
+        assert_eq!(soylenen(Duration::ZERO).as_deref(), Some("Bitti efendim"));
+        soylenen_bitti();
+        assert_eq!(soylenen(Duration::from_secs(60)).as_deref(), Some("Bitti efendim"));
+        assert_eq!(soylenen(Duration::ZERO), None);
+    }
 
     #[test]
     fn normal_turkce_metin_korunur() {

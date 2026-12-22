@@ -1,4 +1,6 @@
 //! Eylem dongusu: her adimda durdurma -> pencere -> oge -> risk -> onay -> yeniden dogrulama -> girdi.
+use crate::fren::{Biten, Gecit, Gonderim};
+use crate::gunluk::{reason, Reason};
 use crate::metin::escape;
 use crate::*;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -13,6 +15,8 @@ const FOCUS_LAG: Duration = Duration::from_millis(20);
 const FRONT_WAIT: Duration = Duration::from_millis(600);
 /// Bu kadar ve daha kisa bekleme aynen uyunur; daha uzunu da bundan once bitmez.
 const WAIT_MIN: Duration = Duration::from_millis(1500);
+/// Hedef yeniden aranmadan once tazelenen arayuzun oturmasi icin.
+const RENEW_WAIT: Duration = Duration::from_millis(100);
 /// Beklerken ekrana bakma araligi.
 const WAIT_STEP: Duration = Duration::from_millis(150);
 /// Degisen ekran bu kadar sabit kalinca durulmus sayilir (imlec ~530 ms'de bir yanip soner).
@@ -39,7 +43,7 @@ impl Drop for Acting<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             // Ne gonderildigi bilinmiyor: eski numaralar kullanilamaz.
-            lock(self.state).latest = None;
+            lock(self.state).forget();
         }
         if self.release && (self.failed || std::thread::panicking()) {
             self.parts.input.release_all();
@@ -92,6 +96,27 @@ struct Run<'a> {
     /// Masaustune bir sey gonderildi (ya da gonderilmis olabilir).
     sent: bool,
     note: Option<String>,
+    /// Model son bakisa degil oncekine dayaniyor.
+    older: bool,
+    /// Hedef tazelendi ya da bakis eski: koordinat yalniz taninan ogenin ustunde gecerlidir.
+    strict: bool,
+    /// Bu adimda hedef bir kez yenilendi.
+    renewed: bool,
+    /// Modelin cagrisinda gorev numarasi; `None` ise tekrar freni yok.
+    fren: Option<u64>,
+    /// Son hatayi fren verdi.
+    kesildi: bool,
+}
+
+/// Gostergenin yolu eylemi en cok bu kadar geciktirir.
+const GLIDE_MAX: Duration = Duration::from_millis(500);
+
+/// Adim bitince (hata ve panikte de) gosterimi kaldirir.
+struct Shown<'a>(&'a PointerFn);
+impl Drop for Shown<'_> {
+    fn drop(&mut self) {
+        (self.0)(None);
+    }
 }
 
 /// Bir adimin, girdiden hemen once dogrulanmis hedefi.
@@ -117,6 +142,66 @@ struct Hit {
 type Key<'a> = (&'a [i32], &'a str, &'a str, bool);
 fn key(e: &Element) -> Key<'_> {
     (&e.runtime_id, &e.role, &e.name, e.password)
+}
+
+fn by_focus(a: &Action) -> bool {
+    matches!(a, Action::Type { .. } | Action::Key { .. })
+}
+
+fn focus_of(s: &Snapshot) -> Option<&Element> {
+    s.elements.iter().find(|e| e.focused && !container(e) && !e.runtime_id.is_empty())
+}
+
+/// Adimin hedefi olabilecek ogeler: numarasi verilen ya da noktanin altindaki.
+fn wanted(a: &Action, e: &Element) -> bool {
+    let under = |(x, y): (i32, i32)| e.rect.contains(x, y) && !container(e);
+    match a {
+        Action::ClickElement { no, .. } | Action::SetText { no, .. } => e.no == *no,
+        Action::ClickPoint { x, y, .. } => under((*x, *y)),
+        Action::Drag { from, to } => under(*from) || under(*to),
+        Action::Scroll { at: Some(at), .. } => under(*at),
+        _ => false,
+    }
+}
+
+/// Ekranda gosterilen kisa ad: (ne yapiyor, neye). Yazilan metin, adres ve parola alaninin adi verilmez.
+fn cue<'a>(a: &'a Action, p: &'a Ready) -> (std::borrow::Cow<'static, str>, Option<&'a str>) {
+    let target = p.live.as_ref().or(p.hits.first().map(|h| &h.el));
+    let name = target.filter(|e| !e.password).map(|e| e.name.as_str());
+    match a {
+        Action::ClickElement { button, count, .. } | Action::ClickPoint { button, count, .. } => {
+            let verb = match (button, count) {
+                (Button::Right, _) => "Sağ tıklıyor",
+                (Button::Middle, _) => "Orta tuşla tıklıyor",
+                (_, 1) => "Tıklıyor",
+                (_, 2) => "Çift tıklıyor",
+                _ => "Üç kez tıklıyor",
+            };
+            (verb.into(), name)
+        }
+        Action::SetText { .. } | Action::Type { .. } => ("Yazıyor".into(), None),
+        Action::Key { combo } => (key_label(combo).into(), None),
+        Action::Scroll { .. } => ("Kaydırıyor".into(), None),
+        Action::Drag { .. } => ("Sürüklüyor".into(), None),
+        Action::OpenApp { name } => ("Açıyor".into(), Some(name)),
+        Action::OpenUrl { .. } => ("Adres açıyor".into(), None),
+        Action::FocusWindow { .. } => ("Pencereye geçiyor".into(), None),
+        Action::Wait { .. } => ("Bekliyor".into(), None),
+    }
+}
+
+/// "ctrl+s" -> "Ctrl+S". Tek basina karakter yazilan metnin parcasi olabilir: gosterilmez.
+fn key_label(combo: &str) -> String {
+    let parts: Vec<&str> = combo.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let shortcut = parts.iter().rev().skip(1).any(|p| !p.eq_ignore_ascii_case("shift"));
+    if !shortcut && parts.last().is_none_or(|p| p.chars().count() == 1) {
+        return "Tuşa basıyor".into();
+    }
+    let up = |p: &&str| {
+        let mut c = p.chars();
+        c.next().map_or(String::new(), |f| f.to_ascii_uppercase().to_string() + c.as_str())
+    };
+    parts.iter().map(up).collect::<Vec<_>>().join("+")
 }
 
 /// Icinde her sey olabilen oge: kimligi, gosterdigi seyin ayni kaldigini kanitlamaz.
@@ -305,16 +390,33 @@ impl Engine {
     }
 
     pub fn act_with(&self, id: Option<u64>, actions: Vec<Action>, opts: &ActOptions) -> ActOutcome {
+        self.eyle(id, actions, opts, false)
+    }
+
+    /// Modelin adimlari: ayni ekranda ise yaramayan tekrar ve ikinci gonderim durdurulur.
+    pub(crate) fn act_frenli(&self, id: Option<u64>, actions: Vec<Action>, opts: &ActOptions) -> ActOutcome {
+        self.eyle(id, actions, opts, true)
+    }
+
+    fn eyle(&self, id: Option<u64>, actions: Vec<Action>, opts: &ActOptions, frenli: bool) -> ActOutcome {
         let _run = lock(&self.run);
         let _busy = Busy::new(&self.busy);
         let start = Instant::now();
+        let (snap, older) = self.snapshot_or_older(id).map_or((None, false), |(s, o)| (Some(s), o));
         let mut run = Run {
-            snap: self.snapshot(id).ok(),
+            snap,
             base: self.parts.stop.epoch(),
             cancel: &opts.cancel,
             sent: false,
             note: None,
+            older,
+            strict: older,
+            renewed: false,
+            fren: (frenli && self.sends()).then(|| lock(&self.fren).gorev()),
+            kesildi: false,
         };
+        // Uygulama acma gibi adimlar ekran_id tasimaz; karsilastirma son bakisla yapilir.
+        let once = run.fren.and_then(|_| run.snap.clone().or_else(|| self.son_bakis()));
         let mut steps: Vec<StepResult> = actions
             .iter()
             .enumerate()
@@ -328,23 +430,39 @@ impl Engine {
             .collect();
 
         // Parti basta gecersizse hicbir adim calismaz.
-        let early = if actions.len() > MAX_ACTIONS {
+        let mut early = if actions.len() > MAX_ACTIONS {
             Some((0, Error::Unsupported(format!("bir cagrida en cok {MAX_ACTIONS} adim"))))
         } else {
             actions.iter().enumerate().find_map(|(i, a)| {
-                let known = || if needs_snapshot(a) { self.snapshot(id).map(|_| ()) } else { Ok(()) };
+                let known = || match run.snap.as_deref() {
+                    _ if !needs_snapshot(a) => Ok(()),
+                    // Eski bakista odak bilinmiyorsa yazinin nereye gidecegi dogrulanamaz. Once partinin
+                    // kendi adimi calisacaksa odagi o belirler.
+                    Some(s) if !older || !by_focus(a) || focus_of(s).is_some() => Ok(()),
+                    Some(_) if actions[..i].iter().any(|b| !matches!(b, Action::Wait { .. })) => Ok(()),
+                    _ => self.snapshot(id).map(|_| ()),
+                };
                 validate(a).and_then(|_| known()).err().map(|e| (i, e))
             })
         };
+        // Durdurma ve duraklatma frenden once gelir: kendi hatalarini `step` soyler.
+        if run.fren.is_some() && early.is_none() && self.guard(&run).is_ok() {
+            if let Err((kod, neden)) = lock(&self.fren).basla(run.base, once.as_deref(), &actions) {
+                self.log.fren(kod);
+                run.kesildi = true;
+                early = Some((0, Error::Blocked(neden)));
+            }
+        }
         let mut waited = false;
         if let Some((i, e)) = early {
             fail(&mut steps[i], e, None);
-            self.log.step(&steps[i]);
+            self.log.step(&steps[i], false);
         } else {
             let mut acting = self.sends().then(|| Acting::new(self));
             for (a, out) in actions.iter().zip(steps.iter_mut()) {
                 let t = Instant::now();
                 run.note = None;
+                run.renewed = false;
                 let r = self.step(&mut run, a);
                 out.ms = t.elapsed().as_millis() as u64;
                 let failed = r.is_err();
@@ -355,7 +473,7 @@ impl Engine {
                     }
                     Err(e) => fail(out, e, run.note.take()),
                 }
-                self.log.step(out);
+                self.log.step(out, run.renewed || run.older);
                 if failed {
                     if let Some(g) = &mut acting {
                         g.failed = true;
@@ -368,14 +486,18 @@ impl Engine {
         let was_stale = steps.iter().any(|s| matches!(s.status, StepStatus::Failed(Error::Stale(_))));
         let mut settle_ms = 0;
         let mut observation = None;
+        let mut hareketli = false;
         // Durdurma, duraklatma ya da iptalden sonra ne durulma beklenir ne ekrana bakilir.
         if (run.sent || waited || was_stale) && self.guard(&run).is_ok() {
+            if run.sent {
+                lock(&self.state).forget();
+            }
             let snap = run.snap.as_deref();
             let hwnd = snap.and_then(|s| s.window.as_ref()).map(|w| w.hwnd);
             let pick = || self.next_pick(snap);
             if run.sent {
                 let t = Instant::now();
-                self.settle(&pick(), hwnd.zip(snap.and_then(|s| s.hash)), &|| self.guard(&run).is_ok());
+                hareketli = !self.settle(&pick(), hwnd.zip(snap.and_then(|s| s.hash)), &|| self.guard(&run).is_ok());
                 settle_ms = t.elapsed().as_millis() as u64;
             }
             let edge = snap.map_or(self.cfg.max_edge, |s| s.max_edge);
@@ -385,7 +507,28 @@ impl Engine {
         }
         if run.sent && observation.is_none() {
             // Ekran degisti ama yeni bakis yok: eski numaralar artik kullanilamaz.
-            lock(&self.state).latest = None;
+            lock(&self.state).forget();
+        }
+        if let Some(gorev) = run.fren {
+            let sonra = observation.as_ref().and_then(|_| self.son_bakis());
+            let hata = steps.iter().find_map(|s| match &s.status {
+                StepStatus::Failed(e) => Some((s.index, e)),
+                _ => None,
+            });
+            let uyari = lock(&self.fren).bitti(Biten {
+                gorev,
+                actions: &actions,
+                once: once.as_deref(),
+                sonra: sonra.as_deref(),
+                hata,
+                fren: run.kesildi,
+                hareketli,
+            });
+            let i = hata.map_or(steps.len().saturating_sub(1), |h| h.0);
+            if let (Some((kod, metin)), Some(s)) = (uyari, steps.get_mut(i)) {
+                self.log.fren(kod);
+                s.message = format!("{} ({metin})", s.message);
+            }
         }
         let total_ms = start.elapsed().as_millis() as u64;
         self.log.batch(steps.len(), settle_ms, total_ms);
@@ -428,24 +571,67 @@ impl Engine {
             return Ok((StepStatus::Done, text));
         }
         let mut pointer = false;
+        let mut shown = None;
         loop {
-            let mut p = self.prepare(run, a, pointer)?;
-            let risk = self.risk_of(a, &p);
+            // Onaydan once, girdi gonderilmeden: degisen hedef burada bir kez yenilenebilir.
+            let mut p = match self.prepare(run, a, pointer) {
+                Err(e) if !pointer && !run.renewed && self.renew(run, a, &e)? => {
+                    run.renewed = true;
+                    self.prepare(run, a, pointer)?
+                }
+                r => r?,
+            };
+            let (mut risk, mut siradan) = self.risk_of(a, &p);
             if let Risk::Block(why) = risk {
                 return Err(Error::Blocked(why));
             }
+            let gonderim = self.gonderim(run, a, &p, &risk);
+            let mut yine = None;
+            if let Some(g) = &gonderim {
+                match lock(&self.fren).gecit(g) {
+                    Gecit::Serbest => {}
+                    Gecit::Dur(neden) => {
+                        self.log.fren("gonderilmis");
+                        run.kesildi = true;
+                        return Err(Error::Blocked(neden.into()));
+                    }
+                    Gecit::Sor(neden) => {
+                        self.log.fren("gonderim_soruldu");
+                        yine = Some(neden);
+                        (risk, siradan) = yine_sor((risk, siradan), yine);
+                    }
+                }
+            }
             if !self.sends() {
                 if self.mode() == Mode::Guide {
-                    self.point(a, &p);
+                    self.point(a, &p, false);
                 }
                 let ask = if matches!(risk, Risk::Confirm(_)) { " (onay gerekir)" } else { "" };
                 return Ok((StepStatus::Planned, format!("yapılmadı, plan: {}{ask}", describe(a, &p))));
             }
+            // Gosterge hedefe varinca basilir. Yol boyunca ekran degismis olabilir: her sey bastan denetlenir.
+            if risk == Risk::Allow && shown.is_none() {
+                self.guard(run)?;
+                let way = self.point(a, &p, true).map(|(s, way)| {
+                    shown = Some(s);
+                    way
+                });
+                if let Some(way) = way.filter(|w| !w.is_zero()) {
+                    let end = Instant::now() + way;
+                    while let Some(left) = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
+                        std::thread::sleep(left.min(TICK));
+                        self.guard(run)?;
+                    }
+                    continue;
+                }
+            }
             if let Risk::Confirm(why) = risk {
-                p = self.confirmed(run, a, p, &why, pointer)?;
+                p = self.confirmed(run, a, p, (&why, siradan), yine, pointer)?;
             }
             self.guard(run)?;
-            self.point(a, &p);
+            if shown.is_none() {
+                shown = self.point(a, &p, true).map(|s| s.0);
+            }
             match self.send(run, a, &p) {
                 // Yalniz "hic yapilmadi" demek olan Unsupported fareye doner; her sey yeniden denetlenir.
                 Err(Error::Unsupported(_))
@@ -456,9 +642,24 @@ impl Engine {
                     pointer = true;
                     self.guard(run)?;
                 }
-                r => return r.map(|_| (StepStatus::Done, "tamam".into())),
+                r => {
+                    // Belirsiz hata da gonderilmis sayilir: ikinci kez gitmesindense kullanici baksin.
+                    let gitti = r.is_ok() || gonderim.is_some() && matches!(r, Err(Error::Timeout | Error::Os(_)));
+                    if let (Some(gorev), true) = (run.fren, gitti) {
+                        lock(&self.fren).yapildi(gorev, a, hedef(&p), gonderim);
+                    } else if let (Some(gorev), Err(Error::Stale(_) | Error::Timeout | Error::Os(_))) = (run.fren, &r) {
+                        lock(&self.fren).yazilmis_olabilir(gorev, a);
+                    }
+                    return r.map(|_| (StepStatus::Done, "tamam".into()));
+                }
             }
         }
+    }
+
+    fn gonderim(&self, run: &Run, a: &Action, p: &Ready, risk: &Risk) -> Option<Gonderim> {
+        let Risk::Confirm(neden) = risk else { return None };
+        run.fren.filter(|_| self.sends())?;
+        lock(&self.fren).gonderim(a, neden, p.window.as_ref(), hedef(p), p.focused.as_ref(), run.snap.as_deref())
     }
 
     /// En cok `max` bekler. Ekran beklerken degisip durulursa gecen sureyi dondurur, yoksa `None`.
@@ -515,18 +716,77 @@ impl Engine {
         (ask, got)
     }
 
-    fn point(&self, a: &Action, p: &Ready) {
-        let Some(f) = &self.pointer else { return };
-        let at = match (&p.live, p.points.first()) {
-            (Some(e), _) => e.rect,
-            (None, Some(&(x, y))) => Rect { x, y, w: 1, h: 1 },
-            _ => return,
+    fn point(&self, a: &Action, p: &Ready, hold: bool) -> Option<(Shown<'_>, Duration)> {
+        let f = self.pointer.as_ref()?;
+        let spot = |(x, y): (i32, i32)| Rect { x, y, w: 1, h: 1 };
+        let rect = match (&p.live, &p.focused, p.points.first(), &p.window) {
+            (Some(e), ..) => Some(e.rect),
+            (_, Some(e), ..) if !container(e) => Some(e.rect),
+            (.., Some(&at), _) => Some(spot(at)),
+            (.., Some(w)) if matches!(a, Action::FocusWindow { .. }) => Some(w.rect),
+            (.., Some(w)) => Some(spot(w.rect.center())),
+            _ => None,
         };
-        f(at, &describe(a, p));
+        let (verb, name) = cue(a, p);
+        let way = f(Some(Cue {
+            rect: rect.filter(|r| !r.is_empty()),
+            verb: &verb,
+            name,
+            window: p.window.as_ref(),
+            click: matches!(a, Action::ClickElement { .. } | Action::ClickPoint { .. }),
+            hold,
+        }));
+        hold.then(|| (Shown(f), way.min(GLIDE_MAX)))
+    }
+
+    /// Hicbir sey gonderilmeden bayatlayan hedef kesin ayni kaldiysa bakisi tazeler (`true`): ayni
+    /// ogenin yeni hali ya da tasinan pencerenin yeni yeri. Emin olunamayan her neden `false`.
+    fn renew(&self, run: &mut Run, a: &Action, e: &Error) -> Result<bool> {
+        let Error::Stale(why) = e else { return Ok(false) };
+        let Some(snap) = run.snap.clone() else { return Ok(false) };
+        let Some(old) = &snap.window else { return Ok(false) };
+        // Partide girdi gittiyse koordinatin gosterdigi yer degismis olabilir.
+        let by_number = matches!(a, Action::ClickElement { .. } | Action::SetText { .. });
+        if !by_number && run.sent {
+            return Ok(false);
+        }
+        let mut new = Snapshot::clone(&snap);
+        match reason(why) {
+            Reason::WindowMoved => new.window = Some(self.live_window(old)?),
+            Reason::ElementGone => {
+                let end = Instant::now() + RENEW_WAIT;
+                while Instant::now() < end {
+                    std::thread::sleep(TICK);
+                    self.guard(run)?;
+                }
+                let w = self.live_window(old)?;
+                let Ok(list) = self.list(&w) else {
+                    self.guard(run)?;
+                    return Ok(false);
+                };
+                let mut found = false;
+                for e in new.elements.iter_mut().filter(|e| wanted(a, e) && !e.runtime_id.is_empty()) {
+                    let mut same = list.iter().filter(|n| n.hwnd == e.hwnd && key(n) == key(e));
+                    if let (Some(n), None) = (same.next(), same.next()) {
+                        *e = Element { no: e.no, ..n.clone() };
+                        found = true;
+                    }
+                }
+                if !found {
+                    return Ok(false);
+                }
+            }
+            _ => return Ok(false),
+        }
+        self.guard(run)?;
+        run.snap = Some(Arc::new(new));
+        run.strict = true;
+        Ok(true)
     }
 
     /// Tum aday ogeler, gercekten vurulan pencereler ve metnin icindeki tuslar icin en agir karar.
-    fn risk_of(&self, a: &Action, p: &Ready) -> Risk {
+    /// Ikinci deger: onay isteyen hedeflerin hepsi siradan mi? Degilse yalniz siradan olmayan nedenler soylenir.
+    fn risk_of(&self, a: &Action, p: &Ready) -> (Risk, bool) {
         let w = p.window.as_ref();
         let mut all: Vec<(Option<&WindowInfo>, Option<&Element>)> =
             p.live.iter().chain(&p.seen).map(|e| (w, Some(e))).collect();
@@ -539,19 +799,24 @@ impl Engine {
         if all.is_empty() {
             all.push((w, None));
         }
-        let mut worst = Risk::Allow;
+        let mut nedenler: Vec<(bool, String)> = vec![];
         let mut weigh = |a: &Action, window, element, focused| {
             let ctx = RiskContext { mode: self.mode(), window, element, focused };
             match (self.parts.risk)(a, &ctx) {
-                Risk::Confirm(_) if worst != Risk::Allow => {}
-                Risk::Allow => {}
-                r => worst = r,
+                Risk::Allow => None,
+                Risk::Confirm(why) => {
+                    let n = (self.siradan.as_ref().is_some_and(|f| f(a, &ctx, &why)), why);
+                    if !nedenler.contains(&n) {
+                        nedenler.push(n);
+                    }
+                    None
+                }
+                r => Some(r),
             }
-            matches!(worst, Risk::Block(_))
         };
         for (window, element) in all {
-            if weigh(a, window, element, p.focused.as_ref()) {
-                return worst;
+            if let Some(r) = weigh(a, window, element, p.focused.as_ref()) {
+                return (r, false);
             }
         }
         // Klavyeyle yazilan satir sonu Enter, sekme Tab, dugmedeki bosluk basmaktir.
@@ -568,15 +833,27 @@ impl Engine {
                 ("space", on_button && text.contains(' ')),
             ];
             for (combo, used) in keys {
-                if used && weigh(&Action::Key { combo: combo.into() }, w, None, focused) {
-                    break;
+                if !used {
+                    continue;
+                }
+                if let Some(r) = weigh(&Action::Key { combo: combo.into() }, w, None, focused) {
+                    return (r, false);
                 }
             }
         }
-        worst
+        if let Some(n) = self.veri_cikisi(a) {
+            nedenler.push((false, n));
+        }
+        if nedenler.is_empty() {
+            return (Risk::Allow, false);
+        }
+        let siradan = nedenler.iter().all(|(s, _)| *s);
+        let soylenen: Vec<String> = nedenler.into_iter().filter(|(s, _)| *s == siradan).map(|(_, n)| n).collect();
+        (Risk::Confirm(soylenen.join("; ")), siradan)
     }
 
-    fn confirmed(&self, run: &mut Run, a: &Action, p: Ready, why: &str, pointer: bool) -> Result<Ready> {
+    /// `yine`: guvenlik kapisinin nedenine frenin ekledigi neden.
+    fn confirmed(&self, run: &mut Run, a: &Action, p: Ready, (why, siradan): (&str, bool), yine: Option<&str>, pointer: bool) -> Result<Ready> {
         // Taninmayan hedefte tek dayanak piksellerdir.
         let pixels = |p: &Ready| -> Result<Option<u64>> {
             match &p.window {
@@ -593,7 +870,7 @@ impl Engine {
         // Cevaptan sonra her dokunus duraklatir; taban yenilenmedigi icin duraklama onayi yener.
         (self.parts.active)(false);
         self.guard(run)?;
-        let req = ConfirmRequest { title: "Onay gerekiyor".into(), detail, needs_click: true };
+        let req = ConfirmRequest { title: "Onay gerekiyor".into(), detail, needs_click: true, siradan };
         let answer = self.ask(req, run.cancel);
         (self.parts.active)(true);
         answer?;
@@ -620,9 +897,9 @@ impl Engine {
         if !p.same(&now) {
             return Err(Error::Stale("onay beklerken hedef degisti; onay gecersiz".into()));
         }
-        match self.risk_of(a, &now) {
-            Risk::Block(s) => Err(Error::Blocked(s)),
-            Risk::Confirm(s) if s != why => Err(Error::Stale("onay nedeni degisti; onay gecersiz".into())),
+        match yine_sor(self.risk_of(a, &now), yine) {
+            (Risk::Block(s), _) => Err(Error::Blocked(s)),
+            (Risk::Confirm(s), simdi) if s != why || (siradan && !simdi) => Err(Error::Stale("onay nedeni degisti; onay gecersiz".into())),
             _ => Ok(now),
         }
     }
@@ -775,7 +1052,7 @@ impl Engine {
                 no_background()?;
                 still()?;
                 r.live = self.seen_at(snap, *x, *y)?;
-                known(run.sent, r.live.as_ref())?;
+                known(run.sent || run.strict, r.live.as_ref())?;
                 r.points.push((*x, *y));
             }
             Action::Drag { from, to } => {
@@ -783,15 +1060,20 @@ impl Engine {
                 still()?;
                 for (x, y) in [*from, *to] {
                     let e = self.seen_at(snap, x, y)?;
-                    known(run.sent, e.as_ref())?;
+                    known(run.sent || run.strict, e.as_ref())?;
                     r.seen.extend(e);
                 }
                 r.points.extend([*from, *to]);
             }
             Action::Scroll { at, .. } => {
                 no_background()?;
-                if at.is_some() {
+                if at.is_some() || run.older {
                     still()?;
+                }
+                if let (Some((x, y)), true) = (at, run.strict) {
+                    let e = self.seen_at(snap, *x, *y)?;
+                    known(true, e.as_ref())?;
+                    r.seen.extend(e);
                 }
                 // Imlec baska bir pencerede olabilir: her zaman bu pencerenin icinden kaydir.
                 r.points.push(at.unwrap_or_else(|| w.rect.center()));
@@ -806,6 +1088,10 @@ impl Engine {
                 // Deneme/rehberde odak baska uygulamada olabilir: bakma.
                 if drive || self.is_front(&w)? {
                     r.focused = self.focus_in(&w)?;
+                    let same = r.focused.as_ref().map(key) == focus_of(snap).map(key) && w.title == seen.title;
+                    if run.older && !run.sent && !same {
+                        return Err(Error::Stale(format!("{} gecerli son ekran degil", snap.id)));
+                    }
                 }
             }
             _ => unreachable!("yukarida islendi"),
@@ -819,7 +1105,7 @@ impl Engine {
                 r.hits.push(self.hit(&w, x, y)?);
             }
         }
-        if drive && run.sent {
+        if drive && (run.sent || run.strict) {
             // Partide once girdi gitti: noktada hala modelin gordugu oge olmali.
             let expect: Vec<&Element> = match a {
                 Action::ClickPoint { .. } => r.live.iter().collect(),
@@ -989,7 +1275,18 @@ impl Engine {
         if secret.is_empty() || secret.chars().count() > 256 || secret.chars().any(char::is_control) {
             return Err(Error::Unsupported("parola bicimi gecersiz".into()));
         }
-        let run = Run { snap: None, base: self.parts.stop.epoch(), cancel, sent: false, note: None };
+        let run = Run {
+            snap: None,
+            base: self.parts.stop.epoch(),
+            cancel,
+            sent: false,
+            note: None,
+            older: false,
+            strict: false,
+            renewed: false,
+            fren: None,
+            kesildi: false,
+        };
         let dogrula = || -> Result<WindowInfo> {
             self.guard(&run)?;
             let w = self.live_window(window)?;
@@ -1009,9 +1306,21 @@ impl Engine {
         };
         let _ = dogrula()?;
         let mut acting = Acting::new(self);
-        lock(&self.state).latest = None;
-        let chars: Vec<char> = secret.chars().collect();
-        for parca in chars.chunks(4) {
+        lock(&self.state).forget();
+        /// Parolanin kopyasi hangi yoldan cikilirsa cikilsin silinir.
+        struct Silinen(Vec<char>);
+        impl Drop for Silinen {
+            fn drop(&mut self) {
+                for c in &mut self.0 {
+                    unsafe { std::ptr::write_volatile(c, '\0') };
+                }
+                std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        // Yer bastan ayrilir: buyurken eski kopya bellekte kalmasin.
+        let mut chars = Silinen(Vec::with_capacity(secret.len()));
+        chars.0.extend(secret.chars());
+        for parca in chars.0.chunks(4) {
             if let Err(e) = dogrula() {
                 acting.failed = true;
                 return Err(e);
@@ -1058,6 +1367,19 @@ impl Engine {
     }
 }
 
+/// Basilan ogenin kendisi.
+fn hedef(p: &Ready) -> Option<&Element> {
+    p.live.as_ref().or(p.hits.first().map(|h| &h.el))
+}
+
+/// Ikinci gonderim otomatik izinle gecmez: her zaman gercekten sorulur.
+fn yine_sor((risk, siradan): (Risk, bool), yine: Option<&str>) -> (Risk, bool) {
+    match (risk, yine) {
+        (Risk::Confirm(s), Some(y)) => (Risk::Confirm(format!("{y}; {s}")), false),
+        (r, _) => (r, siradan),
+    }
+}
+
 /// Partide once girdi gittiyse yalniz taninan ogenin ustundeki koordinat gecerlidir.
 fn known(sent: bool, e: Option<&Element>) -> Result<()> {
     match sent && e.is_none() {
@@ -1088,4 +1410,40 @@ fn fail(s: &mut StepResult, e: Error, note: Option<String>) {
         None => e.to_string(),
     };
     s.status = StepStatus::Failed(e);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tus_etiketi() {
+        assert_eq!(key_label("enter"), "Enter");
+        assert_eq!(key_label("ctrl + shift+s"), "Ctrl+Shift+S");
+        for tek in ["a", "7", "ş", "+", "", "shift+a"] {
+            assert_eq!(key_label(tek), "Tuşa basıyor", "{tek}");
+        }
+    }
+
+    #[test]
+    fn parola_alaninin_adi_gosterilmez() {
+        let el = |password| Element {
+            no: 1,
+            role: "field".into(),
+            name: "Ad".into(),
+            value: None,
+            rect: Rect::default(),
+            enabled: true,
+            focused: false,
+            password,
+            hwnd: 1,
+            runtime_id: vec![1],
+            acts: vec![],
+        };
+        let click = Action::ClickElement { no: 1, button: Button::Left, count: 1 };
+        for (password, name) in [(false, Some("Ad")), (true, None)] {
+            let p = Ready { live: Some(el(password)), ..Default::default() };
+            assert_eq!(cue(&click, &p).1, name);
+        }
+    }
 }

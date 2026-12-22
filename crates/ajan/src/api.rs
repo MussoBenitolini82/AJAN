@@ -533,6 +533,9 @@ fn metni_sona_cevir(m: &str, arac_calisti: bool) -> Son {
     if let Some(q) = m.strip_prefix("SORU:") {
         return Son::Soru(kisalt(q.trim(), SORU_SINIRI));
     }
+    if let Some(k) = m.strip_prefix("KOMUT:") {
+        return Son::Komut { komut: crate::model::komut_satiri(k), aracli: arac_calisti };
+    }
     if m.is_empty() && !arac_calisti {
         Son::Olmadi("Model boş cevap verdi.".into())
     } else if m.is_empty() {
@@ -593,13 +596,13 @@ mod tests {
     #[test]
     fn arac_semalari_donusur() {
         let oa = openai_araclar(false);
-        assert_eq!(oa.as_array().unwrap().len(), 17);
+        assert_eq!(oa.as_array().unwrap().len(), 18);
         let oa_yerel = openai_araclar(true);
-        assert_eq!(oa_yerel.as_array().unwrap().len(), 17);
+        assert_eq!(oa_yerel.as_array().unwrap().len(), 18);
         assert!(!oa_yerel.to_string().contains("additionalProperties"));
         let gm = gemini_araclar();
         let decls = gm[0]["functionDeclarations"].as_array().unwrap();
-        assert_eq!(decls.len(), 17);
+        assert_eq!(decls.len(), 18);
         assert!(!gm.to_string().contains("additionalProperties"));
     }
 

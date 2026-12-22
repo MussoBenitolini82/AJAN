@@ -98,7 +98,10 @@ impl PanoDeposu {
             return Ok(());
         };
         let ham_liste: Vec<String> = match std::fs::read(yol) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
+                let _ = crate::dosya::bozugu_sakla(yol);
+                Vec::new()
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(format!("Pano geçmişi okunamadı: {e}")),
         };

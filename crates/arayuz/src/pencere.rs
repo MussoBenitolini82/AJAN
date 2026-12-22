@@ -14,7 +14,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -27,13 +28,12 @@ use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub(crate) const WAKE: u32 = WM_APP + 1;
+const FRAME: u32 = WM_APP + 40;
 pub(crate) const TRAY: u32 = WM_APP + 2;
 pub(crate) const WEB_IPC: u32 = WM_APP + 3;
 const HOTKEY: i32 = 1;
 const T_POLL: usize = 1;
-const T_ANIM: usize = 2;
 const POLL_MS: u32 = 60;
-const ANIM_MS: u32 = 10;
 
 const HUB_CLASS: PCWSTR = w!("Ajan.Arayuz.Merkez");
 const LAYER_CLASS: PCWSTR = w!("Ajan.Arayuz.Katman");
@@ -48,12 +48,16 @@ pub(crate) enum Cmd {
     Say(String),
     /// Bilgiyi yazar ve cubugu odak almadan acar.
     Notify(String),
+    /// Dinlerken gecen saniye ve ses duzeyi; None: dinleme bitti.
+    Dinleme(Option<(u32, f32)>),
+    Onizleme(String),
     Mode(Mode),
     /// Yalniz sayfanin yurutebildigi komut (`/ayarlar`, `/gecmis`...).
     Web(String),
     ChatMode(bool),
     Hotkey(Option<String>),
-    Target(Mark, String),
+    /// Son deger: yolun suresi (ms).
+    Target(Mark, String, u32),
     Numbers(Vec<(u32, Rect)>),
     Draw(Vec<Shape>),
     Clear,
@@ -79,6 +83,7 @@ pub(crate) struct App {
     pub theme: Cell<Theme>,
     pub mode: Cell<Mode>,
     pub chat_mode: Cell<bool>,
+    pub dinleme: Cell<Option<(u32, f32)>>,
     pub note: RefCell<String>,
     pub hotkey: RefCell<Option<String>>,
     pub bar: OnceCell<Bar>,
@@ -90,11 +95,70 @@ pub(crate) struct App {
     seen: Cell<Status>,
     // Katman pencerelerinin yordami DefWindowProc'tur; yeniden girmez.
     pub(crate) overlay: RefCell<Overlay>,
+    pacer: Pacer,
     rx: mpsc::Receiver<Cmd>,
     events: mpsc::Sender<UiEvent>,
     report: Arc<Mutex<Report>>,
     quitting: Cell<bool>,
     taskbar_created: u32,
+}
+
+/// Gosterge oynarken her ekran yenilenmesinde bir kare ister: zamanlayici 15 ms'de bir atladigi icin takilir.
+#[derive(Default)]
+struct Pacer {
+    shared: Arc<PacerState>,
+    thread: OnceCell<Option<std::thread::JoinHandle<()>>>,
+}
+#[derive(Default)]
+struct PacerState {
+    on: AtomicBool,
+    /// Istenen kare daha islenmedi.
+    waiting: AtomicBool,
+    quit: AtomicBool,
+}
+impl Pacer {
+    fn set(&self, hub: HWND, on: bool) {
+        if self.shared.on.swap(on, Ordering::SeqCst) == on || !on {
+            return;
+        }
+        let (s, hub) = (self.shared.clone(), hub.0 as isize);
+        let t = self.thread.get_or_init(|| {
+            std::thread::Builder::new()
+                .name("arayuz-kare".into())
+                .spawn(move || {
+                    while !s.quit.load(Ordering::SeqCst) {
+                        if !s.on.load(Ordering::SeqCst) {
+                            std::thread::park();
+                            continue;
+                        }
+                        let start = Instant::now();
+                        let ok = unsafe { DwmFlush() }.is_ok();
+                        // Ekran kapaliyken hemen donebilir.
+                        if !ok || start.elapsed() < Duration::from_millis(1) {
+                            std::thread::sleep(Duration::from_millis(7));
+                        }
+                        if !s.waiting.swap(true, Ordering::SeqCst) {
+                            let sent = unsafe { PostMessageW(HWND(hub as _), FRAME, WPARAM(0), LPARAM(0)) };
+                            if sent.is_err() {
+                                s.waiting.store(false, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                })
+                .ok()
+        });
+        if let Some(t) = t {
+            t.thread().unpark();
+        }
+    }
+}
+impl Drop for Pacer {
+    fn drop(&mut self) {
+        self.shared.quit.store(true, Ordering::SeqCst);
+        if let Some(Some(t)) = self.thread.get() {
+            t.thread().unpark();
+        }
+    }
 }
 
 thread_local! {
@@ -352,6 +416,7 @@ impl App {
             theme: Cell::new(theme()),
             mode: Cell::new(p.cfg.mode),
             chat_mode: Cell::new(false),
+            dinleme: Cell::new(None),
             note: RefCell::default(),
             hotkey: RefCell::default(),
             bar: OnceCell::new(),
@@ -360,6 +425,7 @@ impl App {
             status: Cell::default(),
             seen: Cell::default(),
             overlay: RefCell::new(Overlay::new(LAYER_CLASS)?),
+            pacer: Pacer::default(),
             cfg: p.cfg,
             rx: p.rx,
             events: p.events,
@@ -457,9 +523,11 @@ impl App {
                 b.update_ambient(false);
             }
         }
-        let poll = visible || bar || self.card.borrow().is_some();
+        // Cubuk gizlense de dugmenin birakildigi gorulmeli.
+        let mic = self.bar.get().is_some_and(|b| b.mic_yokla(self));
+        let poll = visible || bar || mic || self.card.borrow().is_some();
         self.timer(T_POLL, poll.then_some(POLL_MS));
-        self.timer(T_ANIM, moving.then_some(ANIM_MS));
+        self.pacer.set(self.hub.get(), moving);
     }
     fn timer(&self, id: usize, every: Option<u32>) {
         unsafe {
@@ -557,6 +625,17 @@ impl App {
                     bar().show(self, false);
                 }
             }
+            Cmd::Dinleme(d) => {
+                let once = self.dinleme.replace(d);
+                bar().dinleme_yansit(d, once.map(|o| o.0) != d.map(|o| o.0));
+                return;
+            }
+            Cmd::Onizleme(m) => {
+                if self.dinleme.get().is_some() {
+                    bar().push_onizleme(&m);
+                }
+                return;
+            }
             Cmd::Mode(m) => {
                 self.mode.set(m);
                 self.refresh();
@@ -576,9 +655,9 @@ impl App {
             Cmd::Hotkey(h) => self.set_hotkey(h),
             Cmd::Clear => self.overlay.borrow_mut().clear(),
             Cmd::Target(..) | Cmd::Numbers(_) | Cmd::Draw(_) if stopped || self.cfg.offscreen => {}
-            Cmd::Target(m, label) => {
+            Cmd::Target(m, label, travel) => {
                 let below = self.card_window();
-                let _ = self.overlay.borrow_mut().target(&self.gfx, m, &label, self.cfg.pointer_ms, below);
+                let _ = self.overlay.borrow_mut().target(&self.gfx, m, &label, travel, below);
             }
             Cmd::Numbers(n) => {
                 let below = self.card_window();
@@ -620,10 +699,14 @@ impl App {
             }
             WM_HOTKEY => self.hotkey_pressed(Instant::now()),
             WM_TIMER if wp.0 == T_POLL => self.sync(),
-            WM_TIMER if wp.0 == T_ANIM => {
+            FRAME => {
+                self.pacer.shared.waiting.store(false, Ordering::SeqCst);
                 let below = self.card_window();
-                self.overlay.borrow_mut().tick(below);
-                self.sync();
+                self.overlay.borrow_mut().tick(&self.gfx, below);
+                // Oynarken durumu T_POLL yoklar; her karede yoklamak gereksiz.
+                if !self.overlay.borrow().moving() {
+                    self.sync();
+                }
             }
             TRAY => tepsi::clicked(self, lp.0 as u32 & 0xFFFF),
             WEB_IPC => {

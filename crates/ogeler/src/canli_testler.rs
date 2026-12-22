@@ -150,6 +150,43 @@ fn agacta_arama_da_bulur() {
     assert_eq!(&u.refind(o).unwrap(), o);
 }
 
+/// Her yol ayni pencerede ayni korumayla calisir; hatirlanan yolla da oge yeniden bulunur.
+#[test]
+fn hatirlanan_yol_ayni_ogeleri_verir() {
+    let p = Pencere::ac();
+    let w = p.bilgi();
+    let u = UiaElements::test_icin();
+    let beklenen = u.list(&w, 100, SURE).unwrap();
+    for yol in ["Genis", "Parca"] {
+        let u = UiaElements::test_icin();
+        u.yol_sec(&w, yol);
+        let v = u.list(&w, 100, SURE).unwrap();
+        assert_eq!(v, beklenen, "{yol}");
+        assert!(!format!("{v:?}").contains("cokgizli"));
+        // Canli baglantisi olmayan istemci ogeyi ayni yoldan arar.
+        let baska = UiaElements::test_icin();
+        baska.yol_sec(&w, yol);
+        let o = bul(&v, |e| e.name == "Tamam");
+        assert_eq!(&baska.refind(o).unwrap(), o, "{yol}");
+    }
+    // Gomulu icerigi olmayan pencerede ise yaramayan yol digerlerine birakir.
+    let u = UiaElements::test_icin();
+    u.yol_sec(&w, "Ic");
+    assert_eq!(u.list(&w, 100, SURE).unwrap(), beklenen);
+}
+
+#[test]
+fn asili_pencere_uzun_denemede_de_sinirli() {
+    let p = Pencere::ac();
+    let u = UiaElements::test_icin();
+    let w = p.bilgi();
+    p.gonder(WM_APP);
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    assert_eq!(u.list(&w, 50, Duration::from_millis(1000)), Err(Error::Timeout));
+    assert!(t.elapsed() < Duration::from_millis(1400), "{:?}", t.elapsed());
+}
+
 #[test]
 fn asili_pencere_zaman_asimina_ugrar() {
     let p = Pencere::ac();

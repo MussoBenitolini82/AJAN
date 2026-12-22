@@ -93,7 +93,7 @@ fn main() -> ortak::Result<()> {
 
     println!("5) onay kartlari (sen cevapla)");
     let ask = |title: &str, detail: String, needs_click| {
-        let req = ConfirmRequest { title: title.into(), detail, needs_click };
+        let req = ConfirmRequest { title: title.into(), detail, needs_click, siradan: false };
         println!("   {title}: {}", ui.ask(&req, &stop, Duration::from_secs(20)));
     };
     ask("Mesaj gönderilsin mi?", "Kime: Ayşe Yılmaz\nMetin: \"Toplantı 15:00'te, görüşürüz.\"".into(), true);

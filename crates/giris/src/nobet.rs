@@ -11,7 +11,7 @@ pub struct GuardConfig {
 }
 impl Default for GuardConfig {
     fn default() -> Self {
-        Self { double_esc_ms: 600, idle_ms: 1200, deadband_px: 8 }
+        Self { double_esc_ms: 600, idle_ms: 1200, deadband_px: 24 }
     }
 }
 
@@ -39,7 +39,7 @@ const ESC_HELD_MS: u64 = 1100;
 const MOVE_GAP_MS: u64 = 300;
 /// Ajan beklerken (or. onay dugmesine) tiklayan el dogal olarak biraz daha oynar; bu sure icindeki
 /// hareket duraklatmaz. Tik, tekerlek ve klavye yine hemen duraklatir.
-const AFTER_CLICK_MS: u64 = 1200;
+const AFTER_CLICK_MS: u64 = 1800;
 
 #[derive(Debug, Clone)]
 pub struct GuardLogic {
@@ -265,7 +265,7 @@ mod tests {
         let mut s = g();
         s.observe(Move(0, 0), false, false, 900);
         s.observe(Down(1), false, false, 1000);
-        assert_eq!(s.observe(Move(60, 0), false, true, 2300), Pause, "sure dolunca hareket duraklatir");
+        assert_eq!(s.observe(Move(60, 0), false, true, 2900), Pause, "sure dolunca hareket duraklatir");
         // Ajan calisirken gelen tik hosgoru baslatmaz.
         let mut s = g();
         s.observe(Move(0, 0), false, true, 900);
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn olu_bolge() {
-        let mut s = g();
+        let mut s = GuardLogic::new(GuardConfig { deadband_px: 8, ..GuardConfig::default() });
         s.observe(Move(100, 100), true, true, 0); // ajan fareyi buraya koydu
         assert_eq!(s.observe(Move(105, 100), false, true, 10), Nothing);
         assert_eq!(s.observe(Move(108, 100), false, true, 20), Nothing);
@@ -287,6 +287,14 @@ mod tests {
         }
         // Duran fareden gelen tek buyuk sicrama sayilir.
         assert_eq!(s.observe(Move(300, 0), false, true, 90_000), Pause);
+    }
+
+    #[test]
+    fn varsayilan_olu_bolge_kucuk_titresimi_yutar() {
+        let mut s = g();
+        s.observe(Move(100, 100), true, true, 0);
+        assert_eq!(s.observe(Move(115, 100), false, true, 10), Nothing);
+        assert_eq!(s.observe(Move(130, 100), false, true, 20), Pause);
     }
 
     #[test]

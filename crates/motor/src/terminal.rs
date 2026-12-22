@@ -23,6 +23,8 @@ pub(crate) fn hassas_yol_mu(yol: &str) -> bool {
     const ENGEL: &[&str] = &[
         "\\.env", ".ssh\\", "id_rsa", "id_ed25519", "id_ecdsa", "credentials", "secrets", "login data",
         "cookies", "web data", "ntds.dit", ".pem", ".pfx", ".key", "wallet", "config\\sam",
+        "logins.json", "key3.db", "key4.db", ".kdbx", ".npmrc", ".pypirc", ".netrc", "_netrc", ".aws\\", ".gnupg\\", ".ppk",
+        ".p12", ".jks", ".keystore", "consolehost_history", ".docker\\config.json", ".kube\\config", "auth.json",
         // Ajan'in ayarlari (API anahtarlari), pano ve komut gecmisi.
         "\\appdata\\local\\ajan\\",
     ];
@@ -68,6 +70,10 @@ fn salt_okunur(t: &str, dizin: Option<&str>) -> Option<String> {
     let gecer = match ad.as_str() {
         "dir" | "ls" | "get-childitem" => arg.iter().all(|a| yol_guvenli(a)),
         "type" | "cat" | "get-content" => {
+            // `-Wait` hic donmez.
+            if arg.iter().any(|a| a.to_lowercase().starts_with("-w")) {
+                return None;
+            }
             if arg.is_empty() || !arg.iter().all(|a| okunur_yol(a) && !hassas_hedef(a, dizin)) {
                 return None;
             }
@@ -77,7 +83,10 @@ fn salt_okunur(t: &str, dizin: Option<&str>) -> Option<String> {
         }
         // Uzak bilgisayar parametresi disaridan kimlik sorabilir.
         "get-process" => arg.iter().all(|a| !a.contains(':') && !a.to_lowercase().starts_with("-c")),
-        "where" | "where.exe" => arg.iter().all(|a| yol_guvenli(a)),
+        // PowerShell'de `where` baska bir komutun takma adidir.
+        "where" | "where.exe" => {
+            return arg.iter().all(|a| yol_guvenli(a)).then(|| format!("where.exe {}", arg.join(" ")).trim_end().to_string());
+        }
         "echo" => true,
         "whoami" => arg.iter().all(|a| a.starts_with('/')),
         "pwd" | "get-location" | "hostname" => arg.is_empty(),
@@ -463,6 +472,11 @@ mod tests {
         assert_eq!(komut_sinifla("type config", Some("C:\\Users\\a\\.ssh")), KomutRisk::OnayGerekli);
         assert_eq!(komut_sinifla("dir", Some("\\\\sunucu\\pay")), KomutRisk::OnayGerekli);
         assert!(!hassas_yol_mu("C:\\belgeler\\sample.txt"));
+        for y in ["C:\\u\\.npmrc", "C:/u/.aws/config", "D:\\a\\kasa.kdbx", "C:\\x\\PSReadLine\\ConsoleHost_history.txt", "C:\\f\\logins.json"] {
+            assert!(hassas_yol_mu(y), "{y}");
+        }
+        assert_eq!(komut_sinifla("type a.log -Wait", None), KomutRisk::OnayGerekli);
+        assert_eq!(komut_sinifla("where git", None), KomutRisk::SaltOkunur("where.exe git".into()));
         assert!(hassas_yol_mu("C:\\Windows\\System32\\config\\SAM"));
     }
 

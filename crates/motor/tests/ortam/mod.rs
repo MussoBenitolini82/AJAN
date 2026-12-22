@@ -42,6 +42,15 @@ pub struct World {
     /// Bu pencere hedefe ait sayilir.
     pub owned: Option<isize>,
     pub no_hit: bool,
+    /// Liste bu kadar surer; sure yetmezse zaman asimi.
+    pub list_needs: Duration,
+    pub budgets: Vec<Duration>,
+    /// Bu kadar `refind` once "yok" der (arayuz o an tazeleniyor).
+    pub refind_misses: usize,
+    /// Gosterilen adimlar ve o ana dek gonderilen girdi sayisi; kaldirma "-".
+    pub cues: Vec<(String, usize)>,
+    /// Gostergenin hedefe varma suresi.
+    pub glide: Duration,
 }
 
 #[derive(Clone)]
@@ -111,6 +120,11 @@ impl World {
             over: None,
             owned: None,
             no_hit: false,
+            list_needs: Duration::ZERO,
+            budgets: vec![],
+            refind_misses: 0,
+            cues: vec![],
+            glide: Duration::ZERO,
         }
     }
     pub fn win(&mut self, h: isize) -> &mut WindowInfo {
@@ -201,13 +215,28 @@ impl Input for Fake {
     }
 }
 impl Elements for Fake {
-    fn list(&self, win: &WindowInfo, _: usize, _: Duration) -> Result<Vec<Element>> {
+    fn list(&self, win: &WindowInfo, _: usize, budget: Duration) -> Result<Vec<Element>> {
+        let needs = self.with(|w| {
+            w.budgets.push(budget);
+            w.list_needs
+        });
+        std::thread::sleep(needs.min(budget));
+        if needs > budget {
+            return Err(Error::Timeout);
+        }
         self.with(|w| {
             w.listed.push(win.hwnd);
             Ok(w.elements.iter().filter(|e| e.hwnd == win.hwnd).cloned().collect())
         })
     }
     fn refind(&self, e: &Element) -> Result<Element> {
+        if self.with(|w| {
+            let n = w.refind_misses;
+            w.refind_misses = n.saturating_sub(1);
+            n > 0
+        }) {
+            return Err(Error::Stale("oge artik ekranda yok".into()));
+        }
         self.with(|w| w.elements.iter().find(|x| x.runtime_id == e.runtime_id).cloned())
             .ok_or_else(|| Error::Stale("oge yok".into()))
     }
@@ -323,6 +352,13 @@ pub fn config(mode: Mode) -> Config {
 }
 
 pub fn kit_cfg(cfg: Config) -> Kit {
+    kur(cfg, Arc::new(risk), None)
+}
+/// Sahte masaustu, gercek guvenlik kapisi.
+pub fn guvenli_kit() -> Kit {
+    kur(config(Mode::Drive), Arc::new(|a: &Action, c: &RiskContext| guvenlik::assess(a, c)), Some(Arc::new(guvenlik::siradan)))
+}
+fn kur(cfg: Config, risk: RiskFn, siradan: Option<SiradanFn>) -> Kit {
     let fake = Fake(Arc::new(Mutex::new(World::new())));
     let stop = StopToken::new();
     let f = Arc::new(fake.clone());
@@ -333,7 +369,7 @@ pub fn kit_cfg(cfg: Config) -> Kit {
         elements: f.clone(),
         desktop: f.clone(),
         confirm: f,
-        risk: Arc::new(risk),
+        risk,
         stop: stop.clone(),
         active: Arc::new(move |on| {
             a.with(|w| {
@@ -347,7 +383,23 @@ pub fn kit_cfg(cfg: Config) -> Kit {
     };
     let o = fake.clone();
     let popups = Arc::new(move |p: isize, w: isize| w == 1 && o.with(|x| x.owned == Some(p)));
-    Kit { fake, stop, engine: Arc::new(Engine::new(parts, cfg).with_popups(popups)) }
+    let c = fake.clone();
+    let pointer: PointerFn = Arc::new(move |cue| {
+        c.with(|w| {
+            let n = w.sent.len();
+            let text = cue.map_or("-".into(), |c| {
+                let r = c.rect.map_or(String::new(), |r| format!(" {},{},{},{}", r.x, r.y, r.w, r.h));
+                format!("{}|{}{r}{}", c.verb, c.name.unwrap_or(""), if c.hold { "" } else { " soner" })
+            });
+            w.cues.push((text, n));
+            w.glide
+        })
+    });
+    let mut engine = Engine::new(parts, cfg).with_popups(popups).with_pointer(pointer);
+    if let Some(f) = siradan {
+        engine = engine.with_siradan(f);
+    }
+    Kit { fake, stop, engine: Arc::new(engine) }
 }
 pub fn kit(mode: Mode) -> Kit {
     kit_cfg(config(mode))

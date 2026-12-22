@@ -7,7 +7,7 @@ mod depo;
 mod kasa;
 mod kayit;
 mod oynat;
-mod parola;
+pub(crate) mod parola;
 
 #[cfg(all(windows, test))]
 mod canli;

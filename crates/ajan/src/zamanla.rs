@@ -218,8 +218,13 @@ fn dosya_yolu() -> Option<PathBuf> {
 fn yukle(yol: &Path) -> Result<Vec<Is>, String> {
     let mut v: Vec<Is> = crate::dosya::json_liste(yol)?;
     let mut gorulen = std::collections::HashSet::new();
+    let ham = v.len();
     v.retain(|i| i.gecerli() && gorulen.insert(i.id));
     v.truncate(EN_COK_IS);
+    if v.len() < ham {
+        // Elenen kayitlar sonraki yazmada silinir; asli elde kalsin.
+        let _ = crate::dosya::bozugu_sakla(yol);
+    }
     Ok(v)
 }
 

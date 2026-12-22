@@ -1,12 +1,12 @@
 //! UI Automation istemcisi. COM nesneleri yalniz isci parcaciklarinda (MTA) yasar.
 //! Freefall (win/ax.rs, uia.rs) uzerinden uyarlandi, MIT.
 use crate::isci::{Havuz, Iptal};
-use crate::pencere::{bilgi, ekran, hwnd, kimlik_denetle, on_pencere, sinif, Fiziksel};
+use crate::pencere::{bilgi, ekran, hwnd, icerik_pencereleri, kimlik_denetle, on_pencere, sinif, Fiziksel};
 use crate::secim::{
     ad_kirp, ayni_metin, ayni_oge, deger_kirp, deger_okunur, eylemler, gorunen, rol, rol_adi, sec, Dugum,
 };
 use ortak::{Element, ElementAct, Elements, Error, Rect, Result, StopToken, WindowInfo};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{BSTR, VARIANT};
@@ -25,6 +25,68 @@ const EN_DERIN: usize = 80;
 const EN_COK_DEGER: usize = 60;
 const TEK_OGE: Duration = Duration::from_millis(1500);
 const EYLEM: Duration = Duration::from_secs(4);
+/// Bundan kisa surede yalniz tek yol denenir; bos ya da yetersiz sonucu cagiran uzun sureyle yeniden sorar.
+const TEK_YOL: Duration = Duration::from_millis(600);
+/// Kalan sure bundan azsa yeni bir yola baslanmaz.
+const EN_AZ: Duration = Duration::from_millis(60);
+/// Tarayici penceresinin cevresini gezmeye ayrilan sure.
+const CEVRE: Duration = Duration::from_millis(80);
+
+/// Pencerenin agacina ulasma yollari, denenme sirasiyla.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Yol {
+    /// Ust pencereden, ekranda olan her sey tek cagriyla.
+    Tek,
+    /// Gomulu tarayici penceresi tek cagriyla, cevresi parca parca. WinUI icindeki WebView2'de
+    /// (WhatsApp) sayfa saglamken ust pencereden tek cagri ~3 sn takilip hata verir.
+    Web,
+    /// Diger gomulu icerik pencerelerinden (CoreWindow).
+    Ic,
+    /// Ekran disi budamasiz (WinUI/UWP yanlis bildirebilir).
+    Genis,
+    /// Dugum dugum: sure dolunca eldeki kalir.
+    Parca,
+}
+const YOLLAR: [Yol; 5] = [Yol::Tek, Yol::Web, Yol::Ic, Yol::Genis, Yol::Parca];
+
+/// Once ise yaradigi bilinen yol, sonra digerleri. Takilan yol verilen sureye uymaz ve ardindakilere
+/// zaman birakmaz: yeniden denenmez.
+fn sira(k: &Kayit, kisa: bool) -> Vec<Yol> {
+    let ilk = k.yol.or(YOLLAR.into_iter().find(|y| Some(*y) != k.takilan)).unwrap_or(Yol::Tek);
+    let kalan = YOLLAR.into_iter().filter(|y| *y != ilk && Some(*y) != k.takilan && !kisa);
+    std::iter::once(ilk).chain(kalan).collect()
+}
+
+/// Agac aksadiysa buyugunu tek cagriyla istemek bosunadir; aksamadiysa parca parca gezmek yeni bir sey bulmaz.
+fn denenir(y: Yol, aksadi: bool) -> bool {
+    match y {
+        Yol::Ic | Yol::Genis => !aksadi,
+        Yol::Parca => aksadi,
+        Yol::Tek | Yol::Web => true,
+    }
+}
+
+/// Bir pencere icin hatirlananlar.
+#[derive(Debug, Clone, Copy)]
+struct Kayit {
+    kimlik: (u32, u64),
+    /// Son dolu listeyi veren yol.
+    yol: Option<Yol>,
+    /// Suresinde donmeyen yol.
+    takilan: Option<Yol>,
+    /// Uzun deneme yapildi: icerigi uyanmamis sayip yeniden istemeye gerek yok.
+    denendi: bool,
+}
+
+type Agac = (Vec<Dugum>, Vec<IUIAutomationElement>);
+
+#[derive(Default)]
+struct Liste {
+    ogeler: Vec<Element>,
+    yol: Option<Yol>,
+    /// Sayfasi henuz gelmemis: uzun denemeye deger.
+    eksik: bool,
+}
 
 const ONBELLEK: [UIA_PROPERTY_ID; 18] = [
     UIA_ControlTypePropertyId,
@@ -69,8 +131,12 @@ struct Baglam {
     uia: IUIAutomation2,
     /// Butun alt agac, ekranda olanlar.
     agac: IUIAutomationCacheRequest,
+    /// Ekran disi budamasiz kontrol gorunumu (WinUI/UWP yanlis offscreen bildiren kaplar icin).
+    agac_genis: IUIAutomationCacheRequest,
     /// Yalniz ogenin kendisi.
     tek: IUIAutomationCacheRequest,
+    /// Oge ve ekrandaki dogrudan cocuklari.
+    katman: IUIAutomationCacheRequest,
     gorulen: HashMap<(isize, Vec<i32>), IUIAutomationElement>,
     // Alanlar sirayla birakilir: COM en son kapanir.
     _com: Mta,
@@ -101,7 +167,9 @@ impl Baglam {
                 Ok(c)
             };
             let agac = istek(TreeScope_Subtree).map_err(hata)?;
+            let agac_genis = istek(TreeScope_Subtree).map_err(hata)?;
             let tek = istek(TreeScope_Element).map_err(hata)?;
+            let katman = istek(TreeScope(TreeScope_Element.0 | TreeScope_Children.0)).map_err(hata)?;
             // Ekran disi dugumler hic tasinmaz. Parola alani suzulmez: altinin atlanmasi ona bagli.
             let suzgec = || -> windows::core::Result<IUIAutomationCondition> {
                 let gorunur = uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
@@ -109,7 +177,9 @@ impl Baglam {
                 uia.CreateAndCondition(&uia.ControlViewCondition()?, &uia.CreateOrCondition(&gorunur, &parola)?)
             };
             agac.SetTreeFilter(&suzgec().map_err(hata)?).map_err(hata)?;
-            Ok(Self { uia, agac, tek, gorulen: HashMap::new(), _com: com, _dpi: dpi })
+            katman.SetTreeFilter(&suzgec().map_err(hata)?).map_err(hata)?;
+            agac_genis.SetTreeFilter(&uia.ControlViewCondition().map_err(hata)?).map_err(hata)?;
+            Ok(Self { uia, agac, agac_genis, tek, katman, gorulen: HashMap::new(), _com: com, _dpi: dpi })
         }
     }
 
@@ -145,12 +215,80 @@ impl Baglam {
         }
     }
 
-    /// Pencerenin ekrandaki dugumleri, agac sirasinda. Tek surecler arasi cagri.
-    fn gez(&self, h: isize) -> Result<(Vec<Dugum>, Vec<IUIAutomationElement>)> {
-        let kok = unsafe { self.uia.ElementFromHandleBuildCache(hwnd(h), &self.agac) }.map_err(hata)?;
+    /// Verilen pencerelerin agaci, agac sirasinda. Pencere basina tek surecler arasi cagri.
+    fn gez(&self, kokler: &[isize], istek: &IUIAutomationCacheRequest, son: Instant) -> Result<Agac> {
         let (mut d, mut e) = (Vec::new(), Vec::new());
-        topla(kok, None, 0, &mut d, &mut e);
-        Ok((d, e))
+        let mut sorun = None;
+        for h in kokler {
+            self.sure(son.saturating_duration_since(Instant::now()));
+            match unsafe { self.uia.ElementFromHandleBuildCache(hwnd(*h), istek) } {
+                Ok(kok) => topla(kok, None, 0, &mut d, &mut e),
+                Err(x) => sorun = Some(hata(x)),
+            }
+        }
+        match sorun {
+            Some(x) if d.is_empty() => Err(x),
+            _ => Ok((d, e)),
+        }
+    }
+
+    /// Ust pencereden baslayip dugum dugum iner; sayfaya hic rastlamazsa gomulu iceriklerden surer.
+    /// `once`: baska yoldan gelmis dugumler. Ayni kimlik ikinci kez alinmaz: WebView2 sayfasi agacta
+    /// hem XAML ogesinin hem kendi penceresinin altinda gorunur.
+    fn gez_parca(&self, h: isize, once: Agac, son: Instant) -> Result<Agac> {
+        let kalan = || son.saturating_duration_since(Instant::now());
+        let (mut d, mut e) = once;
+        let mut gorulen: HashSet<Vec<i32>> = e.iter().filter_map(|x| self.calisma_kimligi(x).ok()).collect();
+        let cocuk = |x: &IUIAutomationElement| -> Vec<IUIAutomationElement> {
+            self.sure(kalan());
+            let Ok(c) = (unsafe { x.BuildUpdatedCache(&self.katman).and_then(|x| x.GetCachedChildren()) }) else {
+                return Vec::new();
+            };
+            (0..unsafe { c.Length() }.unwrap_or(0)).filter_map(|i| unsafe { c.GetElement(i) }.ok()).collect()
+        };
+        let mut sorun = None;
+        let mut in_ = |h: isize, d: &mut Vec<Dugum>, e: &mut Vec<IUIAutomationElement>| {
+            self.sure(kalan());
+            match unsafe { self.uia.ElementFromHandleBuildCache(hwnd(h), &self.tek) } {
+                Ok(k) => {
+                    let ilk_kez = |x: &IUIAutomationElement| self.calisma_kimligi(x).map_or(true, |i| gorulen.insert(i));
+                    yay(k, dugum, cocuk, ilk_kez, || !kalan().is_zero(), d, e)
+                }
+                Err(x) => sorun = Some(hata(x)),
+            }
+        };
+        in_(h, &mut d, &mut e);
+        if bos_belge(&d) {
+            for c in icerik_pencereleri(h).1 {
+                if !kalan().is_zero() {
+                    in_(c, &mut d, &mut e);
+                }
+            }
+        }
+        match sorun {
+            Some(x) if d.is_empty() => Err(x),
+            _ => Ok((d, e)),
+        }
+    }
+
+    fn gez_web(&self, h: isize, son: Instant) -> Result<Agac> {
+        let web = icerik_pencereleri(h).0;
+        if web.is_empty() {
+            return Ok(Default::default());
+        }
+        let sayfa = self.gez(&web, &self.agac, son)?;
+        // Cevresi (baslik dugmeleri) sayfayi bekletmesin.
+        self.gez_parca(h, sayfa, son.min(Instant::now() + CEVRE))
+    }
+
+    fn yoldan(&self, h: isize, yol: Yol, son: Instant) -> Result<Agac> {
+        match yol {
+            Yol::Tek => self.gez(&[h], &self.agac, son),
+            Yol::Web => self.gez_web(h, son),
+            Yol::Ic => self.gez(&icerik_pencereleri(h).1, &self.agac, son),
+            Yol::Genis => self.gez(&[h], &self.agac_genis, son),
+            Yol::Parca => self.gez_parca(h, Default::default(), son),
+        }
     }
 
     fn sakla(&mut self, h: isize, id: &[i32], e: &IUIAutomationElement) {
@@ -160,28 +298,77 @@ impl Baglam {
         self.gorulen.insert((h, id.to_vec()), e.clone());
     }
 
-    fn listele(&mut self, w: &WindowInfo, limit: usize, son: Instant, uyandir: bool) -> Result<Vec<Element>> {
+    /// `kisa`: yalniz bir yol denenir.
+    fn listele(
+        &mut self,
+        w: &WindowInfo,
+        limit: usize,
+        son: Instant,
+        kisa: bool,
+        bilinen: Kayit,
+    ) -> Result<Liste> {
         let canli = bilgi(w.hwnd);
         kimlik_denetle((w.pid, w.start_time), canli.as_ref())?;
         let alan = canli.map(|c| c.rect).unwrap_or_default();
         let kalan = || son.saturating_duration_since(Instant::now());
-        self.sure(kalan());
-        let (mut d, mut e) = self.gez(w.hwnd)?;
-        // Chromium agacini ilk soruda kurmaya baslar: ilk seferde bos gelen belgeye bir sans daha.
-        if uyandir && kalan() > Duration::from_millis(700) && bos_belge(&d) && sinif(hwnd(w.hwnd)).starts_with("Chrome")
-        {
-            std::thread::sleep(Duration::from_millis(300));
-            self.sure(kalan());
-            if let Ok(yeni) = self.gez(w.hwnd) {
-                (d, e) = yeni;
+        let cls = sinif(hwnd(w.hwnd));
+        let web = cls.starts_with("Chrome_") || !icerik_pencereleri(w.hwnd).0.is_empty();
+        let kabuk = cls.starts_with("ApplicationFrameWindow") || cls.starts_with("WinUIDesktopWin32WindowClass");
+        // Sayfasi gelmemis tarayici/WebView2 penceresinde baslik dugmeleri doner: bir kez uzun denemeye deger.
+        let zayif = |d: &[Dugum], n: usize| n == 0 || (web && !bilinen.denendi && bos_belge(d));
+        let mut uyandir = !bilinen.denendi;
+        let mut aksadi = bilinen.takilan.is_some();
+        let mut sorun = bilinen.takilan.map(|_| Error::Timeout);
+        let mut en_iyi: (Agac, Vec<(usize, Rect)>, Option<Yol>) = Default::default();
+        let mut yollar = VecDeque::from(sira(&bilinen, kisa));
+        while let Some(yol) = yollar.pop_front() {
+            if Some(yol) != bilinen.yol && !denenir(yol, aksadi) {
+                continue;
+            }
+            if kalan() < EN_AZ {
+                sorun = Some(Error::Timeout);
+                break;
+            }
+            // Takilan bir yol ardindakilere de sure birakir.
+            let pay = if kisa || yol == Yol::Parca { 1.0 } else { 0.5 };
+            match self.yoldan(w.hwnd, yol, Instant::now() + kalan().mul_f32(pay)) {
+                Err(x) => {
+                    aksadi = true;
+                    sorun = Some(x);
+                }
+                Ok((d, e)) => {
+                    let secilen = sec(&d, alan, ekran(), limit);
+                    let eksik = zayif(&d, secilen.len());
+                    if secilen.len() > en_iyi.1.len() {
+                        en_iyi = ((d, e), secilen, Some(yol));
+                    }
+                    if !eksik {
+                        break;
+                    }
+                    // Chromium ve WinUI/UWP agacini ilk soruda kurmaya baslar: ayni yola bir sans daha.
+                    if uyandir && !kisa && (web || kabuk) && kalan() > Duration::from_millis(500) {
+                        uyandir = false;
+                        std::thread::sleep(Duration::from_millis(250));
+                        yollar.push_front(yol);
+                    }
+                }
             }
         }
-        let secilen = sec(&d, alan, ekran(), limit);
+        let ((d, e), secilen, yol) = en_iyi;
+        let eksik = kisa && zayif(&d, secilen.len());
+        // Bir yol yanit vermediyse "oge yok" denemez.
+        if let (true, Some(x)) = (secilen.is_empty(), sorun) {
+            return Err(x);
+        }
         self.gorulen.retain(|k, _| k.0 != w.hwnd);
         let mut out: Vec<Element> = Vec::with_capacity(secilen.len());
         let mut tekrar: Vec<Vec<i32>> = Vec::new();
         let mut deger = 0;
         for (i, r) in secilen {
+            // Cagiranin suresi dolarsa hepsi kaybolur: eldeki verilir.
+            if kalan().is_zero() && !out.is_empty() {
+                break;
+            }
             let Ok(id) = self.calisma_kimligi(&e[i]) else { continue };
             // Ayni kimlikli iki oge guvenle yeniden bulunamaz: refind agacta arayip belirsiz der.
             if self.gorulen.contains_key(&(w.hwnd, id.clone())) {
@@ -204,14 +391,14 @@ impl Baglam {
         for id in tekrar {
             self.gorulen.remove(&(w.hwnd, id));
         }
-        Ok(out)
+        Ok(Liste { ogeler: out, yol, eksik })
     }
 
     /// Ogeyi canli bulur: once elde tutulan baglantidan (tek cagri), olmazsa agacta kimlikle arayarak.
-    fn bul(&mut self, o: &Element, kimlik: (u32, u64)) -> Result<(Element, IUIAutomationElement)> {
+    fn bul(&mut self, o: &Element, k: Kayit, son: Instant) -> Result<(Element, IUIAutomationElement)> {
         let canli = bilgi(o.hwnd);
         // Surec denetimi pencerededir: magaza uygulamasinin ogeleri baska (icteki) surecten gelir.
-        kimlik_denetle(kimlik, canli.as_ref())?;
+        kimlik_denetle(k.kimlik, canli.as_ref())?;
         let alan = canli.map(|c| c.rect).unwrap_or_default();
         let anahtar = (o.hwnd, o.runtime_id.clone());
         let mut aday = None;
@@ -224,12 +411,32 @@ impl Baglam {
         }
         if aday.as_ref().is_none_or(|(d, _)| !ayni_oge(o, d) || gorunen(d, alan, ekran()).is_none()) {
             self.gorulen.remove(&anahtar);
-            let (d, e) = self.gez(o.hwnd)?;
-            let mut eslesen =
-                d.into_iter().zip(e).filter(|(_, e)| self.calisma_kimligi(e).is_ok_and(|i| i == o.runtime_id));
-            aday = eslesen.next();
-            if eslesen.next().is_some() {
-                return Err(Error::Stale("ayni kimlikte birden cok oge var".into()));
+            let kalan = || son.saturating_duration_since(Instant::now());
+            let mut sorun = None;
+            aday = None;
+            for yol in sira(&k, false) {
+                if (Some(yol) != k.yol && !denenir(yol, k.takilan.is_some())) || kalan() < EN_AZ {
+                    continue;
+                }
+                let (d, e) = match self.yoldan(o.hwnd, yol, Instant::now() + kalan().mul_f32(0.6)) {
+                    Ok(a) => a,
+                    Err(x) => {
+                        sorun.get_or_insert(x);
+                        continue;
+                    }
+                };
+                let mut eslesen =
+                    d.into_iter().zip(e).filter(|(_, e)| self.calisma_kimligi(e).is_ok_and(|i| i == o.runtime_id));
+                aday = eslesen.next();
+                if eslesen.next().is_some() {
+                    return Err(Error::Stale("ayni kimlikte birden cok oge var".into()));
+                }
+                if aday.is_some() {
+                    break;
+                }
+            }
+            if let (None, Some(x)) = (&aday, sorun) {
+                return Err(x);
             }
         }
         let Some((d, e)) = aday else { return Err(Error::Stale("oge artik ekranda yok".into())) };
@@ -279,12 +486,12 @@ impl Baglam {
     fn uygula(
         &mut self,
         o: &Element,
-        kimlik: (u32, u64),
+        k: Kayit,
         act: ElementAct,
         metin: Option<&str>,
         basla: impl Fn() -> Result<()>,
     ) -> Result<()> {
-        let (canli, e) = self.bul(o, kimlik)?;
+        let (canli, e) = self.bul(o, k, Instant::now() + EYLEM.mul_f32(0.8))?;
         if !canli.enabled {
             return Err(Error::Blocked("oge devre disi".into()));
         }
@@ -489,6 +696,33 @@ fn topla(
     }
 }
 
+/// Genislemesine gezer: sure dolunca ust duzeyler tamdir. `devam` false olunca yeni cocuk sorulmaz.
+fn yay<T>(
+    kok: T,
+    dugum: impl Fn(&T, Option<usize>) -> Dugum,
+    cocuk: impl Fn(&T) -> Vec<T>,
+    mut ilk_kez: impl FnMut(&T) -> bool,
+    devam: impl Fn() -> bool,
+    d: &mut Vec<Dugum>,
+    out: &mut Vec<T>,
+) {
+    let mut kuyruk = VecDeque::from([(kok, None, 0)]);
+    while let Some((e, ust, derin)) = kuyruk.pop_front() {
+        if d.len() >= EN_COK_DUGUM {
+            return;
+        }
+        let yeni = dugum(&e, ust);
+        if atlanir_yaprak(&yeni) || !ilk_kez(&e) {
+            continue;
+        }
+        if inilir(&yeni, derin) && devam() {
+            kuyruk.extend(cocuk(&e).into_iter().map(|c| (c, Some(d.len()), derin + 1)));
+        }
+        d.push(yeni);
+        out.push(e);
+    }
+}
+
 /// Icinde bir sey olan belge yok: erisilebilirlik agaci henuz kurulmamis olabilir.
 fn bos_belge(d: &[Dugum]) -> bool {
     !d.iter().any(|x| x.ust.is_some_and(|u| rol(&d[u]) == Some("document")))
@@ -497,8 +731,8 @@ fn bos_belge(d: &[Dugum]) -> bool {
 /// UI Automation ile oge listesi ve fareyi oynatmayan eylemler.
 pub struct UiaElements {
     havuz: Havuz<Baglam>,
-    /// hwnd -> (pid, start_time): verilen ogelerin pencereleri hangi surecindi. Element'te bu bilgi yok.
-    kimlikler: Arc<Mutex<HashMap<isize, (u32, u64)>>>,
+    /// Verilen ogelerin pencereleri hangi surecindi (Element'te bu bilgi yok) ve agaci hangi yoldan geldi.
+    kimlikler: Arc<Mutex<HashMap<isize, Kayit>>>,
     /// Yalniz testler kendi penceresine dokunabilir.
     kendim: bool,
 }
@@ -517,6 +751,13 @@ impl UiaElements {
         Self { kendim: true, ..Self::new() }
     }
 
+    #[cfg(test)]
+    pub(crate) fn yol_sec(&self, w: &WindowInfo, ad: &str) {
+        self.kaydet(w);
+        let yol = YOLLAR.into_iter().find(|y| format!("{y:?}") == ad);
+        self.kimlikler.lock().unwrap().get_mut(&w.hwnd).unwrap().yol = Some(yol.unwrap());
+    }
+
     /// Ajan kendi arayuzunu (ornegin onay penceresini) goremez ve ona basamaz.
     fn kendi_degil(&self, pid: u32) -> Result<()> {
         if pid == std::process::id() && !self.kendim {
@@ -531,14 +772,18 @@ impl UiaElements {
         if k.len() > 500 {
             k.clear();
         }
-        let yeni = (w.pid, w.start_time);
-        k.insert(w.hwnd, yeni) != Some(yeni)
+        let kimlik = (w.pid, w.start_time);
+        if k.get(&w.hwnd).is_some_and(|x| x.kimlik == kimlik) {
+            return false;
+        }
+        k.insert(w.hwnd, Kayit { kimlik, yol: None, takilan: None, denendi: false });
+        true
     }
 
-    fn kimlik(&self, h: isize) -> Result<(u32, u64)> {
+    fn kayit(&self, h: isize) -> Result<Kayit> {
         let k = self.kimlikler.lock().unwrap_or_else(|e| e.into_inner()).get(&h).copied();
         let k = k.ok_or_else(|| Error::Stale("bu pencere henuz listelenmedi".into()))?;
-        self.kendi_degil(k.0)?;
+        self.kendi_degil(k.kimlik.0)?;
         Ok(k)
     }
 }
@@ -548,17 +793,45 @@ impl Elements for UiaElements {
         self.kendi_degil(window.pid)?;
         // Sonucun cagirana yetismesi icin ic sure biraz daha kisa.
         let ic_sure = budget.mul_f32(0.9);
-        let ilk = self.kaydet(window);
-        let w = window.clone();
-        self.havuz.calistir(budget, move |b, _| b.listele(&w, limit, Instant::now() + ic_sure, ilk))
+        self.kaydet(window);
+        let bilinen = self.kayit(window.hwnd)?;
+        let kisa = budget < TEK_YOL;
+        let (bas, w) = (Instant::now(), window.clone());
+        let mut r = self.havuz.calistir(budget, move |b, _| b.listele(&w, limit, Instant::now() + ic_sure, kisa, bilinen));
+        // UIA yuk altinda gecici E_FAIL verebilir; okumak zararsizdir, kalan surede bir kez yinelenir.
+        let kalan = budget.saturating_sub(bas.elapsed());
+        if matches!(r, Err(Error::Os(_))) && kalan > EN_AZ {
+            let w = window.clone();
+            r = self.havuz.calistir(kalan, move |b, _| b.listele(&w, limit, Instant::now() + kalan.mul_f32(0.9), kisa, bilinen));
+        }
+        let mut hepsi = self.kimlikler.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = hepsi.get_mut(&window.hwnd).filter(|k| k.kimlik == bilinen.kimlik) {
+            k.denendi |= !kisa;
+            match &r {
+                Ok(l) if !kisa && l.yol.is_some() => k.yol = l.yol,
+                // Ilk yol donmedi: sonraki uzun deneme ondan baslamasin.
+                Err(Error::Timeout) if kisa => {
+                    k.takilan = Some(sira(&bilinen, true)[0]);
+                    k.yol = k.yol.filter(|y| Some(*y) != k.takilan);
+                }
+                // Hicbiri olmadi: gecici bir tikanma olabilir, bastan baslanir.
+                Err(Error::Timeout) => (k.yol, k.takilan) = (None, None),
+                _ => {}
+            }
+        }
+        drop(hepsi);
+        match r? {
+            l if l.eksik => Err(Error::Timeout),
+            l => Ok(l.ogeler),
+        }
     }
 
     fn refind(&self, element: &Element) -> Result<Element> {
-        let kimlik = self.kimlik(element.hwnd)?;
+        let k = self.kayit(element.hwnd)?;
         let o = element.clone();
         self.havuz.calistir(TEK_OGE, move |b, _| {
             b.sure(TEK_OGE);
-            b.bul(&o, kimlik).map(|x| x.0)
+            b.bul(&o, k, Instant::now() + TEK_OGE.mul_f32(0.9)).map(|x| x.0)
         })
     }
 
@@ -630,7 +903,7 @@ impl Elements for UiaElements {
     fn act(&self, stop: &StopToken, element: &Element, act: ElementAct, text: Option<&str>) -> Result<()> {
         let devir = stop.epoch();
         stop.check()?;
-        let kimlik = self.kimlik(element.hwnd)?;
+        let k = self.kayit(element.hwnd)?;
         let (stop, o, metin) = (stop.clone(), element.clone(), text.map(str::to_owned));
         self.havuz.calistir(EYLEM, move |b, iptal: &Iptal| {
             b.sure(EYLEM);
@@ -642,7 +915,7 @@ impl Elements for UiaElements {
                 }
                 iptal.basla()
             };
-            b.uygula(&o, kimlik, act, metin.as_deref(), basla)
+            b.uygula(&o, k, act, metin.as_deref(), basla)
         })
     }
 }
@@ -693,6 +966,63 @@ mod tests {
         assert_eq!(k(UIA_E_TIMEOUT), Error::Timeout);
         assert!(matches!(k(UIA_E_ELEMENTNOTAVAILABLE), Error::Stale(_)));
         assert!(matches!(k(UIA_E_ELEMENTNOTENABLED), Error::Blocked(_)));
+    }
+
+    #[test]
+    fn yol_sirasi() {
+        let k = |yol, takilan| Kayit { kimlik: (1, 1), yol, takilan, denendi: false };
+        assert_eq!(sira(&k(None, None), true), [Yol::Tek]);
+        assert_eq!(sira(&k(Some(Yol::Parca), None), true), [Yol::Parca], "hatirlanan yol kisa surede de ilk");
+        assert_eq!(sira(&k(None, None), false), YOLLAR);
+        let v = sira(&k(Some(Yol::Ic), None), false);
+        assert!(v[0] == Yol::Ic && v[1] == Yol::Tek && v.len() == YOLLAR.len());
+        // Takilan yol hic denenmez.
+        assert_eq!(sira(&k(None, Some(Yol::Tek)), false), YOLLAR[1..]);
+        assert!(!sira(&k(Some(Yol::Web), Some(Yol::Tek)), false).contains(&Yol::Tek));
+        assert!(!denenir(Yol::Parca, false) && denenir(Yol::Parca, true));
+        assert!(!denenir(Yol::Genis, true) && denenir(Yol::Genis, false));
+    }
+
+    #[test]
+    fn hatirlanan_yol_yalniz_ayni_surec_icindir() {
+        let (w, _) = sahte(1);
+        let u = UiaElements::new();
+        assert!(u.kaydet(&w));
+        let yaz = |f: fn(&mut Kayit)| f(u.kimlikler.lock().unwrap().get_mut(&w.hwnd).unwrap());
+        yaz(|k| (k.yol, k.denendi) = (Some(Yol::Ic), true));
+        assert!(!u.kaydet(&w), "nokta/odak sorusu kaydi silmez");
+        assert_eq!(u.kayit(w.hwnd).unwrap().yol, Some(Yol::Ic));
+        assert!(u.kaydet(&WindowInfo { start_time: 8, ..w.clone() }));
+        let k = u.kayit(w.hwnd).unwrap();
+        assert!(k.yol.is_none() && !k.denendi);
+    }
+
+    /// 0 -> 1..=3, her biri -> 10*n+1..=10*n+3
+    #[test]
+    fn parca_gezinti_sure_dolunca_eldekini_verir() {
+        let cocuk = |n: &i32| if *n < 10 { (1..=3).map(|i| n * 10 + i).collect() } else { vec![] };
+        let grup = |_: &i32, ust| Dugum { ust, tip: UIA_GroupControlTypeId.0, ..Default::default() };
+        let gez = |izin: usize| {
+            let (mut d, mut v, sayac) = (vec![], vec![], std::cell::Cell::new(0));
+            let devam = || sayac.replace(sayac.get() + 1) < izin;
+            yay(0, grup, cocuk, |_| true, devam, &mut d, &mut v);
+            assert_eq!(d.len(), v.len());
+            assert!(d.iter().enumerate().all(|(i, x)| x.ust.is_none_or(|u| u < i)));
+            v
+        };
+        assert_eq!(gez(99).len(), 13);
+        assert_eq!(gez(2), [0, 1, 2, 3, 11, 12, 13], "sorulan dallar tam, kalanlar yaprak");
+        assert_eq!(gez(0), [0]);
+        // Parola alaninin altina inilmez.
+        let parola = |_: &i32, ust| Dugum { ust, parola: true, ..Default::default() };
+        let (mut d, mut v) = (vec![], vec![]);
+        yay(0, parola, cocuk, |_| true, || true, &mut d, &mut v);
+        assert_eq!(v, [0]);
+        // Iki yerde gorunen dal bir kez alinir.
+        let (mut d, mut v, mut gorulen) = (vec![], vec![], HashSet::new());
+        let cift = |n: &i32| if *n < 3 { vec![n + 1, 7] } else { vec![] };
+        yay(0, grup, cift, |n| gorulen.insert(*n), || true, &mut d, &mut v);
+        assert_eq!(v, [0, 1, 7, 2, 3]);
     }
 
     #[test]

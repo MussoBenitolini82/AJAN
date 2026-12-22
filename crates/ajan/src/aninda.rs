@@ -71,7 +71,10 @@ const EN_UZUN: usize = 160;
 const ACILANLAR: &[(AnindaKomut, &[&str])] = &[
     (
         AnindaKomut::UygulamaAc("WhatsApp"),
-        &["whatsapp", "whatsap", "whats app", "vatsap", "vatsapp", "vatsab", "batsap", "batsab"],
+        &[
+            "whatsapp", "whatsap", "whats app", "vatsap", "vatsapp", "vatsab", "vatsabi", "vat sab", "batsap",
+            "batsab", "wp",
+        ],
     ),
     (AnindaKomut::UygulamaAc("Chrome"), &["chrome", "google chrome"]),
     (AnindaKomut::UygulamaAc("Opera"), &["opera"]),
@@ -81,19 +84,26 @@ const ACILANLAR: &[(AnindaKomut, &[&str])] = &[
     (AnindaKomut::UygulamaAc("Steam"), &["steam"]),
     (
         AnindaKomut::UygulamaAc("Riot Client"),
-        &["lol", "league of legends", "riot", "riot games", "riot client"],
+        &["lol", "league of legends", "riot", "riot games", "riot game", "riot client", "yoglu", "dayot", "dayot games"],
     ),
     (AnindaKomut::UygulamaAc("Not Defteri"), &["not defteri", "notepad"]),
     (AnindaKomut::UygulamaAc("Hesap Makinesi"), &["hesap makinesi", "calc"]),
     (AnindaKomut::UygulamaAc("VS Code"), &["vs code", "vscode", "visual studio code"]),
     (AnindaKomut::UygulamaAc("Claude"), &["claude", "claud", "klod"]),
     (AnindaKomut::UygulamaAc("Antigravity"), &["antigravity", "anti gravity"]),
+    (AnindaKomut::UygulamaAc("SolidWorks"), &["solidworks", "solid works", "solid", "sw"]),
+    (AnindaKomut::UygulamaAc("Obsidian"), &["obsidian", "obsidiyen", "obsidyan"]),
+    (AnindaKomut::UygulamaAc("CodeBlocks"), &["codeblocks", "code blocks"]),
+    (AnindaKomut::UygulamaAc("Word"), &["word", "microsoft word"]),
+    (AnindaKomut::UygulamaAc("Excel"), &["excel", "microsoft excel"]),
+    (AnindaKomut::UygulamaAc("PowerPoint"), &["powerpoint", "power point"]),
     (
         AnindaKomut::UrlAc("YouTube", "https://www.youtube.com"),
         &["youtube", "you tube", "yutub", "yutup"],
     ),
     (AnindaKomut::UrlAc("Gmail", "https://mail.google.com"), &["gmail"]),
     (AnindaKomut::UrlAc("GitHub", "https://github.com"), &["github", "git hub"]),
+    (AnindaKomut::UrlAc("Instagram", "https://www.instagram.com"), &["instagram", "insta"]),
 ];
 
 /// Uygulamanin bilinen yazimlari; pencere duzenleyici de ayni adlari tanir.
@@ -130,6 +140,72 @@ pub(crate) fn ad_mi(hedef: &str, ad: &str, hal: Hal) -> bool {
     }
 }
 
+/// Cumle basindaki uygulama adinin aldigi ek.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ek {
+    Yalin,
+    Belirtme,
+    Yonelme,
+    /// "WhatsApp'ta", "WhatsApp'tan"
+    Bulunma,
+}
+
+/// Katlanmis sozcuklerin basindaki bilinen uygulama, eki ve kapladigi sozcuk sayisi.
+pub(crate) fn uygulama_basi(s: &[&str]) -> Option<(&'static str, Ek, usize)> {
+    const BULUNMA: &[&str] = &["ta", "te", "da", "de", "tan", "ten", "dan", "den", "nda", "nde", "ndan", "nden"];
+    for (k, adlar) in ACILANLAR {
+        let AnindaKomut::UygulamaAc(ad) = k else { continue };
+        for a in *adlar {
+            // Ek ayri yazilmis olabilir: once uzun bicime bakilir.
+            for n in (1..=s.len().min(a.split(' ').count() + 1)).rev() {
+                let hedef = s[..n].join(" ");
+                let ek = match hedef.strip_prefix(a) {
+                    None => continue,
+                    Some("") => Ek::Yalin,
+                    Some(e) if BULUNMA.contains(&e.trim_start_matches([' ', '\''])) => Ek::Bulunma,
+                    Some(_) if ad_mi(&hedef, a, Hal::Belirtme) => Ek::Belirtme,
+                    Some(_) if ad_mi(&hedef, a, Hal::Yonelme) => Ek::Yonelme,
+                    Some(_) => continue,
+                };
+                return Some((ad, ek, n));
+            }
+        }
+    }
+    None
+}
+
+/// Istek modele giderken onceden acilabilecek uygulama: "WhatsApp'ı açıp ...", "Not Defteri'ne şunu yaz: ...".
+/// Yalniz `ACILANLAR`daki uygulamalar; adres, terminal ve kurulum buradan gecmez.
+pub(crate) fn onden_acilacak(metin: &str) -> Option<&'static str> {
+    const AC: &[&str] = &["ac", "acip", "acsana", "baslat", "baslatip"];
+    const IS: &[&str] = &["yaz", "gonder", "yolla", "at", "ara", "arat", "bul", "bak", "gir", "oynat", "cal", "ac"];
+    if matches!(karar::karar_ver(metin), karar::Karar::Sor(_) | karar::Karar::Model { neden: "soru", .. }) {
+        return None;
+    }
+    let katli = fold(metin).replace(['’', '‘', '`', '´'], "'");
+    let s: Vec<&str> = katli
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| ".,!?:;…\"“”".contains(c)))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let bas = s.iter().take_while(|w| matches!(**w, "lutfen" | "hadi" | "hey" | "ajan" | "simdi" | "hemen" | "bi" | "kanka" | "abi")).count();
+    // "Ahmet'e WhatsApp'tan ...": alicidan sonra da gelebilir.
+    let alicili = |i: usize| i > bas && ["'e", "'a", "'ye", "'ya"].iter().any(|e| s[i - 1].ends_with(e));
+    let (ad, ek, i) = (bas..s.len().min(bas + 4))
+        .filter(|i| *i == bas || alicili(*i))
+        .find_map(|i| uygulama_basi(&s[i..]).map(|(ad, ek, n)| (ad, ek, i + n)))?;
+    let son = s.last()?;
+    let olumsuz = ["ma", "me"].iter().any(|e| {
+        son.strip_suffix(e).is_some_and(|k| AC.contains(&k) || IS.contains(&k) || matches!(k, "kapat" | "oku" | "sil" | "dokun"))
+    });
+    let acik = match ek {
+        Ek::Belirtme | Ek::Yalin => s.get(i).is_some_and(|w| AC.contains(w)),
+        Ek::Yonelme => s[i..].iter().take(3).any(|w| *w == "yaz") || *son == "yaz",
+        Ek::Bulunma => IS.contains(son) || s[i..].iter().take(4).any(|w| matches!(*w, "yaz" | "gonder")),
+    };
+    (acik && !olumsuz).then_some(ad)
+}
+
 /// Katlar, sozcuklerin kenarindaki noktalamayi ve nezaket sozlerini atar.
 pub(crate) fn sadelestir(metin: &str) -> Option<String> {
     if metin.chars().count() > EN_UZUN {
@@ -141,7 +217,10 @@ pub(crate) fn sadelestir(metin: &str) -> Option<String> {
         .map(|w| w.trim_matches(|c: char| ".,!?:;…\"“”".contains(c)))
         .filter(|w| !w.is_empty())
         .collect();
-    while matches!(s.first(), Some(&("lutfen" | "hadi" | "bi" | "bir"))) {
+    while matches!(
+        s.first(),
+        Some(&("lutfen" | "hadi" | "bi" | "bir" | "abi" | "ajan" | "kanka" | "simdi" | "hemen" | "ya" | "sey" | "hey" | "alo"))
+    ) {
         s.remove(0);
     }
     while s.last() == Some(&"lutfen") {
@@ -530,6 +609,32 @@ mod win {
         }
     }
 
+    /// `start chrome` yalniz bu kayit varsa calisir; yoksa Windows hata kutusu acar.
+    fn app_path_var(exe: &str) -> bool {
+        const RRF_RT_ANY: u32 = 0xffff;
+        let yol = genis(&format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}"));
+        // HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE
+        [0x8000_0001_u32, 0x8000_0002].iter().any(|k| unsafe {
+            RegGetValueW(
+                *k as i32 as isize,
+                PCWSTR(yol.as_ptr()),
+                PCWSTR::null(),
+                RRF_RT_ANY,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) == 0
+        })
+    }
+
+    fn vscode_ac() -> bool {
+        [("LOCALAPPDATA", r"Programs\Microsoft VS Code\Code.exe"), ("ProgramFiles", r"Microsoft VS Code\Code.exe")]
+            .iter()
+            .filter_map(|(d, y)| std::env::var_os(d).map(|d| Path::new(&d).join(y)))
+            .find(|p| p.is_file())
+            .is_some_and(|p| Command::new(p).spawn().is_ok())
+    }
+
     fn tus_bas(vk: u8) {
         unsafe {
             keybd_event(vk, 0, 0, 0);
@@ -660,6 +765,8 @@ mod win {
     fn uygulama_ac(ad: &str) -> bool {
         match ad {
             "WhatsApp" => cmd_start("whatsapp:"),
+            "Chrome" if !app_path_var("chrome.exe") => return false,
+            "Opera" if !app_path_var("opera.exe") => return false,
             "Chrome" => cmd_start("chrome"),
             "Opera" => cmd_start("opera"),
             "Edge" => cmd_start("msedge"),
@@ -688,7 +795,7 @@ mod win {
             }
             "Not Defteri" => exe_baslat("notepad.exe", &[]),
             "Hesap Makinesi" => exe_baslat("calc.exe", &[]),
-            "VS Code" => cmd_start("code"),
+            "VS Code" => return vscode_ac(),
             "Claude" => {
                 if !protokol_var("claude") {
                     return false;
@@ -851,6 +958,29 @@ mod tests {
     }
 
     #[test]
+    fn onden_acilacak_uygulama() {
+        for (m, ad) in [
+            ("WhatsApp'ı açıp Ahmet'e yaz ki yarın geliyorum", "WhatsApp"),
+            ("whatsapp'ta Ahmet'e doğum günü mesajı yaz", "WhatsApp"),
+            ("Ahmet'e WhatsApp'tan güzel bir özür yaz", "WhatsApp"),
+            ("Not Defteri'ne alışveriş listesi yaz", "Not Defteri"),
+            ("Spotify'ı aç ve lofi çal", "Spotify"),
+            ("lütfen chrome'u açıp hava durumuna gir", "Chrome"),
+            ("excel'i açıp yeni tablo oluştur", "Excel"),
+        ] {
+            assert_eq!(onden_acilacak(m), Some(ad), "{m}");
+        }
+        for m in [
+            "WhatsApp nedir", "WhatsApp'ı açma", "WhatsApp'ta Ahmet'e yazma", "WhatsApp'ı kapat", "WhatsApp'ı sil",
+            "excel'de toplama nasıl yapılır", "youtube'u açıp lofi ara", "github.com'u açıp giriş yap", "terminali açıp dir yaz",
+            "python kurup aç", "wordpress'i açıp yaz", "Ahmet'e selam yaz", "yarın WhatsApp'ı açıp yaz", "WhatsApp'ı açar mı bu bilgisayar?",
+            "", "aç",
+        ] {
+            assert_eq!(onden_acilacak(m), None, "{m}");
+        }
+    }
+
+    #[test]
     fn normal_cumleler_eslesmez() {
         for s in [
             "",
@@ -1002,6 +1132,20 @@ mod tests {
                 assert_eq!(*a, fold(a), "katlanmis yazilmali: {a}");
                 assert_eq!(sinifla(&format!("{a} aç")), Some(*k), "{a}");
             }
+        }
+    }
+
+    #[test]
+    fn selamli_ve_ek_takma_adli_acma_komutlari() {
+        for (s, k) in [
+            ("Abi, WhatsApp aç", AnindaKomut::UygulamaAc("WhatsApp")),
+            ("WhatsApp, Aç,", AnindaKomut::UygulamaAc("WhatsApp")),
+            ("Şimdi SolidWorks aç.", AnindaKomut::UygulamaAc("SolidWorks")),
+            ("WP'yi aç", AnindaKomut::UygulamaAc("WhatsApp")),
+            ("Obsidian'ı aç", AnindaKomut::UygulamaAc("Obsidian")),
+            ("LoL'ü aç", AnindaKomut::UygulamaAc("Riot Client")),
+        ] {
+            assert_eq!(sinifla(s), Some(k), "input: {s}");
         }
     }
 

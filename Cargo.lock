@@ -845,6 +845,7 @@ name = "motor"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "guvenlik",
  "ortak",
  "serde",
  "serde_json",

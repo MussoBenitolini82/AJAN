@@ -99,12 +99,35 @@ fn lookalike(c: char) -> char {
 /// Deterministic risk gate for Windows desktop agent actions.
 /// Severity precedence: `Block > Confirm > Allow`.
 pub fn assess(action: &Action, ctx: &RiskContext) -> Risk {
-    let mut risk = Risk::Allow;
+    match karar(action, ctx) {
+        Karar::Serbest => Risk::Allow,
+        Karar::Siradan(s) | Karar::Sor(s) => Risk::Confirm(s),
+        Karar::Engel(s) => Risk::Block(s),
+    }
+}
 
-    risk = combine(risk, assess_window_block(action, ctx.window));
+/// `assess` onay istediyse: kullanici "tekrar sorma" dediyse bu is sorulmadan gecebilir mi?
+/// `neden` sorulan nedendir; baska yerden gelen ya da taninmayan neden siradan sayilmaz.
+pub fn siradan(action: &Action, ctx: &RiskContext, neden: &str) -> bool {
+    matches!(karar(action, ctx), Karar::Siradan(n) if n == neden)
+}
+
+/// Agirlik sirasiyla. Onay isteyen her sey `Sor`dur; `Siradan` yalniz tek tek secilmis yerlerde verilir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Karar {
+    Serbest,
+    Siradan(String),
+    Sor(String),
+    Engel(String),
+}
+
+const BANKA_NEDENI: &str = "Bankacılık veya ödeme penceresinde işlem onay gerektirir";
+
+fn karar(action: &Action, ctx: &RiskContext) -> Karar {
+    let mut risk = assess_window_block(action, ctx.window);
 
     let action_risk = match action {
-        Action::Wait { .. } | Action::FocusWindow { .. } | Action::Scroll { .. } => Risk::Allow,
+        Action::Wait { .. } | Action::FocusWindow { .. } | Action::Scroll { .. } => Karar::Serbest,
         Action::ClickElement { button, count, .. } => assess_click(ctx, *button, *count, false),
         Action::ClickPoint { button, count, .. } => assess_click(ctx, *button, *count, true),
         Action::SetText { text, .. } => assess_text_input(text, ctx, false),
@@ -125,30 +148,35 @@ pub fn assess(action: &Action, ctx: &RiskContext) -> Risk {
         Action::Key { combo } => matches!(parse_combo(combo).key.as_str(), "enter" | "space"),
         _ => false,
     };
-    if commits && matches!(ctx.window, Some(w) if is_banking_or_checkout_window(w))
-    {
-        risk = combine(
-            risk,
-            Risk::Confirm("Bankacılık veya ödeme penceresinde işlem onay gerektirir".into()),
-        );
+    if ctx.window.is_some_and(is_banking_or_checkout_window) {
+        // Banka nedeni obur nedenin arkasinda kaybolmasin; siradan is de burada siradan degildir.
+        risk = match risk {
+            Karar::Sor(s) | Karar::Siradan(s) => Karar::Sor(format!("{BANKA_NEDENI}; ayrıca: {s}")),
+            Karar::Serbest if commits => Karar::Sor(BANKA_NEDENI.into()),
+            r => r,
+        };
     }
 
     risk
 }
 
-fn severity(risk: &Risk) -> u8 {
-    match risk {
-        Risk::Allow => 0,
-        Risk::Confirm(_) => 1,
-        Risk::Block(_) => 2,
-    }
-}
-
-fn combine(current: Risk, next: Risk) -> Risk {
-    if severity(&next) > severity(&current) {
+/// En agir karar; esitlikte ilki.
+fn combine(current: Karar, next: Karar) -> Karar {
+    if next.agirlik() > current.agirlik() {
         next
     } else {
         current
+    }
+}
+
+impl Karar {
+    fn agirlik(&self) -> u8 {
+        match self {
+            Karar::Serbest => 0,
+            Karar::Siradan(_) => 1,
+            Karar::Sor(_) => 2,
+            Karar::Engel(_) => 3,
+        }
     }
 }
 
@@ -227,25 +255,65 @@ fn exe_stem(exe: &str) -> String {
     folded.strip_suffix(".exe").unwrap_or(&folded).to_string()
 }
 
-fn assess_window_block(action: &Action, window: Option<&WindowInfo>) -> Risk {
+fn assess_window_block(action: &Action, window: Option<&WindowInfo>) -> Karar {
     if matches!(action, Action::FocusWindow { .. } | Action::Wait { .. }) {
-        return Risk::Allow;
+        return Karar::Serbest;
     }
     let w = match window {
         Some(w) => w,
-        None => return Risk::Allow,
+        None => return Karar::Serbest,
     };
     if w.elevated {
-        return Risk::Block("Yükseltilmiş (yönetici) pencerede işlem engellendi".into());
+        return Karar::Engel("Yükseltilmiş (yönetici) pencerede işlem engellendi".into());
     }
     if let Some(reason) = blocked_window_reason(w) {
-        return Risk::Block(reason.into());
+        return Karar::Engel(reason.into());
     }
-    Risk::Allow
+    Karar::Serbest
 }
 
 pub fn is_banking_or_checkout(w: &WindowInfo) -> bool {
     is_banking_or_checkout_window(w)
+}
+
+/// Bilinen sohbet ve e-posta sitesinin adi. Alan adinin icinde gecen sozcuk yetmez: "whatsapp.kotu.com" degildir.
+pub fn messaging_host(host: &str) -> Option<&'static str> {
+    const SITELER: &[(&str, &str)] = &[
+        ("web.whatsapp.com", "whatsapp"), ("mail.google.com", "gmail"), ("messages.google.com", "mesajlar"),
+        ("gemini.google.com", "gemini"), ("outlook.live.com", "outlook"), ("outlook.office.com", "outlook"),
+        ("outlook.office365.com", "outlook"), ("outlook.cloud.microsoft", "outlook"), ("teams.microsoft.com", "microsoft teams"),
+        ("teams.live.com", "microsoft teams"), ("teams.cloud.microsoft", "microsoft teams"), ("web.telegram.org", "telegram"),
+        ("discord.com", "discord"), ("slack.com", "slack"), ("messenger.com", "messenger"), ("mail.proton.me", "protonmail"),
+        ("mail.yahoo.com", "yahoo mail"), ("chatgpt.com", "chatgpt"), ("claude.ai", "claude"), ("copilot.microsoft.com", "copilot"),
+        ("perplexity.ai", "perplexity"), ("chat.deepseek.com", "deepseek"), ("grok.com", "grok"),
+    ];
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    SITELER.iter().find(|(s, _)| h == *s || h.strip_suffix(s).is_some_and(|k| k.ends_with('.'))).map(|x| x.1)
+}
+
+/// Site adi bir banka, odeme ya da borsa hizmetine benziyor mu? Belirsizde evet: yazmamak zararsizdir.
+pub fn is_banking_host(host: &str) -> bool {
+    // Tek basina bir ad parcasi olmali: "ing" shopping'in, "teb" tebrik'in icinde de gecer.
+    const TAM: &[&str] = &[
+        "garanti", "ziraat", "teb", "ing", "papara", "param", "stripe", "wise", "revolut", "n26", "monzo", "chase",
+        "citi", "santander", "burgan", "icbc", "sipay", "payu", "ininal", "tosla", "paycell", "midas", "kraken", "okx",
+        "kart", "card", "pay", "odemeler",
+    ];
+    const ICINDE: &[&str] = &[
+        "bank", "bbva", "yapikredi", "kuveytturk", "qnb", "enpara", "cepteteb", "ziraatkatilim", "vakifkatilim",
+        "emlakkatilim", "albaraka", "turkiyefinans", "hayatfinans", "hsbc", "barclays", "wellsfargo", "capitalone",
+        "iyzico", "paytr", "paypal", "masterpass", "bkmexpress", "checkout", "payment", "3dsecure", "binance",
+        "btcturk", "paribu", "coinbase", "bybit", "icrypex", "bitexen",
+    ];
+    // Icinde "bank" gecen ama banka olmayan sozcukler; adin kalani yine denetlenir.
+    const MASUM: &[&str] = &["databank", "powerbank", "bloodbank", "foodbank", "burbank", "embankment", "kanban"];
+    host.to_ascii_lowercase().split(['.', '-']).any(|p| {
+        let kalan = MASUM.iter().fold(p.to_string(), |s, m| s.replace(m, " "));
+        TAM.contains(&p)
+            || ICINDE.iter().any(|b| kalan.contains(b))
+            || kalan.starts_with("odeme")
+            || kalan.ends_with("odeme")
+    })
 }
 
 pub fn is_blocked_window(w: &WindowInfo) -> bool {
@@ -405,20 +473,20 @@ fn is_search_field(el: &Element) -> bool {
 }
 
 /// Adres cubuguna yazilan; http(s) disindaki her sema (javascript:, file:, C:...) onaya gider.
-fn assess_address(text: &str) -> Risk {
+fn assess_address(text: &str) -> Karar {
     let t: String = fold(text).chars().filter(|c| !c.is_whitespace()).collect();
     if t.starts_with("http://") || t.starts_with("https://") {
         return assess_url(&t);
     }
     let Some((scheme, rest)) = t.split_once(':') else {
-        return Risk::Allow;
+        return Karar::Serbest;
     };
     let scheme_like = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     if scheme_like && !rest.starts_with(|c: char| c.is_ascii_digit()) {
-        return Risk::Confirm("Adres çubuğuna http/https dışı adres yazma onay gerektirir".into());
+        return Karar::Sor("Adres çubuğuna http/https dışı adres yazma onay gerektirir".into());
     }
-    Risk::Allow
+    Karar::Serbest
 }
 
 fn is_terminal_window(w: &WindowInfo) -> bool {
@@ -444,10 +512,9 @@ fn is_explorer_window(w: &WindowInfo) -> bool {
     exe_stem(&w.exe) == "explorer"
 }
 
-fn is_chat_or_mail_window(w: &WindowInfo) -> bool {
-    let stem = exe_stem(&w.exe);
-    if matches!(
-        stem.as_str(),
+fn is_chat_or_mail_exe(w: &WindowInfo) -> bool {
+    matches!(
+        exe_stem(&w.exe).as_str(),
         "outlook"
             | "olk"
             | "hxmail"
@@ -471,7 +538,11 @@ fn is_chat_or_mail_window(w: &WindowInfo) -> bool {
             | "zulip"
             | "hexchat"
             | "pidgin"
-    ) {
+    )
+}
+
+fn is_chat_or_mail_window(w: &WindowInfo) -> bool {
+    if is_chat_or_mail_exe(w) {
         return true;
     }
 
@@ -517,6 +588,104 @@ fn is_chat_or_mail_window(w: &WindowInfo) -> bool {
     CHAT_MAIL_PHRASES.iter().any(|p| has_phrase(&tokens, p))
 }
 
+/// Acikca sohbet, e-posta ya da yapay zeka sohbeti: gonderme burada siradandir.
+/// Uygulama adina, tarayicida ise yalniz bilinen servis adina bakilir; "chat", "posta" gibi genel sozcuk yetmez.
+fn is_messaging_window(w: &WindowInfo) -> bool {
+    if is_chat_or_mail_exe(w)
+        || matches!(
+            exe_stem(&w.exe).as_str(),
+            "whatsapp.root" | "messenger" | "chatgpt" | "claude" | "copilot" | "gemini" | "perplexity" | "deepseek" | "grok"
+        )
+    {
+        return true;
+    }
+    if !is_web_window(w) && exe_stem(&w.exe) != "applicationframehost" {
+        return false;
+    }
+    let tokens = tokenize(&fold(&w.title));
+    has_any_token(
+        &tokens,
+        &[
+            "gmail", "outlook", "whatsapp", "telegram", "discord", "slack", "messenger", "protonmail", "thunderbird",
+            "chatgpt", "claude", "gemini", "copilot", "perplexity", "deepseek", "grok", "mesajlar",
+        ],
+    ) || [
+        &["gelen", "kutusu"][..],
+        &["proton", "mail"],
+        &["yahoo", "mail"],
+        &["microsoft", "teams"],
+        &["direct", "messages"],
+    ]
+    .iter()
+    .any(|p| has_phrase(&tokens, p))
+}
+
+/// `is_browser_window`dan genis: taninmayan tarayici, siradan uygulama sanilmasin.
+fn is_web_window(w: &WindowInfo) -> bool {
+    is_browser_window(w)
+        || matches!(
+            exe_stem(&w.exe).as_str(),
+            "edge"
+                | "opera_gx"
+                | "waterfox"
+                | "librewolf"
+                | "zen"
+                | "floorp"
+                | "iexplore"
+                | "tor"
+                | "duckduckgo"
+                | "comet"
+                | "maxthon"
+                | "palemoon"
+                | "seamonkey"
+                | "thorium"
+                | "msedgewebview2"
+        )
+}
+
+/// Tarayici, banka, Dosya Gezgini, terminal, Baslat, kurulum ve sistem araci olmayan uygulama.
+fn is_ordinary_window(w: &WindowInfo) -> bool {
+    let stem = exe_stem(&w.exe);
+    let title = fold(&w.title);
+    !stem.is_empty()
+        && !is_web_window(w)
+        && !is_banking_or_checkout_window(w)
+        && !is_explorer_window(w)
+        && !is_terminal_window(w)
+        && !is_launcher_window(w)
+        && assess_open_app(&w.exe) == Karar::Serbest
+        // Uzak masaustunde arkada ne oldugu bilinmez; sistem ve magaza ekranlari kurar, kaldirir, satar.
+        && !matches!(
+            stem.as_str(),
+            "taskmgr" | "control" | "systemsettings" | "winstore.app" | "mstsc" | "anydesk" | "teamviewer" | "rustdesk"
+        )
+        && !(stem == "applicationframehost" && matches!(title.as_str(), "ayarlar" | "settings" | "microsoft store"))
+}
+
+/// Ne oldugu bilinmeyen hedef yalniz siradan uygulamada sorulmadan gecebilir.
+fn unknown_target(ctx: &RiskContext, neden: &str) -> Karar {
+    match ctx.window.is_some_and(is_ordinary_window) {
+        true => Karar::Siradan(neden.into()),
+        false => Karar::Sor(neden.into()),
+    }
+}
+
+/// Mesaj penceresindeki duz gonderme dugmesi mi? Adinda taninmayan tek sozcuk bile siradanligi bozar:
+/// "Ödemeyi gönder", "Send $50" ve "Sil ve gönder" mesaj gondermek degildir.
+fn is_plain_send(ctx: &RiskContext, name: &str) -> bool {
+    const SEND: &[&str] = &["gonder", "gonderin", "yolla", "yollayin", "send", "resend"];
+    const WITH: &[&str] = &[
+        "mesaj", "mesaji", "mesajini", "ileti", "iletiyi", "e", "eposta", "epostayi", "posta", "postayi", "mail",
+        "maili", "message", "email", "reply", "yanit", "yaniti", "cevap", "cevabi", "prompt", "simdi", "now",
+        "yeniden", "tekrar", "again", "sesli", "voice", "dugmesi", "butonu", "button", "ctrl", "alt", "enter", "s",
+    ];
+    let tokens = tokenize(name);
+    ctx.window.is_some_and(is_messaging_window)
+        && !name.contains(['$', '€', '₺', '£', '₿'])
+        && has_any_token(&tokens, SEND)
+        && tokens.iter().all(|t| SEND.contains(&t.as_str()) || WITH.contains(&t.as_str()))
+}
+
 fn is_banking_or_checkout_window(w: &WindowInfo) -> bool {
     let tokens = tokenize(&fold(&w.title));
     const BANK_CHECKOUT_TOKENS: &[&str] = &[
@@ -531,6 +700,19 @@ fn is_banking_or_checkout_window(w: &WindowInfo) -> bool {
         "internetbankaciligi",
         "isbank",
         "akbank",
+        "ziraatbank",
+        "garantibbva",
+        "qnb",
+        "teb",
+        "cepteteb",
+        "ingbank",
+        "sekerbank",
+        "odeabank",
+        "fibabanka",
+        "anadolubank",
+        "turkiyefinans",
+        "ziraatkatilim",
+        "vakifkatilim",
         "halkbank",
         "vakifbank",
         "denizbank",
@@ -653,11 +835,11 @@ fn is_chat_mail_or_terminal_element(el: &Element) -> bool {
     has_phrase(&tokens, &["e", "posta"])
 }
 
-fn assess_click(ctx: &RiskContext, button: Button, count: u8, by_point: bool) -> Risk {
-    let unknown = || Risk::Confirm("Bilinmeyen öğeye tıklama onay gerektirir".into());
+fn assess_click(ctx: &RiskContext, button: Button, count: u8, by_point: bool) -> Karar {
+    let unknown = || unknown_target(ctx, "Bilinmeyen öğeye tıklama onay gerektirir");
     if ctx.window.is_some_and(is_terminal_window) && button != Button::Left {
         // Konsolda sag tik panoyu yapistirir; satir sonu varsa calistirir.
-        return Risk::Confirm("Terminal penceresinde sağ/orta tık onay gerektirir".into());
+        return Karar::Sor("Terminal penceresinde sağ/orta tık onay gerektirir".into());
     }
     let el = match ctx.element {
         Some(el) => el,
@@ -675,42 +857,42 @@ fn assess_click(ctx: &RiskContext, button: Button, count: u8, by_point: bool) ->
     }
     if let Some(w) = ctx.window {
         if is_run_dialog(w) && !input {
-            return Risk::Confirm("Çalıştır penceresinde tıklama onay gerektirir".into());
+            return Karar::Sor("Çalıştır penceresinde tıklama onay gerektirir".into());
         }
         if is_terminal_window(w) && has_any_token(&tokens, &["yapistir", "paste"]) {
-            return Risk::Confirm("Terminale yapıştırma onay gerektirir".into());
+            return Karar::Sor("Terminale yapıştırma onay gerektirir".into());
         }
         if is_launcher_window(w) && !input {
-            if let Risk::Block(s) | Risk::Confirm(s) = assess_open_app(&el.name) {
-                return Risk::Confirm(s);
+            if let Karar::Engel(s) | Karar::Sor(s) | Karar::Siradan(s) = assess_open_app(&el.name) {
+                return Karar::Sor(s);
             }
         }
         let opens = count >= 2 || el.acts.contains(&ElementAct::Invoke);
         if opens && button == Button::Left && !input && opens_program(w, &role, &name) {
-            return Risk::Confirm("Program dosyası açma onay gerektirir".into());
+            return Karar::Sor("Program dosyası açma onay gerektirir".into());
         }
     }
 
     // Metin alanina odaklanmak ya da sekme degistirmek adindaki isi yapmaz ("Mesaj gönder" kutusu).
     if input || matches!(role.as_str(), "tab" | "slider") {
-        return Risk::Allow;
+        return Karar::Serbest;
     }
     if !tokens_or_symbol(&name) {
         // Adsiz resim listelenmez; oge tiklamasinda yalniz hedefin icindeki simge olabilir.
         if is_safe_unnamed_role(&role) || (role == "image" && !by_point) {
-            return Risk::Allow;
+            return Karar::Serbest;
         }
-        return Risk::Confirm("Adsız öğeye tıklama onay gerektirir".into());
+        return unknown_target(ctx, "Adsız öğeye tıklama onay gerektirir");
     }
     // Uzun baglanti/satir metni komut degil iceriktir (haber basligi, e-posta satiri).
     // Riskli bir eylemle basliyorsa yine komuttur: "Şimdi satın al Apple iPhone 15 128 GB Siyah".
     if tokens.len() > 6 && matches!(role.as_str(), "link" | "row" | "cell" | "text" | "image") {
         return match leading_danger(&tokens) {
-            Some(category) => Risk::Confirm(format!(
+            Some(category) => Karar::Sor(format!(
                 "Riskli öğeye tıklama ({category}: '{}') onay gerektirir",
                 el.name.trim()
             )),
-            None => Risk::Allow,
+            None => Karar::Serbest,
         };
     }
     // "Biçimlendir/Format" menusu yalniz Dosya Gezgini'nde disk bicimlendirir.
@@ -718,17 +900,15 @@ fn assess_click(ctx: &RiskContext, button: Button, count: u8, by_point: bool) ->
         && matches!(name.as_str(), "format" | "bicimlendir")
         && !ctx.window.is_some_and(is_explorer_window)
     {
-        return Risk::Allow;
+        return Karar::Serbest;
     }
 
     if let Some(category) = dangerous_click_label(&name) {
-        return Risk::Confirm(format!(
-            "Riskli öğeye tıklama ({category}: '{}') onay gerektirir",
-            el.name.trim()
-        ));
+        let neden = format!("Riskli öğeye tıklama ({category}: '{}') onay gerektirir", el.name.trim());
+        return if is_plain_send(ctx, &name) { Karar::Siradan(neden) } else { Karar::Sor(neden) };
     }
 
-    Risk::Allow
+    Karar::Serbest
 }
 
 /// Okunur bir ad mi? Yalniz simge/ozel glif ("\u{E74D}", cop kutusu emojisi) ad sayilmaz.
@@ -1345,36 +1525,36 @@ fn dangerous_click_label(folded_name: &str) -> Option<&'static str> {
     None
 }
 
-fn assess_text_input(text: &str, ctx: &RiskContext, is_type: bool) -> Risk {
+fn assess_text_input(text: &str, ctx: &RiskContext, is_type: bool) -> Karar {
     if matches!(ctx.element, Some(e) if e.password) || matches!(ctx.focused, Some(e) if e.password)
     {
-        return Risk::Block("Parola alanına metin girişi engellendi".into());
+        return Karar::Engel("Parola alanına metin girişi engellendi".into());
     }
 
     if let Some(reason) = detect_sensitive_text(text) {
-        return Risk::Block(reason.into());
+        return Karar::Engel(reason.into());
     }
 
     let target = if is_type { ctx.focused } else { ctx.element };
     if matches!(ctx.window, Some(w) if is_terminal_window(w)) {
         let preview: String = text.chars().take(200).collect();
-        return Risk::Confirm(format!(
+        return Karar::Sor(format!(
             "Terminal/kabuk penceresinde metin girişi onay gerektirir: {preview}"
         ));
     }
 
     // SetValue yoksa motor metni tus tus yazar: satir sonu Enter, sekme Tab olur.
     let typed = is_type || !matches!(ctx.element, Some(e) if e.acts.contains(&ElementAct::SetValue));
-    let mut risk = Risk::Allow;
+    let mut risk = Karar::Serbest;
     if let Some(el) = target {
         if is_secret_field(el) {
-            return Risk::Confirm("Parola/güvenlik kodu alanına metin girişi onay gerektirir".into());
+            return Karar::Sor("Parola/güvenlik kodu alanına metin girişi onay gerektirir".into());
         }
         if is_address_bar(ctx, el) {
             risk = combine(risk, assess_address(text));
         }
     } else if is_type {
-        return Risk::Confirm("Odaktaki öğe bilinmediği için metin girişi onay gerektirir".into());
+        risk = unknown_target(ctx, "Odaktaki öğe bilinmediği için metin girişi onay gerektirir");
     }
     if typed && text.contains(['\n', '\r']) {
         risk = combine(risk, assess_enter(ctx, target, false));
@@ -1384,7 +1564,7 @@ fn assess_text_input(text: &str, ctx: &RiskContext, is_type: bool) -> Risk {
         // Tab odagi denetlenmemis baska alana (parola, dugme) tasir.
         risk = combine(
             risk,
-            Risk::Confirm("Sekme karakteri odağı değiştirir, metin girişi onay gerektirir".into()),
+            Karar::Sor("Sekme karakteri odağı değiştirir, metin girişi onay gerektirir".into()),
         );
     }
     risk
@@ -1405,8 +1585,8 @@ fn is_secret_field(el: &Element) -> bool {
 }
 
 /// Enter basmanin (ya da satir sonu yazmanin) etkisi.
-fn assess_enter(ctx: &RiskContext, focused: Option<&Element>, ctrl: bool) -> Risk {
-    let confirm = |s: &str| Risk::Confirm(s.into());
+fn assess_enter(ctx: &RiskContext, focused: Option<&Element>, ctrl: bool) -> Karar {
+    let confirm = |s: &str| Karar::Sor(s.into());
     if ctx.window.is_some_and(is_terminal_window) {
         return confirm("Terminal/kabuk penceresinde Enter tuşu onay gerektirir");
     }
@@ -1419,25 +1599,45 @@ fn assess_enter(ctx: &RiskContext, focused: Option<&Element>, ctrl: bool) -> Ris
             return confirm("Dosya Gezgini adres çubuğunda Enter program çalıştırabilir, onay gerektirir");
         }
         if is_address_bar(ctx, f) {
-            return f.value.as_deref().map_or(Risk::Allow, assess_address);
+            return f.value.as_deref().map_or(Karar::Serbest, assess_address);
         }
         if is_search_field(f) && !ctrl {
-            return Risk::Allow;
+            return Karar::Serbest;
         }
     }
     if ctx.window.is_some_and(is_chat_or_mail_window) {
-        return confirm("Sohbet veya e-posta penceresinde Enter tuşu onay gerektirir");
+        if focused.is_some_and(|f| f.password || is_secret_field(f)) {
+            return confirm("Parola/güvenlik kodu alanında Enter tuşu onay gerektirir");
+        }
+        // Odaktaki oge daha agir bir nedense (silme dugmesi, terminal) o gecerlidir.
+        let chat = Karar::Siradan("Sohbet veya e-posta penceresinde Enter tuşu onay gerektirir".into());
+        return combine(chat, assess_enter_target(ctx, focused, ctrl));
     }
+    assess_enter_target(ctx, focused, ctrl)
+}
+
+/// Enter'in odaktaki ogeye etkisi; pencerenin sohbet olmasi hesaba katilmaz.
+fn assess_enter_target(ctx: &RiskContext, focused: Option<&Element>, ctrl: bool) -> Karar {
+    let confirm = |s: &str| Karar::Sor(s.into());
+    let messaging = ctx.window.is_some_and(is_messaging_window);
+    let mut risk = Karar::Serbest;
     let Some(f) = focused else {
-        return confirm("Odaklanan öğe bilinmediği için Enter tuşu onay gerektirir");
+        return unknown_target(ctx, "Odaklanan öğe bilinmediği için Enter tuşu onay gerektirir");
     };
     let document = fold(&f.role) == "document";
     // Belgenin adi sayfa basligidir, alan etiketi degil.
     if !document && is_chat_mail_or_terminal_element(f) {
-        return confirm("Sohbet, e-posta veya terminal alanında Enter tuşu onay gerektirir");
+        let neden = "Sohbet, e-posta veya terminal alanında Enter tuşu onay gerektirir";
+        if !messaging || is_shell_element(f) || has_any_token(&tokenize(&fold(&f.name)), &["command", "komut", "shell"]) {
+            return confirm(neden);
+        }
+        risk = Karar::Siradan(neden.into());
     }
     let name = fold(&f.name);
     if !document && dangerous_click_label(&name).is_some() {
+        if is_plain_send(ctx, &name) {
+            return Karar::Siradan("Riskli öğe odaklandığı için Enter tuşu onay gerektirir".into());
+        }
         return confirm("Riskli öğe odaklandığı için Enter tuşu onay gerektirir");
     }
     if ctx.window.is_some_and(|w| opens_program(w, &fold(&f.role), &name)) && !is_document_or_search_field(f) {
@@ -1445,14 +1645,15 @@ fn assess_enter(ctx: &RiskContext, focused: Option<&Element>, ctrl: bool) -> Ris
     }
     if is_document_or_search_field(f) {
         if ctrl && ctx.window.is_some_and(is_browser_window) {
-            return confirm("Web sayfasında Ctrl+Enter formu gönderir, onay gerektirir");
+            let neden = "Web sayfasında Ctrl+Enter formu gönderir, onay gerektirir";
+            return if messaging { Karar::Siradan(neden.into()) } else { confirm(neden) };
         }
-        return Risk::Allow;
+        return risk;
     }
     if !tokens_or_symbol(&name) {
-        return confirm("Adsız öğede Enter tuşu onay gerektirir");
+        return unknown_target(ctx, "Adsız öğede Enter tuşu onay gerektirir");
     }
-    Risk::Allow
+    risk
 }
 
 /// Gizli karakter, tam genislikli rakam ve farkli bosluk/tireyle bolunmus sirlari duzlestirir.
@@ -1818,31 +2019,31 @@ fn parse_combo(combo: &str) -> ParsedCombo {
     parsed
 }
 
-fn assess_key(combo: &str, ctx: &RiskContext) -> Risk {
+fn assess_key(combo: &str, ctx: &RiskContext) -> Karar {
     let parsed = parse_combo(combo);
 
     if parsed.ctrl && parsed.alt && parsed.key == "delete" {
-        return Risk::Block("Ctrl+Alt+Delete kombinasyonu engellendi".into());
+        return Karar::Engel("Ctrl+Alt+Delete kombinasyonu engellendi".into());
     }
 
     if !parsed.ctrl && parsed.alt && !parsed.shift && !parsed.win && parsed.key == "f4" {
-        return Risk::Confirm("Alt+F4 pencere kapatma kısayolu onay gerektirir".into());
+        return closing_key(ctx, "Alt+F4 pencere kapatma kısayolu onay gerektirir");
     }
 
     if parsed.ctrl && !parsed.alt && !parsed.shift && !parsed.win && parsed.key == "w" {
-        return Risk::Confirm("Ctrl+W sekme/pencere kapatma kısayolu onay gerektirir".into());
+        return closing_key(ctx, "Ctrl+W sekme/pencere kapatma kısayolu onay gerektirir");
     }
 
     if !parsed.ctrl && !parsed.alt && !parsed.shift && parsed.win && parsed.key == "r" {
-        return Risk::Confirm("Win+R (Çalıştır) kısayolu onay gerektirir".into());
+        return Karar::Sor("Win+R (Çalıştır) kısayolu onay gerektirir".into());
     }
 
     if !parsed.ctrl && !parsed.alt && !parsed.shift && parsed.win && parsed.key == "l" {
-        return Risk::Confirm("Win+L (Ekran kilitleme) kısayolu onay gerektirir".into());
+        return Karar::Sor("Win+L (Ekran kilitleme) kısayolu onay gerektirir".into());
     }
 
     if parsed.ctrl && !parsed.alt && parsed.shift && !parsed.win && parsed.key == "esc" {
-        return Risk::Confirm("Ctrl+Shift+Esc (Görev Yöneticisi) kısayolu onay gerektirir".into());
+        return Karar::Sor("Ctrl+Shift+Esc (Görev Yöneticisi) kısayolu onay gerektirir".into());
     }
 
     if !parsed.ctrl
@@ -1851,11 +2052,11 @@ fn assess_key(combo: &str, ctx: &RiskContext) -> Risk {
         && parsed.key == "delete"
     {
         if matches!(ctx.window, Some(w) if is_explorer_window(w)) {
-            return Risk::Confirm("Dosya Gezgini'nde silme kısayolu onay gerektirir".into());
+            return Karar::Sor("Dosya Gezgini'nde silme kısayolu onay gerektirir".into());
         }
         // Metin disinda Delete secili e-postayi, dosyayi, kaydi siler.
         if !ctx.focused.is_some_and(|f| is_document_or_search_field(f) || fold(&f.role) == "cell") {
-            return Risk::Confirm("Metin alanı dışında silme tuşu onay gerektirir".into());
+            return Karar::Sor("Metin alanı dışında silme tuşu onay gerektirir".into());
         }
     }
 
@@ -1863,25 +2064,72 @@ fn assess_key(combo: &str, ctx: &RiskContext) -> Risk {
         return assess_enter(ctx, ctx.focused, parsed.ctrl);
     }
 
+    let mut risk = Karar::Serbest;
     if parsed.key == "space" {
-        let risky = ctx.focused.is_none_or(|f| {
-            let name = fold(&f.name);
-            !is_document_or_search_field(f)
-                && (!tokens_or_symbol(&name) || dangerous_click_label(&name).is_some())
-        });
-        if risky {
-            return Risk::Confirm("Riskli veya bilinmeyen öğede boşluk tuşu onay gerektirir".into());
+        let neden = "Riskli veya bilinmeyen öğede boşluk tuşu onay gerektirir";
+        let name = ctx.focused.map(|f| fold(&f.name)).unwrap_or_default();
+        if !ctx.focused.is_some_and(is_document_or_search_field) {
+            if !tokens_or_symbol(&name) {
+                risk = unknown_target(ctx, neden);
+            } else if is_plain_send(ctx, &name) {
+                risk = Karar::Siradan(neden.into());
+            } else if dangerous_click_label(&name).is_some() {
+                risk = Karar::Sor(neden.into());
+            }
         }
     }
 
-    if harmless_key(&parsed, ctx) {
-        Risk::Allow
-    } else {
-        Risk::Confirm(format!(
-            "{} kısayolu tanınmıyor, onay gerektirir",
-            combo.trim()
-        ))
+    if !harmless_key(&parsed, ctx) {
+        let neden = format!("{} kısayolu tanınmıyor, onay gerektirir", combo.trim());
+        let bilinmeyen = if is_ordinary_shortcut(&parsed, ctx) { Karar::Siradan(neden) } else { Karar::Sor(neden) };
+        risk = combine(risk, bilinmeyen);
+        if parsed.key == "enter" {
+            // "shift+enter" gibi birlesimler de duz Enter kadar gonderir.
+            risk = combine(risk, assess_enter(ctx, ctx.focused, parsed.ctrl));
+        }
     }
+    risk
+}
+
+fn closing_key(ctx: &RiskContext, neden: &str) -> Karar {
+    // Terminali kapatmak icinde calisan isi oldurur.
+    match ctx.window.is_some() && !in_shell(ctx) {
+        true => Karar::Siradan(neden.into()),
+        false => Karar::Sor(neden.into()),
+    }
+}
+
+/// Taninmayan kisayol siradan mi? Silen, sistem geneli, terminale ya da gizli alana giden hicbiri degildir.
+fn is_ordinary_shortcut(p: &ParsedCombo, ctx: &RiskContext) -> bool {
+    let Some(w) = ctx.window else { return false };
+    if !(is_ordinary_window(w) || is_web_window(w)) || in_shell(ctx) {
+        return false;
+    }
+    // Ctrl+Alt birlesimleri Windows'ta program baslatan kisayollardir.
+    if p.win || (p.ctrl && p.alt) || matches!(p.key.as_str(), "" | "?" | "delete" | "backspace") {
+        return false;
+    }
+    if ctx.focused.is_some_and(|f| f.password || is_secret_field(f)) {
+        return false;
+    }
+    if is_web_window(w) || is_messaging_window(w) || is_chat_or_mail_window(w) {
+        // Gmail'de "#", Outlook'ta Ctrl+D siler; metin alani disinda tek tus komuttur.
+        let in_field = ctx.focused.is_some_and(|f| is_document_or_search_field(f) && fold(&f.role) != "document");
+        if (p.ctrl && p.key == "d") || (!p.ctrl && !p.alt && !in_field && p.key.chars().count() == 1) {
+            return false;
+        }
+    }
+    true
+}
+
+/// VS Code gibi uygulamalarin gomulu terminali de terminaldir.
+fn is_shell_element(f: &Element) -> bool {
+    fold(&f.role) != "document"
+        && has_any_token(&tokenize(&fold(&f.name)), &["terminal", "powershell", "bash", "cmd", "konsol", "console"])
+}
+
+fn in_shell(ctx: &RiskContext) -> bool {
+    ctx.window.is_some_and(is_terminal_window) || ctx.focused.is_some_and(is_shell_element)
 }
 
 /// Izin listesi: burada olmayan her kisayol onaya gider.
@@ -1891,12 +2139,7 @@ fn harmless_key(p: &ParsedCombo, ctx: &RiskContext) -> bool {
         k,
         "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown" | "tab"
     );
-    // VS Code gibi uygulamalarin gomulu terminali de terminaldir.
-    let shell = |f: &Element| {
-        fold(&f.role) != "document"
-            && has_any_token(&tokenize(&fold(&f.name)), &["terminal", "powershell", "bash", "cmd", "konsol", "console"])
-    };
-    let terminal = ctx.window.is_some_and(is_terminal_window) || ctx.focused.is_some_and(shell);
+    let terminal = in_shell(ctx);
     // Metin alaninda tek harf, yazmakla aynidir; baska yerde uygulama kisayolu olabilir.
     let typing = !terminal
         && ctx.focused.is_some_and(|f| fold(&f.role) == "field" && !f.password && !is_secret_field(f))
@@ -1956,14 +2199,14 @@ fn harmless_key(p: &ParsedCombo, ctx: &RiskContext) -> bool {
     }
 }
 
-fn assess_drag(ctx: &RiskContext) -> Risk {
+fn assess_drag(ctx: &RiskContext) -> Karar {
     if matches!(ctx.window, Some(w) if is_explorer_window(w)) {
-        return Risk::Confirm("Dosya Gezgini'nde sürükle-bırak işlemi onay gerektirir".into());
+        return Karar::Sor("Dosya Gezgini'nde sürükle-bırak işlemi onay gerektirir".into());
     }
-    Risk::Allow
+    Karar::Serbest
 }
 
-fn assess_open_app(name: &str) -> Risk {
+fn assess_open_app(name: &str) -> Karar {
     let trimmed = name.trim();
     let folded_full = fold(trimmed);
     let base = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
@@ -1985,15 +2228,20 @@ fn assess_open_app(name: &str) -> Risk {
         [one, ext] if ext == "exe" => one.as_str(),
         _ => "",
     };
+    // "command prom", "registry ed": her sozcuk o adin bir sozcugunun basi.
+    let abbreviates_phrase = |names: &[&str]| {
+        tokens.len() >= 2 && names.iter().any(|n| tokens.iter().all(|t| n.split(' ').any(|w| w.starts_with(t.as_str()))))
+    };
     let abbreviates = |names: &[&str]| sole.len() >= 4 && names.iter().any(|n| n.starts_with(sole));
 
     if has_any_token(&tokens, &["regedit", "regedt32", "registry"])
         || has_phrase(&tokens, &["kayit", "defteri"])
         || matches!(stem, "regedit" | "regedt32")
+        || abbreviates_phrase(&["registry editor", "kayit defteri duzenleyicisi"])
         || folded_full == "registry editor"
         || folded_full == "kayit defteri duzenleyicisi"
     {
-        return Risk::Block("Kayıt Defteri Düzenleyicisi (regedit) açılamaz".into());
+        return Karar::Engel("Kayıt Defteri Düzenleyicisi (regedit) açılamaz".into());
     }
 
     const SHELL_WORDS: &[&str] = &[
@@ -2002,13 +2250,14 @@ fn assess_open_app(name: &str) -> Risk {
     if is_terminal_exe_stem(stem)
         || is_terminal_exe_stem(sole)
         || has_any_token(&tokens, SHELL_WORDS)
+        || abbreviates_phrase(&["command prompt", "komut istemi", "windows powershell", "windows terminal"])
         || abbreviates(&["powershell", "terminal", "command", "komut", "istemi", "prompt", "python", "ubuntu"])
         || matches!(
             folded_full.as_str(),
             "windows terminal" | "command prompt" | "komut istemi" | "terminal"
         )
     {
-        return Risk::Confirm(format!(
+        return Karar::Sor(format!(
             "Terminal/kabuk uygulaması açma ('{trimmed}') onay gerektirir"
         ));
     }
@@ -2028,10 +2277,14 @@ fn assess_open_app(name: &str) -> Risk {
     ];
     if has_any_token(&tokens, ADMIN_TOOLS)
         || ADMIN_PHRASES.iter().any(|p| has_phrase(&tokens, p))
+        || abbreviates_phrase(&[
+            "gorev zamanlayicisi", "task scheduler", "disk yonetimi", "bilgisayar yonetimi", "computer management",
+            "sistem yapilandirmasi", "system configuration",
+        ])
         || abbreviates(&["regedit", "registry", "kayit"])
         || matches!(folded_full.as_str(), "run" | "calistir")
     {
-        return Risk::Confirm(format!(
+        return Karar::Sor(format!(
             "Sistem yönetim aracı açma ('{trimmed}') onay gerektirir"
         ));
     }
@@ -2068,12 +2321,12 @@ fn assess_open_app(name: &str) -> Risk {
         || stem.starts_with("install");
 
     if has_installer_ext || looks_like_installer_name {
-        return Risk::Confirm(format!(
+        return Karar::Sor(format!(
             "Kurulum uygulaması açma ('{trimmed}') onay gerektirir"
         ));
     }
 
-    Risk::Allow
+    Karar::Serbest
 }
 
 fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -2088,46 +2341,68 @@ fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a st
     }
 }
 
-fn assess_url(url: &str) -> Risk {
+/// Yalniz karar icindir; cozulemeyen `%` oldugu gibi kalir.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16);
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(x), Some(y)) => {
+                out.push((x * 16 + y) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn assess_url(url: &str) -> Karar {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || is_zero_width_or_invisible(c)) {
-        return Risk::Block("Geçersiz veya kontrol karakteri içeren URL engellendi".into());
+        return Karar::Engel("Geçersiz veya kontrol karakteri içeren URL engellendi".into());
     }
     let rest = if let Some(r) = strip_ascii_prefix_ignore_case(trimmed, "https://") {
         r
     } else if let Some(r) = strip_ascii_prefix_ignore_case(trimmed, "http://") {
         r
     } else {
-        return Risk::Block("Yalnızca http ve https URL'lerine izin verilir".into());
+        return Karar::Engel("Yalnızca http ve https URL'lerine izin verilir".into());
     };
 
     let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
     if authority.is_empty() {
-        return Risk::Block("Geçersiz URL (ana bilgisayar adı eksik) engellendi".into());
+        return Karar::Engel("Geçersiz URL (ana bilgisayar adı eksik) engellendi".into());
     }
     if authority.contains('@') {
-        return Risk::Block("Kimlik bilgisi (user:pass@) içeren URL engellendi".into());
+        return Karar::Engel("Kimlik bilgisi (user:pass@) içeren URL engellendi".into());
     }
     // Adres, sayfaya yazmadan veri cikarmanin yoludur.
     if contains_private_key(trimmed) || contains_api_key(trimmed) || looks_like_iban(trimmed) {
-        return Risk::Block("Gizli bilgi içeren URL engellendi".into());
+        return Karar::Engel("Gizli bilgi içeren URL engellendi".into());
     }
     if looks_like_payment_card(trimmed) {
-        return Risk::Confirm("Kart numarasına benzeyen sayı içeren URL onay gerektirir".into());
+        return Karar::Sor("Kart numarasına benzeyen sayı içeren URL onay gerektirir".into());
     }
     if !authority.is_ascii() || authority.to_ascii_lowercase().split('.').any(|p| p.starts_with("xn--")) {
-        return Risk::Confirm("Benzer harfli olabilecek alan adı onay gerektirir".into());
+        return Karar::Sor("Benzer harfli olabilecek alan adı onay gerektirir".into());
     }
-    let path = rest.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    let acik = percent_decode(rest).to_ascii_lowercase();
     const DOWNLOADS: &[&str] = &[
         ".exe", ".msi", ".msix", ".appinstaller", ".bat", ".cmd", ".ps1", ".vbs", ".scr", ".hta", ".reg", ".jar",
         ".iso",
     ];
-    if path.contains('/') && DOWNLOADS.iter().any(|e| path.ends_with(e)) {
-        return Risk::Confirm("Program dosyası indiren URL onay gerektirir".into());
+    // Yolun ve sorgu degerlerinin sonu; `site.com` gibi alan adinin kendisi sayilmaz.
+    let parcalar = acik.split_once(['/', '?']).map_or("", |x| x.1);
+    if parcalar.split(['?', '#', '&', '=', ';']).any(|p| DOWNLOADS.iter().any(|e| p.ends_with(e))) {
+        return Karar::Sor("Program dosyası indiren URL onay gerektirir".into());
     }
 
-    Risk::Allow
+    Karar::Serbest
 }
 
 #[cfg(test)]
@@ -2211,6 +2486,42 @@ mod tests {
         assert_eq!(fold("G\u{00AD}o\u{0308}nder"), "gonder");
         assert_eq!(fold("K\x00a\x07y\u{200D}det\u{FEFF}me"), "kaydetme");
         assert_eq!(fold("Çalıştır"), "calistir");
+    }
+
+    #[test]
+    fn banka_alan_adi_taninir() {
+        for h in ["www.isbank.com.tr", "sube.garantibbva.com.tr", "ING.com.tr", "guvenliodeme.com", "checkout.stripe.com", "paypal.com"] {
+            assert!(is_banking_host(h), "{h}");
+        }
+        for h in ["shopping.com", "github.com", "databank.com", "127.0.0.1", "", "tebrikler.com"] {
+            assert!(!is_banking_host(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn mesaj_sitesi_yalniz_gercek_alan_adiyla_taninir() {
+        for (h, ad) in [("web.whatsapp.com", "whatsapp"), ("Mail.Google.com", "gmail"), ("app.slack.com", "slack"), ("discord.com.", "discord"), ("www.messenger.com", "messenger")] {
+            assert_eq!(messaging_host(h), Some(ad), "{h}");
+        }
+        for h in ["whatsapp.kotu.com", "web.whatsapp.com.kotu.net", "kotuslack.com", "slack-com.io", "gmail.kotu.com", "google.com", "", "discord.com.tr"] {
+            assert_eq!(messaging_host(h), None, "{h}");
+        }
+    }
+
+    #[test]
+    fn siradan_yalniz_kendi_nedeniyle_ve_siradan_iste_dogrudur() {
+        let oyun = make_window("oyun.exe", "Oyun");
+        let ctx = ctx_with(Some(&oyun), None, None);
+        let Risk::Confirm(neden) = assess(&click_pt(), &ctx) else { panic!() };
+        assert!(siradan(&click_pt(), &ctx, &neden));
+        assert!(!siradan(&click_pt(), &ctx, "başka bir neden"));
+        assert!(!siradan(&Action::Wait { ms: 1 }, &ctx, &neden));
+        // Pencere bilinmiyorsa siradan denmez.
+        let bos = ctx_with(None, None, None);
+        for a in [click_pt(), Action::Key { combo: "alt+f4".into() }, Action::Key { combo: "f2".into() }] {
+            let Risk::Confirm(neden) = assess(&a, &bos) else { panic!("{a:?}") };
+            assert!(!siradan(&a, &bos, &neden), "{a:?}");
+        }
     }
 
     #[test]
@@ -3308,10 +3619,21 @@ mod tests {
         ] {
             assert!(matches!(git(u), Risk::Block(_)), "{u}");
         }
-        for u in ["https://а.com/", "https://xn--80ak6aa92e.com", "https://a.com/x/setup.exe?y=1"] {
+        for u in ["https://а.com/", "https://xn--80ak6aa92e.com", "https://a.com/x/setup.exe?y=1", "https://a.com/kur%2Eexe", "https://a.com/indir?f=kur.exe", "https://a.com?f=x.MSI&b=1"] {
             assert!(asks(&git(u)), "{u}");
         }
-        assert_eq!(git("https://tr.wikipedia.org/wiki/İstanbul"), Risk::Allow);
+        for u in ["https://tr.wikipedia.org/wiki/İstanbul", "https://a.com/%zz%", "https://exe.com/", "https://a.com/ara?q=100%25"] {
+            assert_eq!(git(u), Risk::Allow, "{u}");
+        }
+        for ad in ["command prom", "komut ist", "windows powers", "task sched", "gorev zam"] {
+            assert!(matches!(assess_open_app(ad), Karar::Sor(_)), "{ad}");
+        }
+        for ad in ["registry ed", "kayıt def"] {
+            assert!(matches!(assess_open_app(ad), Karar::Engel(_)), "{ad}");
+        }
+        for ad in ["Windows Media Player", "Visual Studio Code", "Disk Temizleme", "Komut Defteri"] {
+            assert!(assess_open_app(ad) == Karar::Serbest, "{ad}");
+        }
     }
 
     /// Rastgele Turkce/Unicode metinde hicbir denetim cokmemeli.
