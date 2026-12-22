@@ -103,9 +103,10 @@ pub fn one_getir(e: &Engine, ad: &str, cancel: &Cancel) -> Result<()> {
     eyle(e, None, vec![a], cancel).map(drop)
 }
 
-/// Az once one getirilen pencereye tus ve yazi gonderir.
-pub fn tusla(e: &Engine, a: Vec<Action>, cancel: &Cancel) -> Result<()> {
-    eyle(e, None, a, cancel).map(drop)
+/// `h` penceresine sirayla tus gonderir.
+pub fn tusla(e: &Engine, h: isize, tuslar: impl Iterator<Item = String>, cancel: &Cancel) -> Result<()> {
+    let o = e.observe(&ObserveOptions { image: false, window: Some(h), ..Default::default() })?;
+    eyle(e, Some(o.id), tuslar.map(|combo| Action::Key { combo }).collect(), cancel).map(drop)
 }
 
 fn eyle(e: &Engine, id: Option<u64>, a: Vec<Action>, cancel: &Cancel) -> Result<Option<Observation>> {

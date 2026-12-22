@@ -1,7 +1,7 @@
 //! Hazir isler: herkesin sik istedigi, adimlari hep ayni olan isler modele gitmeden yapilir.
 //! Cumle tam uymuyorsa `None` doner ve istek her zamanki gibi modele gider.
 use guvenlik::fold;
-use ortak::{Action, Mode, StopToken};
+use ortak::{Mode, StopToken};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -462,18 +462,20 @@ fn hesap_makinesi(e: &motor::Engine, stop: &StopToken, tuslar: &str) -> ortak::R
     crate::mesaj::iptalli(stop, |c| {
         crate::mesaj::one_getir(e, AD, c)?;
         let bas = Instant::now();
-        loop {
+        let h = loop {
             stop.check()?;
             let onde = e.windows()?.into_iter().find(|w| w.foreground);
-            if e.mode() == Mode::Drive && onde.is_some_and(|w| exe.contains(&w.exe.as_str())) {
-                break;
+            if let Some(w) = onde.filter(|w| e.mode() == Mode::Drive && exe.contains(&w.exe.as_str())) {
+                break w.hwnd;
             }
             if bas.elapsed() > Duration::from_secs(5) {
                 return Err(ortak::Error::Os("Hesap Makinesi öne gelmedi".into()));
             }
             std::thread::sleep(Duration::from_millis(60));
-        }
-        crate::mesaj::tusla(e, vec![Action::Key { combo: "esc".into() }, Action::Type { text: tuslar.into() }], c)
+        };
+        // Hesap Makinesi yapistirmayi kabul etmeyebiliyor; tek tek basilir.
+        let tuslar = tuslar.chars().map(|t| if t == '=' { "enter".to_string() } else { t.to_string() });
+        crate::mesaj::tusla(e, h, std::iter::once("esc".to_string()).chain(tuslar), c)
     })
 }
 
