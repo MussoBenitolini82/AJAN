@@ -9,6 +9,8 @@ mod cizim;
 #[cfg(windows)]
 mod cubuk;
 #[cfg(windows)]
+mod dosya;
+#[cfg(windows)]
 mod gecmis;
 #[cfg(windows)]
 mod kart;
@@ -307,6 +309,10 @@ impl Ui {
     pub fn set_mode(&self, m: Mode) {
         self.0.send(Cmd::Mode(m));
     }
+    /// Sayfanin kendi komutunu (`/ayarlar`, `/gecmis`, `/tema koyu`...) kullanici yazmis gibi yurutur.
+    pub fn web_komutu(&self, komut: &str) {
+        self.0.send(Cmd::Web(komut.to_owned()));
+    }
     pub fn set_chat_mode(&self, on: bool) {
         self.0.send(Cmd::ChatMode(on));
     }
@@ -399,4 +405,19 @@ mod tests {
         fn ok<T: Send + Sync + Clone>() {}
         ok::<Ui>();
     }
+}
+
+/// Belgeyi varsayilan uygulamada acar; calistirilabilir turu acmaz, klasorunde gosterir (`false`).
+#[cfg(windows)]
+pub fn dosya_ac(yol: &str) -> std::result::Result<bool, String> {
+    let a = dosya::acma(yol).ok_or("dosya bulunamadı ya da yolu desteklenmiyor")?;
+    dosya::gezgin(&a).spawn().map_err(|e| e.to_string())?;
+    Ok(matches!(a, dosya::Acma::Ac(_)))
+}
+
+#[cfg(not(windows))]
+pub fn dosya_ac(yol: &str) -> std::result::Result<bool, String> {
+    // `-R` Finder'da gosterir, hicbir sey calistirmaz.
+    std::process::Command::new("open").args(["-R", yol]).spawn().map_err(|e| e.to_string())?;
+    Ok(false)
 }

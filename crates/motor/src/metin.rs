@@ -28,12 +28,20 @@ pub fn escape(s: &str, max: usize) -> String {
     out
 }
 
-/// Hata gibi kendi cumlelerimiz: yalniz tehlikeli karakterler kacirilir.
+const EN_UZUN_SATIR: usize = 1200;
+
+/// Hata gibi kendi cumlelerimiz: yalniz tehlikeli karakterler kacirilir. Kesilen satir belli edilir.
 pub fn line(s: &str) -> String {
-    s.chars()
-        .take(1200)
+    let mut c = s.chars();
+    let mut out: String = c
+        .by_ref()
+        .take(EN_UZUN_SATIR)
         .map(|c| if unsafe_char(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() })
-        .collect()
+        .collect();
+    if c.next().is_some() {
+        out.push_str("… [satır kesildi]");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -47,5 +55,12 @@ mod tests {
         assert_eq!(escape("şğıİ", 10), "şğıİ");
         assert_eq!(escape("abcdef", 3), "abc…");
         assert!(!line("a\nb").contains('\n'));
+    }
+
+    #[test]
+    fn kesilen_satir_belli_olur() {
+        let tam = "ş".repeat(EN_UZUN_SATIR);
+        assert_eq!(line(&tam), tam);
+        assert_eq!(line(&format!("{tam}x")), format!("{tam}… [satır kesildi]"));
     }
 }

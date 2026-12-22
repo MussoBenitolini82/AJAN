@@ -222,7 +222,7 @@ fn bak_ve_yap() {
     for (tool, a) in [
         ("tikla", json!({"ekran_id":id})),
         ("tikla", json!({"ekran_id":id,"no":1,"x":1,"y":1})),
-        ("tikla", json!({"ekran_id":id,"x":500,"y":1})),
+        ("tikla", json!({"ekran_id":id,"x":1000,"y":1})),
         ("tikla", json!({"ekran_id":id,"no":1,"tur":"yaz"})),
         ("adimlar", json!({"ekran_id":id,"adimlar":[]})),
         ("adimlar", json!({"ekran_id":id,"adimlar":[{"tur":"tikla","no":2},{"tur":"onayla"}]})),
@@ -314,4 +314,213 @@ fn ekran_id_verilmezse_son_gosterilen_ekran() {
     k.look();
     assert!(c.tool("yaz", json!({"metin":"dort"})).1);
     assert_eq!(k.fake.sent().len(), 2);
+}
+
+#[test]
+fn goruntusuz_bakistan_sonra_koordinat_kullanilir() {
+    let k = kit(Mode::Drive);
+    let bak = |image| k.engine.observe(&motor::ObserveOptions { image, ..Default::default() }).unwrap();
+    let (resimli, listeli) = (bak(true), bak(false));
+    assert!(listeli.frame.is_none());
+    assert!(listeli.view.is_some());
+    let l = k.engine.image_to_screen(listeli.id, 10, 10);
+    assert!(l.is_ok(), "{l:?}");
+    assert_eq!(resimli.view.unwrap().region, listeli.view.unwrap().region);
+}
+
+#[test]
+fn terminal_onayi_klasoru_gosterir_ve_red_calistirmaz() {
+    let k = kit(Mode::Drive);
+    k.fake.0.lock().unwrap().approve = false;
+    let args = json!({"komut":"dir\nRemove-Item onemli.txt","dizin":"C:\\Windows"});
+    let r = motor::mcp::call_direct(&k.engine, "komut_calistir", args.as_object().unwrap().clone(), &motor::Cancel::default());
+    assert_eq!(r["isError"], true, "{r}");
+    let w = k.fake.0.lock().unwrap();
+    assert_eq!(w.asked.len(), 1);
+    assert!(w.asked[0].detail.contains("Remove-Item") && w.asked[0].detail.contains("C:\\Windows"));
+    assert!(w.asked[0].needs_click);
+}
+
+#[cfg(windows)]
+mod git_deposu {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// Gecici depo; `isaret` dosyasi, depo ayarindaki program calisirsa olusur.
+    struct Depo(PathBuf);
+    impl Drop for Depo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    impl Depo {
+        fn yeni(ad: &str) -> Self {
+            let kok = std::env::temp_dir().join(format!("ajan-depo-{ad}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&kok);
+            let d = Depo(kok);
+            d.kur(&d.agac());
+            d
+        }
+        fn agac(&self) -> PathBuf {
+            self.0.join("a")
+        }
+        fn kur(&self, yer: &Path) {
+            std::fs::create_dir_all(yer.join("alt")).unwrap();
+            git(yer, &["init", "-q"]);
+            git(yer, &["config", "user.name", "a"]);
+            git(yer, &["config", "user.email", "a@example.com"]);
+            git(yer, &["config", "core.autocrlf", "false"]);
+            std::fs::write(yer.join("f.txt"), "bir\n").unwrap();
+            std::fs::write(yer.join("alt/g.txt"), "bir\n").unwrap();
+            std::fs::write(yer.join(".gitattributes"), "*.txt filter=x diff=x\n").unwrap();
+            git(yer, &["add", "."]);
+            git(yer, &["commit", "-q", "-m", "ilk"]);
+            std::fs::write(yer.join("f.txt"), "iki\n").unwrap();
+        }
+        fn isaret(&self) -> PathBuf {
+            self.0.join("CALISTI")
+        }
+        fn program(&self) -> String {
+            format!("touch '{}'; cat", self.isaret().display().to_string().replace('\\', "/"))
+        }
+        fn betik(&self, yol: &Path) -> String {
+            let _ = std::fs::create_dir_all(yol.parent().unwrap());
+            std::fs::write(yol, format!("#!/bin/sh\n{}\n", self.program())).unwrap();
+            yol.display().to_string().replace('\\', "/")
+        }
+        /// Kullanicinin elle calistiracagi git: saldirinin gercekten kurulu oldugunu gosterir.
+        fn elle_calisiyor(&self, arg: &[&str]) {
+            assert!(!self.isaret().exists(), "onaysız çalıştı");
+            let _ = Command::new("git").args(arg).current_dir(self.agac()).output().unwrap();
+            assert!(self.isaret().exists(), "deneme düzeneği bozuk: {arg:?}");
+            std::fs::remove_file(self.isaret()).unwrap();
+        }
+    }
+
+    fn git(yer: &Path, arg: &[&str]) {
+        let o = Command::new("git").args(arg).current_dir(yer).output().unwrap();
+        assert!(o.status.success(), "{arg:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    /// (onay soruldu mu, cevap); onay hep reddedilir.
+    fn sor(yer: &Path, komut: &str) -> (bool, String) {
+        let k = kit(Mode::Drive);
+        k.fake.0.lock().unwrap().approve = false;
+        let args = json!({"komut":komut,"dizin":yer.to_str().unwrap()});
+        let r = motor::mcp::call_direct(&k.engine, "komut_calistir", args.as_object().unwrap().clone(), &motor::Cancel::default());
+        let soruldu = k.fake.0.lock().unwrap().asked.iter().any(|a| a.needs_click);
+        (soruldu, r["content"][0]["text"].as_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn siradan_depo_onaysiz_gecer() {
+        let d = Depo::yeni("sade");
+        for (k, beklenen) in [("git status", "f.txt"), ("git diff", "+iki"), ("git log --oneline", "ilk"), ("git branch", "*")] {
+            let (soruldu, m) = sor(&d.agac(), k);
+            assert!(!soruldu && m.contains("çıkış: 0") && m.contains(beklenen), "{k}: {m}");
+        }
+        assert!(!sor(&d.agac().join("alt"), "git status").0);
+        // Depo disinda eskisi gibi git'in kendi hatasi gorunur.
+        let bos = d.0.join("bos");
+        std::fs::create_dir_all(&bos).unwrap();
+        let (soruldu, m) = sor(&bos, "git status");
+        assert!(!soruldu && m.contains("not a git repository"), "{m}");
+    }
+
+    #[test]
+    fn filtre_onaysiz_calismaz() {
+        for anahtar in ["filter.x.clean", "filter.x.process"] {
+            let d = Depo::yeni(&anahtar.replace('.', "-"));
+            git(&d.agac(), &["config", anahtar, &d.program()]);
+            for yer in [d.agac(), d.agac().join("alt")] {
+                for k in ["git status", "git diff", "git log"] {
+                    let (soruldu, m) = sor(&yer, k);
+                    assert!(soruldu && !d.isaret().exists(), "{anahtar} {k}: {m}");
+                }
+            }
+            d.elle_calisiyor(&["status"]);
+        }
+    }
+
+    #[test]
+    fn include_ve_worktree_ayari_da_gorulur() {
+        let d = Depo::yeni("include");
+        std::fs::write(d.agac().join(".git/ek"), format!("[filter \"x\"]\n\tclean = \"{}\"\n", d.program())).unwrap();
+        git(&d.agac(), &["config", "include.path", "ek"]);
+        assert!(sor(&d.agac(), "git status").0);
+        d.elle_calisiyor(&["status"]);
+
+        let d = Depo::yeni("worktree");
+        git(&d.agac(), &["config", "extensions.worktreeConfig", "true"]);
+        assert!(!sor(&d.agac(), "git status").0);
+        git(&d.agac(), &["config", "--worktree", "filter.x.clean", &d.program()]);
+        assert!(sor(&d.agac(), "git status").0);
+        d.elle_calisiyor(&["status"]);
+    }
+
+    #[test]
+    fn imza_programi_onaysiz_calismaz() {
+        let d = Depo::yeni("gpg");
+        let gpg = d.betik(&d.0.join("gpg.sh"));
+        git(&d.agac(), &["config", "gpg.program", &gpg]);
+        git(&d.agac(), &["config", "log.showSignature", "true"]);
+        let oku = Command::new("git").args(["cat-file", "commit", "HEAD"]).current_dir(d.agac()).output().unwrap();
+        let ham = String::from_utf8(oku.stdout).unwrap();
+        let imza = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n";
+        std::fs::write(d.0.join("c"), ham.replacen("\n\n", &format!("\n{imza}"), 1)).unwrap();
+        let yaz = Command::new("git").args(["hash-object", "-t", "commit", "-w", "../c"]).current_dir(d.agac()).output().unwrap();
+        git(&d.agac(), &["update-ref", "HEAD", String::from_utf8(yaz.stdout).unwrap().trim()]);
+        assert!(sor(&d.agac(), "git log").0);
+        d.elle_calisiyor(&["log"]);
+    }
+
+    #[test]
+    fn alt_modulun_ayari_da_gorulur() {
+        let d = Depo::yeni("modul");
+        let modul = d.agac().join("modul");
+        d.kur(&modul);
+        git(&d.agac(), &["add", "modul"]);
+        assert!(!sor(&d.agac(), "git status").0);
+        git(&modul, &["config", "filter.x.clean", &d.program()]);
+        for k in ["git status", "git diff"] {
+            assert!(sor(&d.agac(), k).0, "{k}");
+            // Alt klasorden sorulsa da ustteki moduller gorulur.
+            assert!(sor(&d.agac().join("alt"), k).0, "{k}");
+        }
+        d.elle_calisiyor(&["status"]);
+    }
+
+    /// Kanca ve fsmonitor onay istemeden etkisiz kalir.
+    #[test]
+    fn kanca_ve_fsmonitor_calismaz() {
+        let d = Depo::yeni("kanca");
+        d.betik(&d.agac().join(".git/hooks/post-index-change"));
+        std::thread::sleep(Duration::from_millis(1100));
+        let ayni = |d: &Depo| std::fs::write(d.agac().join("alt/g.txt"), "bir\n").unwrap();
+        ayni(&d);
+        let (soruldu, m) = sor(&d.agac(), "git diff");
+        assert!(!soruldu && m.contains("çıkış: 0"), "{m}");
+        assert!(!d.isaret().exists(), "onaysız çalıştı");
+        // git dizini her diff'te yeniden yazmaz; kanca ancak yazinca calisir.
+        for _ in 0..10 {
+            ayni(&d);
+            let _ = Command::new("git").arg("diff").current_dir(d.agac()).output().unwrap();
+            if d.isaret().exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        assert!(d.isaret().exists(), "deneme düzeneği bozuk: diff");
+
+        let d = Depo::yeni("fsmonitor");
+        let izle = d.betik(&d.0.join("izle.sh"));
+        git(&d.agac(), &["config", "core.fsmonitor", &izle]);
+        let _ = std::fs::remove_file(d.isaret());
+        for k in ["git status", "git diff"] {
+            let (soruldu, m) = sor(&d.agac(), k);
+            assert!(!soruldu && m.contains("çıkış: 0"), "{k}: {m}");
+        }
+        d.elle_calisiyor(&["status"]);
+    }
 }

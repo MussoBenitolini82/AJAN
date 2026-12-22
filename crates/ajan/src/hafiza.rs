@@ -16,6 +16,8 @@ use std::time::{Duration, UNIX_EPOCH};
 const EN_COK_DOSYA: usize = 800;
 const EN_BUYUK_DOSYA: u64 = 2 * 1024 * 1024;
 const EN_COK_METIN: usize = 4_000;
+/// Arama klasorunun altinda inilen en cok klasor sayisi.
+const EN_DERIN_KLASOR: usize = 4;
 const EN_COK_OKUMA_ISPARCACIGI: usize = 6;
 const EMBED_TOPLU_BOYUT: usize = 16;
 const IKILI_SIHIR: &[u8; 5] = b"AJIX\x01";
@@ -88,7 +90,7 @@ pub fn varsayilan_klasorler() -> Vec<PathBuf> {
     liste
 }
 
-fn taranacak_klasorler(ayar: &Ayarlar) -> Vec<PathBuf> {
+pub(crate) fn taranacak_klasorler(ayar: &Ayarlar) -> Vec<PathBuf> {
     if !ayar.arama_klasorleri.is_empty() {
         let ozel: Vec<PathBuf> = ayar
             .arama_klasorleri
@@ -106,10 +108,19 @@ fn taranacak_klasorler(ayar: &Ayarlar) -> Vec<PathBuf> {
 /// Yapilandirilmis klasorleri tarar, Ollama aciksa yerel GPU uzerinde embedding uretir.
 pub fn indeksle(ayar: &Ayarlar) -> Result<String, String> {
     let yol = indeks_yolu().ok_or("LOCALAPPDATA bulunamadı")?;
-    let mut onceki: HashMap<String, Kayit> = yukle_indeks(&yol)
+    let _k = crate::dosya::kilitle(&yol);
+    let eski_indeks = yukle_indeks(&yol);
+    // Baska modelin vektorleri yenisiyle karsilastirilamaz; metin kalir, vektor yeniden uretilir.
+    let model_degisti = !eski_indeks.embed_model.is_empty() && eski_indeks.embed_model != ayar.ollama_embed_model;
+    let mut onceki: HashMap<String, Kayit> = eski_indeks
         .kayitlar
         .into_iter()
-        .map(|k| (k.yol.clone(), k))
+        .map(|mut k| {
+            if model_degisti {
+                k.vektor.clear();
+            }
+            (k.yol.clone(), k)
+        })
         .collect();
 
     let mut dosyalar = Vec::new();
@@ -253,7 +264,9 @@ pub fn ara(ayar: &Ayarlar, sorgu: &str, adet: usize) -> Result<Vec<Eslesme>, Str
         return Ok(Vec::new());
     }
 
-    let sorgu_vec = if ind.kayitlar.iter().any(|k| !k.vektor.is_empty()) && crate::api::ollama_hazir(&ayar.ollama_url) {
+    // Indeks baska modelle uretildiyse `/indeksle` yenileyene dek metin aramasi kullanilir.
+    let model_ayni = ind.embed_model.is_empty() || ind.embed_model == ayar.ollama_embed_model;
+    let sorgu_vec = if model_ayni && ind.kayitlar.iter().any(|k| !k.vektor.is_empty()) && crate::api::ollama_hazir(&ayar.ollama_url) {
         ollama_embed(&ayar.ollama_url, &ayar.ollama_embed_model, sorgu).map(|mut v| {
             l2_normalize(&mut v);
             v
@@ -381,12 +394,9 @@ fn yukle_indeks_onbellekli(yol: &Path) -> Arc<Indeks> {
 }
 
 fn kaydet_indeks(yol: &Path, ind: Indeks) -> Result<(), String> {
-    if let Some(ust) = yol.parent() {
-        let _ = std::fs::create_dir_all(ust);
-    }
     let veri = kodla_ikili(&ind);
     let veri_len = veri.len() as u64;
-    std::fs::write(yol, &veri).map_err(|e| format!("İndeks yazılamadı: {e}"))?;
+    crate::dosya::atomik_yaz(yol, &veri).map_err(|e| format!("İndeks yazılamadı: {e}"))?;
     let (mtime, len) = dosya_meta(yol).unwrap_or((0, veri_len));
     let mut onbellek = INDEKS_ONBELLEK.lock().unwrap_or_else(|e| e.into_inner());
     *onbellek = Some((yol.to_path_buf(), mtime, len, Arc::new(ind)));
@@ -507,7 +517,7 @@ fn desteklenen_uzanti_mi(yol: &Path) -> bool {
 }
 
 fn tara(klasor: &Path, derinlik: usize, cikti: &mut Vec<PathBuf>) {
-    if derinlik > 4 || cikti.len() >= EN_COK_DOSYA {
+    if derinlik > EN_DERIN_KLASOR || cikti.len() >= EN_COK_DOSYA {
         return;
     }
     let Ok(rd) = std::fs::read_dir(klasor) else { return };
@@ -830,7 +840,7 @@ impl Drop for DosyaIzleyici {
 }
 
 #[cfg(any(windows, test))]
-fn bildirim_kayitlarini_coz(veri: &[u8]) -> Vec<PathBuf> {
+fn bildirim_kayitlarini_coz(veri: &[u8]) -> Vec<(u32, PathBuf)> {
     let mut yollar = Vec::new();
     let mut offset = 0usize;
     while offset + 12 <= veri.len() {
@@ -840,7 +850,7 @@ fn bildirim_kayitlarini_coz(veri: &[u8]) -> Vec<PathBuf> {
             veri[offset + 2],
             veri[offset + 3],
         ]) as usize;
-        let _action = u32::from_le_bytes([
+        let eylem = u32::from_le_bytes([
             veri[offset + 4],
             veri[offset + 5],
             veri[offset + 6],
@@ -866,7 +876,7 @@ fn bildirim_kayitlarini_coz(veri: &[u8]) -> Vec<PathBuf> {
             .collect();
         let goreli = String::from_utf16_lossy(&utf16);
         if !goreli.is_empty() {
-            yollar.push(PathBuf::from(goreli));
+            yollar.push((eylem, PathBuf::from(goreli)));
         }
 
         if next_offset == 0 {
@@ -883,65 +893,51 @@ fn bildirim_kayitlarini_coz(veri: &[u8]) -> Vec<PathBuf> {
     yollar
 }
 
+/// false: simdi islenemedi (Ollama kapali, indeks okunamiyor); degisiklikler saklanip yeniden denenmeli.
 #[cfg(windows)]
-fn artimli_guncelle(ayar: &Ayarlar, degisenler: &HashSet<PathBuf>) {
-    if degisenler.is_empty() {
-        return;
+fn artimli_guncelle(ayar: &Ayarlar, degisenler: &HashSet<PathBuf>) -> bool {
+    let Some(yol) = indeks_yolu() else { return true };
+    // Indeks hic kurulmadiysa ilk aramada bastan kurulur.
+    if degisenler.is_empty() || !yol.exists() {
+        return true;
     }
-    let Some(yol) = indeks_yolu() else {
-        return;
-    };
-    if !yol.exists() || !crate::api::ollama_hazir(&ayar.ollama_url) {
-        return;
+    if !crate::api::ollama_hazir(&ayar.ollama_url) {
+        return false;
     }
-
-    let mevcut = yukle_indeks_onbellekli(&yol);
-    let mut kayit_harita: HashMap<String, Kayit> = mevcut
-        .kayitlar
-        .iter()
-        .cloned()
-        .map(|k| (k.yol.clone(), k))
-        .collect();
+    let _k = crate::dosya::kilitle(&yol);
+    // Onbellege bakilmaz: baska surec az once yazmis olabilir. Bozuk indeksin ustune parca yazilmaz.
+    let Some(mevcut) = std::fs::read(&yol).ok().and_then(|b| coz_ikili(&b)) else { return false };
+    let embed_model =
+        if mevcut.embed_model.is_empty() { ayar.ollama_embed_model.clone() } else { mevcut.embed_model.clone() };
+    let mut kayit_harita: HashMap<String, Kayit> = mevcut.kayitlar.into_iter().map(|k| (k.yol.clone(), k)).collect();
     let mut degisti = false;
-    let mut okunacaklar: Vec<(PathBuf, String, u64)> = Vec::new();
+    let mut okunanlar: Vec<Kayit> = Vec::new();
 
     for dosya in degisenler {
         let anahtar = dosya.to_string_lossy().to_string();
         let meta = match std::fs::metadata(dosya) {
             Ok(m) if m.is_file() && m.len() <= EN_BUYUK_DOSYA => m,
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => continue,
             _ => {
-                if kayit_harita.remove(&anahtar).is_some() {
-                    degisti = true;
-                }
+                degisti |= kayit_harita.remove(&anahtar).is_some();
                 continue;
             }
         };
-        let degisim = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs());
-        okunacaklar.push((dosya.clone(), anahtar, degisim));
+        let degisim =
+            meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        // Tam taramadaki dosya siniri burada da gecerli.
+        if !kayit_harita.contains_key(&anahtar) && kayit_harita.len() + okunanlar.len() >= EN_COK_DOSYA {
+            continue;
+        }
+        if let Some(ozet) = dosya_metni(dosya) {
+            okunanlar.push(Kayit { yol: anahtar, degisim, ozet, vektor: Vec::new() });
+        }
     }
-
-    let mut okunanlar: Vec<Kayit> = okunacaklar
-        .iter()
-        .filter_map(|(dosya, anahtar, degisim)| {
-            let ozet = dosya_metni(dosya)?;
-            Some(Kayit {
-                yol: anahtar.clone(),
-                degisim: *degisim,
-                ozet,
-                vektor: Vec::new(),
-            })
-        })
-        .collect();
 
     for grup in okunanlar.chunks_mut(EMBED_TOPLU_BOYUT) {
         let metinler: Vec<String> = grup.iter().map(|k| k.ozet.clone()).collect();
-        if let Ok(vektorler) =
-            ollama_embed_batch(&ayar.ollama_url, &ayar.ollama_embed_model, &metinler)
-        {
+        // Eski vektoru yeni metinle birakmak yaniltir; basarisizsa vektorsuz yazilir, `/indeksle` tamamlar.
+        if let Ok(vektorler) = ollama_embed_batch(&ayar.ollama_url, &embed_model, &metinler) {
             for (kayit, mut v) in grup.iter_mut().zip(vektorler) {
                 if !v.is_empty() {
                     l2_normalize(&mut v);
@@ -950,33 +946,27 @@ fn artimli_guncelle(ayar: &Ayarlar, degisenler: &HashSet<PathBuf>) {
             }
         }
     }
-
     for kayit in okunanlar {
         kayit_harita.insert(kayit.yol.clone(), kayit);
         degisti = true;
     }
+    !degisti || kaydet_indeks(&yol, Indeks { embed_model, kayitlar: kayit_harita.into_values().collect() }).is_ok()
+}
 
-    if !degisti {
-        return;
+/// Kacirilan bildirimlerden sonra: yalniz degisen dosyalar yeniden okunur.
+#[cfg(windows)]
+fn tam_guncelle(ayar: &Ayarlar) -> bool {
+    match indeks_yolu() {
+        Some(y) if y.exists() => crate::api::ollama_hazir(&ayar.ollama_url) && indeksle(ayar).is_ok(),
+        _ => true,
     }
-
-    let embed_model = if mevcut.embed_model.is_empty() {
-        ayar.ollama_embed_model.clone()
-    } else {
-        mevcut.embed_model.clone()
-    };
-    let ind = Indeks {
-        embed_model,
-        kayitlar: kayit_harita.into_values().collect(),
-    };
-    let _ = kaydet_indeks(&yol, ind);
 }
 
 #[cfg(windows)]
 mod win_izleyici {
     use super::{
         artimli_guncelle, atlanacak_ad_mi, bildirim_kayitlarini_coz, desteklenen_uzanti_mi,
-        taranacak_klasorler,
+        tam_guncelle, taranacak_klasorler, EN_DERIN_KLASOR,
     };
     use crate::ayarlar::Ayarlar;
     use std::collections::HashSet;
@@ -996,12 +986,19 @@ mod win_izleyici {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
     const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 0x0000_0001;
+    const FILE_NOTIFY_CHANGE_DIR_NAME: u32 = 0x0000_0002;
     const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x0000_0010;
     const WAIT_TIMEOUT: u32 = 0x0000_0102;
     const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
     const AZAMI_IZLENEN_KLASOR: usize = 64;
     const BEKLEME_MS: u32 = 500;
     const DEBOUNCE_SURE: Duration = Duration::from_secs(5);
+    /// Ollama kapaliyken bekleyen degisiklikler bu aralikla yeniden denenir.
+    const EN_GEC: Duration = Duration::from_secs(60);
+    const YENIDEN_DENE: Duration = Duration::from_secs(60);
+    /// Bundan cok degisiklik birikirse tek tek yerine klasorler yeniden taranir.
+    const EN_COK_BEKLEYEN: usize = 500;
+    const DEGISTI: u32 = 3;
 
     #[repr(C)]
     #[allow(dead_code)]
@@ -1140,7 +1137,7 @@ mod win_izleyici {
                     self.buf.as_mut_ptr() as *mut c_void,
                     (self.buf.len() * std::mem::size_of::<u32>()) as u32,
                     1,
-                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE,
+                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE,
                     std::ptr::null_mut(),
                     self.overlapped.as_mut() as *mut Overlapped,
                     std::ptr::null_mut(),
@@ -1172,18 +1169,24 @@ mod win_izleyici {
         }
     }
 
-    fn izlenen_goreli_uygun_mu(goreli: &Path) -> bool {
-        if !desteklenen_uzanti_mi(goreli) {
-            return false;
-        }
+    pub(super) fn izlenen_goreli_uygun_mu(goreli: &Path) -> bool {
+        desteklenen_uzanti_mi(goreli) && goreli.components().count() <= EN_DERIN_KLASOR + 1 && !atlanan_yol(goreli)
+    }
+
+    /// Klasor eklendi, silindi ya da adi degisti: icindeki dosyalar icin tek tek bildirim gelmez.
+    pub(super) fn klasor_olayi(eylem: u32, goreli: &Path, tam: &Path) -> bool {
+        eylem != DEGISTI && !atlanan_yol(goreli) && (goreli.extension().is_none() || tam.is_dir())
+    }
+
+    fn atlanan_yol(goreli: &Path) -> bool {
         for bilesen in goreli.components() {
             if let Component::Normal(ad) = bilesen {
                 if atlanacak_ad_mi(&ad.to_string_lossy()) {
-                    return false;
+                    return true;
                 }
             }
         }
-        true
+        false
     }
 
     pub(super) fn izleyici_dongusu(ayar: Ayarlar, dur: Arc<AtomicBool>) {
@@ -1210,7 +1213,12 @@ mod win_izleyici {
 
         let mut handles: Vec<*mut c_void> = izlenenler.iter().map(|k| k.event_handle).collect();
         let mut bekleyen: HashSet<PathBuf> = HashSet::new();
-        let mut son_degisim: Option<Instant> = None;
+        let mut tam_tarama = false;
+        // Bu andan once islenmez.
+        let mut islenme: Option<Instant> = None;
+        // Surekli yazilan bir dosya islemeyi sonsuza dek erteleyemez; hatadan sonraki bekleme de kisalmaz.
+        let mut en_gec: Option<Instant> = None;
+        let mut hata_bekleme = false;
 
         while !dur.load(Ordering::SeqCst) {
             if handles.is_empty() {
@@ -1225,6 +1233,7 @@ mod win_izleyici {
 
             if ret < handles.len() as u32 {
                 let idx = ret as usize;
+                let mut degisti = false;
                 let mut transferred = 0u32;
                 let ok = {
                     let k = &mut izlenenler[idx];
@@ -1238,6 +1247,11 @@ mod win_izleyici {
                         )
                     }
                 };
+                if ok != 0 && transferred == 0 {
+                    // Tampon tasti: hangi dosyalarin degistigi bilinmiyor.
+                    tam_tarama = true;
+                    degisti = true;
+                }
                 if ok != 0 && transferred > 0 {
                     let k = &izlenenler[idx];
                     let bayt_len =
@@ -1245,12 +1259,21 @@ mod win_izleyici {
                     let bayt = unsafe {
                         std::slice::from_raw_parts(k.buf.as_ptr() as *const u8, bayt_len)
                     };
-                    for goreli in bildirim_kayitlarini_coz(bayt) {
+                    for (eylem, goreli) in bildirim_kayitlarini_coz(bayt) {
+                        let tam = k.kok.join(&goreli);
                         if izlenen_goreli_uygun_mu(&goreli) {
-                            bekleyen.insert(k.kok.join(goreli));
-                            son_degisim = Some(Instant::now());
+                            bekleyen.insert(tam);
+                        } else if klasor_olayi(eylem, &goreli, &tam) {
+                            tam_tarama = true;
+                        } else {
+                            continue;
                         }
+                        degisti = true;
                     }
+                }
+                if degisti && !hata_bekleme {
+                    let simdi = Instant::now();
+                    islenme = Some((simdi + DEBOUNCE_SURE).min(*en_gec.get_or_insert(simdi + EN_GEC)));
                 }
                 if !izlenenler[idx].dinlemeyi_baslat() {
                     izlenenler.remove(idx);
@@ -1260,10 +1283,21 @@ mod win_izleyici {
                 break;
             }
 
-            if !bekleyen.is_empty() && son_degisim.is_some_and(|t| t.elapsed() >= DEBOUNCE_SURE) {
-                let degisenler = std::mem::take(&mut bekleyen);
-                son_degisim = None;
-                artimli_guncelle(&ayar, &degisenler);
+            if bekleyen.len() > EN_COK_BEKLEYEN {
+                bekleyen.clear();
+                tam_tarama = true;
+            }
+            if islenme.is_some_and(|t| Instant::now() >= t) {
+                // Birden cok Ajan sureci aciksa indeksi yalniz biri gunceller.
+                let tamam = !crate::kilit::arka_plan_gorevlisi()
+                    || if tam_tarama { tam_guncelle(&ayar) } else { artimli_guncelle(&ayar, &bekleyen) };
+                if tamam {
+                    bekleyen.clear();
+                    tam_tarama = false;
+                }
+                islenme = (!tamam).then(|| Instant::now() + YENIDEN_DENE);
+                hata_bekleme = !tamam;
+                en_gec = None;
             }
         }
     }
@@ -1423,6 +1457,34 @@ mod tests {
     }
 
     #[test]
+    fn model_degisince_eski_vektor_kullanilmaz() {
+        let dir = std::env::temp_dir().join(format!("ajan-hafiza-model-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let yol = dir.join("i.bin");
+        let kayit = Kayit { yol: "a.md".into(), degisim: 1, ozet: "a".into(), vektor: vec![1.0] };
+        kaydet_indeks(&yol, Indeks { embed_model: "eski".into(), kayitlar: vec![kayit] }).unwrap();
+        assert_eq!(yukle_indeks(&yol).embed_model, "eski");
+        // Yarim kalmis dosya bos indeks sayilip ustune yazilmaz: artimli guncelleme bunu None gorur.
+        let b = std::fs::read(&yol).unwrap();
+        assert!(coz_ikili(&b[..b.len() / 2]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn izleyici_klasor_olayini_ve_derinligi_ayirir() {
+        use win_izleyici::{izlenen_goreli_uygun_mu as uygun, klasor_olayi};
+        assert!(uygun(Path::new(r"a\b\c\d\x.md")) && !uygun(Path::new(r"a\b\c\d\e\x.md")));
+        assert!(!uygun(Path::new(r"node_modules\x.md")) && !uygun(Path::new("x.exe")));
+        let yok = Path::new(r"C:\olmayan-klasor-ajan\x");
+        assert!(klasor_olayi(2, Path::new("dersler"), yok));
+        assert!(!klasor_olayi(3, Path::new("dersler"), yok), "icindeki yazma klasoru yeniden taratmaz");
+        assert!(!klasor_olayi(2, Path::new("x.tmp"), yok));
+        assert!(!klasor_olayi(1, Path::new(r".git\objects"), yok));
+    }
+
+    #[test]
     fn dosya_izleyici_temiz_durur() {
         let izleyici = DosyaIzleyici::baslat(Ayarlar::default());
         let dur = Arc::clone(&izleyici.dur);
@@ -1453,6 +1515,7 @@ mod tests {
         }
 
         let yollar = bildirim_kayitlarini_coz(&buf);
-        assert_eq!(yollar, vec![PathBuf::from("not.md"), PathBuf::from("alt\\rapor.txt")]);
+        let adlar: Vec<PathBuf> = yollar.into_iter().map(|(_, y)| y).collect();
+        assert_eq!(adlar, vec![PathBuf::from("not.md"), PathBuf::from("alt\\rapor.txt")]);
     }
 }

@@ -5,7 +5,7 @@
 //!    otomatik `asr` dahil) indirip çözer; altyazı yoksa `shortDescription` yedeğine düşer.
 //! 3) Genel web sayfasıysa HTML'den `<script>`, `<style>` ve etiketleri temizleyip en çok 6.000
 //!    karakterlik düz metin çıkarır.
-//! 4) Metni yerel Ollama (`/api/chat`, `stream: false`, `think: false`, `keep_alive: "30m"`)
+//! 4) Metni yerel Ollama (`/api/chat`, `stream: false`, `think: false`, `keep_alive: "5m"`)
 //!    ile 5 maddelik net Türkçe özete çevirir; Ollama kapalıysa 600 karakterlik temiz önizleme döner.
 
 use crate::ayarlar::Ayarlar;
@@ -86,38 +86,62 @@ pub fn ozetle(ayar: &Ayarlar, girdi: &str) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 
 fn hedef_url_coz(girdi: &str) -> Result<String, String> {
-    let trim = girdi.trim();
-    if trim.starts_with("http://") || trim.starts_with("https://") {
-        let ilk = trim.split_whitespace().next().unwrap_or(trim);
+    hedef_url_sec(girdi, crate::tarayici::cdp_sekmeler)
+}
+
+/// `sekmeler` yalnız adres verilmediyse okunur.
+fn hedef_url_sec(
+    girdi: &str,
+    sekmeler: impl FnOnce() -> Option<Vec<crate::tarayici::Sekme>>,
+) -> Result<String, String> {
+    let ilk = girdi.split_whitespace().next().unwrap_or("");
+    let low = ilk.to_ascii_lowercase();
+    if low.starts_with("http://") || low.starts_with("https://") {
         return Ok(ilk.to_string());
     }
 
-    let youtube_tercih = {
-        let low = trim.to_ascii_lowercase();
-        low.contains("youtube") || low.contains("youtu.be")
-    };
-
-    if let Some(sekmeler) = crate::tarayici::cdp_sekmeler() {
-        let http_sekmeler: Vec<_> = sekmeler
-            .into_iter()
-            .filter(|s| s.url.starts_with("http://") || s.url.starts_with("https://"))
-            .collect();
-
-        if youtube_tercih {
-            if let Some(yt) = http_sekmeler.iter().find(|s| {
-                let u = s.url.to_ascii_lowercase();
-                u.contains("youtube.com") || u.contains("youtu.be")
-            }) {
-                return Ok(yt.url.clone());
-            }
-        }
-
-        if let Some(ilk) = http_sekmeler.into_iter().next() {
-            return Ok(ilk.url);
-        }
+    // "youtube" / "youtube.com": açık YouTube sekmesi isteniyor.
+    let youtube_tercih =
+        matches!(low.trim_end_matches('/'), "youtube" | "youtube.com" | "www.youtube.com" | "youtu.be");
+    if !ilk.is_empty() && !youtube_tercih {
+        return if semasiz_adres_mi(ilk) {
+            Ok(format!("https://{ilk}"))
+        } else {
+            Err(format!("`{ilk}` geçerli bir adres değil. {URL_YOK_MESAJI}"))
+        };
     }
 
-    Err(URL_YOK_MESAJI.into())
+    let mut http_sekmeler = sekmeler()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.url.starts_with("http://") || s.url.starts_with("https://"));
+    if youtube_tercih {
+        return http_sekmeler
+            .find(|s| {
+                let u = s.url.to_ascii_lowercase();
+                u.contains("youtube.com") || u.contains("youtu.be")
+            })
+            .map(|s| s.url)
+            .ok_or_else(|| format!("Açık YouTube sekmesi bulunamadı. {URL_YOK_MESAJI}"));
+    }
+    http_sekmeler.next().map(|s| s.url).ok_or_else(|| URL_YOK_MESAJI.into())
+}
+
+/// `example.com`, `ornek.com.tr/yol?x=1` gibi şeması yazılmamış adres.
+fn semasiz_adres_mi(s: &str) -> bool {
+    let yetki = s.split(['/', '?', '#']).next().unwrap_or("");
+    let (host, port) = yetki.split_once(':').map_or((yetki, None), |(h, p)| (h, Some(p)));
+    let etiketler: Vec<&str> = host.split('.').collect();
+    port.is_none_or(|p| p.parse::<u16>().is_ok())
+        && etiketler.len() >= 2
+        && etiketler.iter().all(|e| {
+            !e.is_empty()
+                && e.chars().all(|c| c.is_alphanumeric() || c == '-')
+                && !e.starts_with('-')
+                && !e.ends_with('-')
+        })
+        // "3.14", "192.168.1.1" ve "v1.2" alan adı değildir.
+        && etiketler.last().is_some_and(|e| e.len() >= 2 && e.bytes().all(|b| b.is_ascii_alphabetic()))
 }
 
 /// YouTube bağlantısından video kimliğini çıkarır (`watch?v=`, `youtu.be/`, `/shorts/`, `/embed/`, `/live/`).
@@ -554,7 +578,7 @@ fn ollama_ozetle(
         "model": ayar.ollama_model,
         "stream": false,
         "think": false,
-        "keep_alive": "30m",
+        "keep_alive": crate::api::OLLAMA_KEEP_ALIVE,
         "options": {
             "temperature": 0.2,
             "num_ctx": 8192
@@ -588,6 +612,37 @@ fn ollama_ozetle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hedef_url_baska_sekmeye_kaymaz() {
+        let sekme = |u: &str| crate::tarayici::Sekme { baslik: "x".into(), url: u.into() };
+        let sec = |girdi: &str, urller: &[&str]| hedef_url_sec(girdi, || Some(urller.iter().map(|u| sekme(u)).collect()));
+        let acik = ["chrome://newtab/", "https://banka.example/"];
+
+        for (g, u) in [
+            ("example.com", "https://example.com"),
+            (" ornek.com.tr/yol?x=1 ", "https://ornek.com.tr/yol?x=1"),
+            ("www.ornek.app:8443/a", "https://www.ornek.app:8443/a"),
+            ("youtube.com/watch?v=dQw4w9WgXcQ", "https://youtube.com/watch?v=dQw4w9WgXcQ"),
+            ("youtu.be/dQw4w9WgXcQ", "https://youtu.be/dQw4w9WgXcQ"),
+            ("http://a.example/b", "http://a.example/b"),
+        ] {
+            assert_eq!(sec(g, &acik).as_deref(), Ok(u), "{g}");
+        }
+        for g in ["kedi videosu", "3.14", "localhost", "a..com", "-a.com", "ali@example.com", "example.com:x"] {
+            assert!(sec(g, &acik).unwrap_err().contains("geçerli bir adres değil"), "{g}");
+        }
+        // YouTube istendi ama yok: baska sekme ozetlenmez.
+        for g in ["youtube", "YouTube.com"] {
+            assert!(sec(g, &acik).unwrap_err().contains("YouTube sekmesi"), "{g}");
+            assert!(hedef_url_sec(g, || None).is_err());
+        }
+        let yt = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        assert_eq!(sec("youtube", &[acik[1], yt]).as_deref(), Ok(yt));
+        // Bos `/sayfa` ilk sekmeyi alir.
+        assert_eq!(sec("", &acik).as_deref(), Ok(acik[1]));
+        assert_eq!(hedef_url_sec("", || None), Err(URL_YOK_MESAJI.into()));
+    }
 
     #[test]
     fn youtube_id_cikar_cesitli_bicimler() {
@@ -673,5 +728,13 @@ mod tests {
             short_description_cikar(html),
             Some(r#"İlk satır İkinci "tırnaklı" satır"#.into())
         );
+    }
+
+    #[test]
+    fn metin_modeli_kisa_sure_bellekte_kalir() {
+        let (url, is) = crate::akis::tests::sahte_ollama("ok");
+        let ayar = Ayarlar { ollama_url: url, ..Ayarlar::default() };
+        assert_eq!(ollama_ozetle(&ayar, "Sayfa", "b", "m"), Ok("ok".into()));
+        assert_eq!(is.join().unwrap()["keep_alive"], "5m");
     }
 }

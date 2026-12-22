@@ -261,6 +261,7 @@ fn ollama_ozetle(ollama_url: &str, model: &str, transkript: &str) -> Result<Stri
         "model": model,
         "stream": false,
         "think": false,
+        "keep_alive": crate::api::OLLAMA_KEEP_ALIVE,
         "options": {
             "temperature": 0.2,
             "num_ctx": 4096
@@ -379,5 +380,12 @@ mod tests {
             ollama_chat_url("http://127.0.0.1:11434"),
             "http://127.0.0.1:11434/api/chat"
         );
+    }
+
+    #[test]
+    fn metin_modeli_kisa_sure_bellekte_kalir() {
+        let (url, is) = crate::akis::tests::sahte_ollama("ok");
+        assert_eq!(ollama_ozetle(&url, "m", "t"), Ok("ok".into()));
+        assert_eq!(is.join().unwrap()["keep_alive"], "5m");
     }
 }

@@ -49,6 +49,8 @@ pub(crate) enum Cmd {
     /// Bilgiyi yazar ve cubugu odak almadan acar.
     Notify(String),
     Mode(Mode),
+    /// Yalniz sayfanin yurutebildigi komut (`/ayarlar`, `/gecmis`...).
+    Web(String),
     ChatMode(bool),
     Hotkey(Option<String>),
     Target(Mark, String),
@@ -558,6 +560,14 @@ impl App {
             Cmd::Mode(m) => {
                 self.mode.set(m);
                 self.refresh();
+            }
+            Cmd::Web(k) => {
+                if !stopped {
+                    bar().show(self, false);
+                }
+                if let Some(b) = self.bar.get() {
+                    b.web_komutu(&k);
+                }
             }
             Cmd::ChatMode(on) => {
                 self.chat_mode.set(on);

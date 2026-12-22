@@ -789,10 +789,194 @@ fn kip_calisirken_degisir_ve_suren_isi_keser() {
     let _ = &mut k;
 }
 
+/// Onay acikken kip degisimi cevabi beklemez; sonradan verilen izin de gecmez.
+#[test]
+fn kip_degisimi_bekleyen_onayi_kapatir() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| (w.confirm_blocks, w.approve) = (true, true));
+    let e = &k.engine;
+    let bas = std::time::Instant::now();
+    let asked = |n: usize| {
+        while k.fake.with(|w| w.asked.len()) < n {
+            assert!(bas.elapsed().as_secs() < 4, "onay sorulmadi");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    std::thread::scope(|s| {
+        let is = s.spawn(|| k.go(vec![press("alt+f4")]));
+        asked(1);
+        e.set_mode(Mode::Background);
+        assert_eq!(err(&is.join().unwrap(), 0), &Error::Paused);
+        // Terminal onayi motorun is kilidini tutmaz.
+        let is = s.spawn(|| e.confirm_shell("t", "d", true, &Cancel::default()));
+        asked(2);
+        e.set_mode(Mode::DryRun);
+        assert_eq!(is.join().unwrap(), Err(Error::Paused));
+    });
+    assert!(bas.elapsed().as_secs() < 3, "{:?}", bas.elapsed());
+    assert_eq!((e.mode(), k.stop.state()), (Mode::DryRun, GuardState::Ready));
+    assert!(k.fake.sent().is_empty());
+}
+
 #[test]
 fn durdurulmusken_kip_degisimi_devam_ettirmez() {
     let k = kit(Mode::DryRun);
     k.stop.stop();
     k.engine.set_mode(Mode::Drive);
     assert_eq!(k.stop.state(), GuardState::Stopped);
+}
+
+// ---- akilli bekleme ----
+
+/// Bakmadan bekler: ilk yakalama beklemenin kendisindendir.
+fn wait(k: &Kit, ms: u32) -> ActOutcome {
+    k.engine.act(None, vec![Action::Wait { ms }])
+}
+
+/// Ilk yakalamadan bu yana gecen sureye (ms) gore ekran.
+fn screen_by_time(k: &Kit, f: impl Fn(u128) -> u64 + Send + 'static) {
+    let mut start = None;
+    k.fake.with(|w| {
+        w.on_capture = Some(Box::new(move |w| {
+            let t = *start.get_or_insert_with(std::time::Instant::now);
+            w.hash = f(t.elapsed().as_millis());
+        }))
+    });
+}
+
+fn early(o: &ActOutcome) -> bool {
+    assert!(o.ok() && o.observation.is_some(), "{o:?}");
+    let s = &o.steps[0];
+    assert!(s.message == "tamam" || s.message.starts_with("ekran duruldu, "), "{s:?}");
+    s.message != "tamam"
+}
+
+#[test]
+fn bekleme_ekran_degisip_durulunca_biter() {
+    // Deneme kipinde de ayni; ekrandan baska hicbir seye dokunulmaz.
+    for mode in [Mode::Drive, Mode::DryRun] {
+        let k = kit(mode);
+        // 1000 ms'ye dek yukleniyor, sonra sabit.
+        screen_by_time(&k, |t| 1 + (t.min(1000) / 100) as u64);
+        let o = wait(&k, 6000);
+        assert!(early(&o), "{o:?}");
+        assert!((1650..3500).contains(&o.steps[0].ms), "{o:?}");
+        assert!(k.fake.sent().is_empty());
+    }
+}
+
+#[test]
+fn bekleme_en_erken_alt_sinirda_biter() {
+    let k = kit(Mode::Drive);
+    // Hemen degisen ekran: ara durum olabilir, 1500 ms'den once bitmez.
+    screen_by_time(&k, |t| if t < 100 { 1 } else { 2 });
+    let o = wait(&k, 6000);
+    assert!(early(&o) && (1500..3000).contains(&o.steps[0].ms), "{o:?}");
+}
+
+#[test]
+fn degismeyen_ve_hep_degisen_ekran_sonuna_kadar_beklenir() {
+    let still = kit(Mode::Drive);
+    let video = kit(Mode::Drive);
+    video.fake.with(|w| w.animate = true);
+    // Imlec: iki ekran arasinda gidip gelir.
+    let caret = kit(Mode::Drive);
+    screen_by_time(&caret, |t| (t / 530 % 2) as u64);
+    // Imlec ~1,6 sn sonra yanar halde durur: yeni bir ekran degil.
+    let stopped = kit(Mode::Drive);
+    screen_by_time(&stopped, |t| (t.min(1600) / 530 % 2) as u64);
+    // Tek yanip sonme: ayni ekrana donus.
+    let blink = kit(Mode::Drive);
+    screen_by_time(&blink, |t| u64::from((300..700).contains(&t)));
+    std::thread::scope(|s| {
+        for (name, k) in
+            [("sabit", &still), ("video", &video), ("imlec", &caret), ("duran imlec", &stopped), ("tek", &blink)]
+        {
+            s.spawn(move || {
+                let o = wait(k, 3500);
+                assert!(!early(&o) && o.steps[0].ms >= 3500, "{name}: {o:?}");
+            });
+        }
+    });
+}
+
+#[test]
+fn one_gelen_pencere_degisim_sayilir() {
+    let k = kit(Mode::Drive);
+    let f = k.fake.clone();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            f.with(|w| w.front = Some(2));
+        });
+        let o = wait(&k, 6000);
+        assert!(early(&o) && o.steps[0].ms < 3500, "{o:?}");
+        assert_eq!(o.observation.unwrap().window.unwrap().hwnd, 2);
+    });
+}
+
+#[test]
+fn kisa_bekleme_ekrana_bakmadan_uyur() {
+    let k = kit(Mode::Drive);
+    let o = wait(&k, 1000);
+    assert!(!early(&o) && (1000..1500).contains(&o.steps[0].ms), "{o:?}");
+    // Tek yakalama sondaki bakistir.
+    assert_eq!(k.fake.with(|w| w.captured.len()), 1);
+}
+
+#[test]
+fn yakalama_hatasi_beklemeyi_bozmaz() {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.capture_error = Some(Error::Os("yok".into())));
+    let o = wait(&k, 2500);
+    assert!(!early(&o) && o.steps[0].ms >= 2500, "{o:?}");
+
+    // Gecici hata: sonra gelen degisim yine gorulur, hata sabitlik sayilmaz.
+    let k = kit(Mode::Drive);
+    let start = std::time::Instant::now();
+    k.fake.with(|w| {
+        w.on_capture = Some(Box::new(move |w| {
+            let t = start.elapsed().as_millis();
+            w.hash = if t < 400 { 1 } else { 2 };
+            w.capture_error = (700..1500).contains(&t).then_some(Error::Timeout);
+        }))
+    });
+    let o = wait(&k, 8000);
+    assert!(early(&o) && (2150..5000).contains(&o.steps[0].ms), "{o:?}");
+
+    // Yakalama parcacigi cokerse de sureye doner.
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| w.on_capture = Some(Box::new(|w| {
+        w.on_capture = None;
+        panic!("sahte yakalama panigi")
+    })));
+    let o = wait(&k, 2000);
+    assert!(!early(&o) && o.steps[0].ms >= 2000, "{o:?}");
+}
+
+#[test]
+fn donmus_yakalama_beklemeyi_kesmeyi_geciktirmez() {
+    for way in 0..3 {
+        let k = kit(Mode::Drive);
+        k.fake.with(|w| w.capture_delay = Duration::from_secs(3));
+        let opts = ActOptions::default();
+        std::thread::scope(|s| {
+            let (stop, cancel) = (k.stop.clone(), opts.cancel.clone());
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                match way {
+                    0 => stop.stop(),
+                    1 => stop.pause(),
+                    _ => cancel.cancel(),
+                }
+            });
+            let o = k.engine.act_with(None, vec![Action::Wait { ms: 9000 }], &opts);
+            match way {
+                0 => assert_eq!(err(&o, 0), &Error::Stopped),
+                1 => assert_eq!(err(&o, 0), &Error::Paused),
+                _ => assert!(blocked(&o, 0)),
+            }
+            assert!(o.total_ms < 1200 && o.observation.is_none(), "{o:?}");
+        });
+    }
 }

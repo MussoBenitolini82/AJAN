@@ -255,19 +255,30 @@ fn gizli_komut(prog: &str) -> Command {
     cmd
 }
 
-fn nvidia_smi_oku() -> Option<(String, u64, u64)> {
-    let out = gizli_komut("nvidia-smi")
-        .args([
-            "--query-gpu=name,memory.used,memory.total",
-            "--format=csv,noheader,nounits",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+pub(crate) const SORGU_SURESI: Duration = Duration::from_secs(5);
+
+/// Basarili komutun ciktisi. Takilan surucu programi `sure` sonunda kapatilir.
+pub(crate) fn sureli_cikti(mut cmd: Command, sure: Duration) -> Option<String> {
+    let mut surec = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut boru = surec.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut boru, &mut v);
+        let _ = tx.send(v);
+    });
+    let v = rx.recv_timeout(sure).ok();
+    if v.is_none() {
+        let _ = surec.kill();
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let durum = surec.wait().ok()?;
+    v.filter(|_| durum.success()).map(|v| String::from_utf8_lossy(&v).into_owned())
+}
+
+fn nvidia_smi_oku() -> Option<(String, u64, u64)> {
+    let mut cmd = gizli_komut("nvidia-smi");
+    cmd.args(["--query-gpu=name,memory.used,memory.total", "--format=csv,noheader,nounits"]);
+    let text = sureli_cikti(cmd, SORGU_SURESI)?;
     parse_nvidia_smi_csv(&text)
 }
 
@@ -328,6 +339,20 @@ fn turkce_sade(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn takilan_sorgu_kapatilir() {
+        let komut = |a: &[&str]| {
+            let mut c = gizli_komut("ping");
+            c.args(a);
+            c
+        };
+        let bas = std::time::Instant::now();
+        assert_eq!(sureli_cikti(komut(&["-n", "30", "127.0.0.1"]), Duration::from_millis(300)), None);
+        assert!(bas.elapsed() < Duration::from_secs(5));
+        assert!(sureli_cikti(komut(&["-n", "1", "127.0.0.1"]), Duration::from_secs(10)).is_some());
+    }
 
     #[test]
     fn nvidia_smi_csv_tek_gpu_cozulur() {

@@ -112,7 +112,40 @@ pub fn get_text(url: &str, user_agent: &str, timeout: Duration) -> Result<String
         GET_AZAMI_BAYT,
         true,
     )?;
-    Ok(String::from_utf8_lossy(&bayt).into_owned())
+    Ok(sayfa_coz(&bayt))
+}
+
+/// UTF-8 degilse sayfanin yazdigi kodlama; o da yoksa Turkce Windows kodlamasi (1254).
+fn sayfa_coz(bayt: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bayt) {
+        return s.to_string();
+    }
+    let bas = String::from_utf8_lossy(&bayt[..bayt.len().min(4096)]).to_ascii_lowercase();
+    let ad: String = bas.split_once("charset").map_or(String::new(), |(_, k)| {
+        let k = k.trim_start_matches([' ', '=', '"', '\'']);
+        k.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect()
+    });
+    let turkce = match ad.as_str() {
+        "" | "windows-1254" | "iso-8859-9" | "latin5" | "x-cp1254" => true,
+        "windows-1252" | "iso-8859-1" | "latin1" | "us-ascii" => false,
+        _ => return String::from_utf8_lossy(bayt).into_owned(),
+    };
+    const UST: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•',
+        '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
+    bayt.iter()
+        .map(|&b| match b {
+            0x80..=0x9f => UST[usize::from(b - 0x80)],
+            0xd0 if turkce => 'Ğ',
+            0xdd if turkce => 'İ',
+            0xde if turkce => 'Ş',
+            0xf0 if turkce => 'ğ',
+            0xfd if turkce => 'ı',
+            0xfe if turkce => 'ş',
+            b => char::from(b),
+        })
+        .collect()
 }
 
 /// Verilen HTTP/HTTPS adresine JSON POST isteği gönderir (en çok 8 MB yanıt).
@@ -163,6 +196,7 @@ mod imp {
     const WINHTTP_QUERY_STATUS_CODE: DWORD = 19;
     const WINHTTP_QUERY_FLAG_NUMBER: DWORD = 0x2000_0000;
     const WINHTTP_OPTION_REDIRECT_POLICY: DWORD = 88;
+    const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: DWORD = 0;
     const WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS: DWORD = 2;
 
     #[link(name = "winhttp")]
@@ -339,18 +373,22 @@ mod imp {
             .unwrap_or(i32::MAX)
             .max(1);
         let baglan_ms = ms.min(15_000);
+        // Asagidaki sinirlar adim basinadir; damla damla gelen cevap toplamda da sinirlanir.
+        let bitis = std::time::Instant::now() + timeout;
         let _ = unsafe { WinHttpSetTimeouts(req.0, baglan_ms, baglan_ms, ms, ms) };
 
-        if yonlendir {
-            let politika: DWORD = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-            let _ = unsafe {
-                WinHttpSetOption(
-                    req.0,
-                    WINHTTP_OPTION_REDIRECT_POLICY,
-                    (&politika as *const DWORD).cast(),
-                    core::mem::size_of::<DWORD>() as DWORD,
-                )
-            };
+        // API istegi yonlendirilmez: anahtar basligi baska adrese gitmesin.
+        let politika = if yonlendir { WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS } else { WINHTTP_OPTION_REDIRECT_POLICY_NEVER };
+        let ok = unsafe {
+            WinHttpSetOption(
+                req.0,
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                (&politika as *const DWORD).cast(),
+                core::mem::size_of::<DWORD>() as DWORD,
+            )
+        };
+        if ok == 0 && !yonlendir {
+            return Err(format!("HTTP yönlendirme ayarı yapılamadı: {}", son_hata()));
         }
 
         for (k, v) in basliklar {
@@ -420,6 +458,9 @@ mod imp {
 
         let mut out = Vec::new();
         'oku: loop {
+            if std::time::Instant::now() >= bitis {
+                return Err("HTTP yanıtı zamanında tamamlanmadı".into());
+            }
             let mut avail: DWORD = 0;
             let ok = unsafe { WinHttpQueryDataAvailable(req.0, &mut avail) };
             if ok == 0 {
@@ -475,29 +516,195 @@ mod imp {
 }
 
 #[cfg(not(windows))]
-mod imp {
+use curl as imp;
+
+/// Windows disinda sistemin `curl` programi kullanilir. Adres, basliklar (API anahtari) ve govde
+/// stdin'den verilir; islem listesinde gorunmez.
+#[cfg(any(not(windows), test))]
+mod curl {
     use super::parse_url;
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
     use std::time::Duration;
+
+    /// curl ayar dosyasindaki tirnakli deger.
+    fn tirnakla(s: &str) -> String {
+        let mut o = String::with_capacity(s.len() + 2);
+        o.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => o.push_str("\\\""),
+                '\\' => o.push_str("\\\\"),
+                '\n' => o.push_str("\\n"),
+                '\r' => o.push_str("\\r"),
+                '\t' => o.push_str("\\t"),
+                c => o.push(c),
+            }
+        }
+        o.push('"');
+        o
+    }
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn istek_gonder(
-        _metot: &str,
+        metot: &str,
         url: &str,
-        _basliklar: &[(String, String)],
-        _govde: &[u8],
-        _timeout: Duration,
-        _yonlendir: bool,
-        _max_bytes: usize,
-        _sinirda_kes: bool,
+        basliklar: &[(String, String)],
+        govde: &[u8],
+        timeout: Duration,
+        yonlendir: bool,
+        max_bytes: usize,
+        sinirda_kes: bool,
     ) -> Result<Vec<u8>, String> {
-        let _ = parse_url(url)?;
-        Err("WinHTTP istemcisi yalnızca Windows üzerinde desteklenir.".to_string())
+        parse_url(url)?;
+        let mut ayar = format!("url = {}\nrequest = {}\n", tirnakla(url.trim()), tirnakla(metot));
+        for (k, v) in basliklar {
+            let (k, v) = (k.trim(), v.trim());
+            if k.is_empty() {
+                continue;
+            }
+            if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
+                return Err(format!("HTTP başlığı geçersiz ({})", k.escape_debug()));
+            }
+            ayar.push_str(&format!("header = {}\n", tirnakla(&format!("{k}: {v}"))));
+        }
+        if !govde.is_empty() {
+            let g = std::str::from_utf8(govde).map_err(|_| "İstek gövdesi UTF-8 değil".to_string())?;
+            ayar.push_str(&format!("data-raw = {}\n", tirnakla(g)));
+        }
+
+        let mut cmd = Command::new("curl");
+        // -q ilk olmali: kullanicinin .curlrc dosyasi okunmaz.
+        cmd.args(["-q", "--silent", "--show-error", "--globoff", "--proto", "=http,https"])
+            .args(["--max-time", &timeout.as_secs().max(1).to_string(), "--connect-timeout", "15"])
+            .args(["--write-out", "%{stderr}\n%{http_code}", "--config", "-"]);
+        if yonlendir {
+            cmd.args(["--location", "--max-redirs", "10"]);
+        }
+        let mut c = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("curl başlatılamadı: {e}"))?;
+        let (Some(mut giris), Some(cikis), Some(mut hata)) = (c.stdin.take(), c.stdout.take(), c.stderr.take()) else {
+            return Err("curl bağlantısı kurulamadı".into());
+        };
+        let yazan = std::thread::spawn(move || giris.write_all(ayar.as_bytes()));
+        let hata = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = hata.read_to_string(&mut s);
+            s
+        });
+        let mut out = Vec::new();
+        let okundu = cikis.take(max_bytes as u64 + 1).read_to_end(&mut out);
+        let tasti = out.len() > max_bytes;
+        if tasti || okundu.is_err() {
+            let _ = c.kill();
+        }
+        let durum = c.wait().map_err(|e| format!("curl beklenemedi: {e}"))?;
+        let _ = yazan.join();
+        let hata = hata.join().unwrap_or_default();
+        okundu.map_err(|e| format!("HTTP yanıtı okunamadı: {e}"))?;
+        if tasti {
+            if !sinirda_kes {
+                return Err(format!("HTTP yanıtı boyut sınırını aştı ({max_bytes} bayt)"));
+            }
+            out.truncate(max_bytes);
+            return Ok(out);
+        }
+        let (ileti, kod) = hata.rsplit_once('\n').unwrap_or(("", hata.as_str()));
+        if !durum.success() {
+            return Err(format!("API bağlantı hatası: {}", ileti.trim()));
+        }
+        let kod: u16 = kod.trim().parse().map_err(|_| "HTTP durum kodu okunamadı".to_string())?;
+        if !(200..300).contains(&kod) {
+            let kisa: String = String::from_utf8_lossy(&out).trim().chars().take(240).collect();
+            return Err(if kisa.is_empty() { format!("HTTP {kod}") } else { format!("HTTP {kod}: {kisa}") });
+        }
+        Ok(out)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn turkce_sayfa_kodlamasi_cozulur() {
+        assert_eq!(sayfa_coz("ışık".as_bytes()), "ışık");
+        assert_eq!(sayfa_coz(b"<meta charset=\"windows-1254\">\xfd\xfe\xfdk \xd0\xdd\xde"), "<meta charset=\"windows-1254\">ışık ĞİŞ");
+        assert_eq!(sayfa_coz(b"\xe7al\xfd\xfe"), "çalış");
+        assert_eq!(sayfa_coz(b"<meta content='text/html; charset=iso-8859-1'>\xfe"), "<meta content='text/html; charset=iso-8859-1'>þ");
+    }
+
+    /// Tek istegi kabul eder, (basliklar, govde) dondurur.
+    fn sunucu(cevap: &'static str) -> (String, std::thread::JoinHandle<(String, Vec<u8>)>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let adres = format!("http://{}/v1/x", l.local_addr().unwrap());
+        let is = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut bas, mut uzunluk) = (String::new(), 0usize);
+            loop {
+                let mut satir = String::new();
+                r.read_line(&mut satir).unwrap();
+                if satir.trim().is_empty() {
+                    break;
+                }
+                if let Some(n) = satir.to_ascii_lowercase().strip_prefix("content-length:") {
+                    uzunluk = n.trim().parse().unwrap();
+                }
+                bas.push_str(&satir);
+            }
+            let mut govde = vec![0; uzunluk];
+            r.read_exact(&mut govde).unwrap();
+            s.write_all(cevap.as_bytes()).unwrap();
+            (bas, govde)
+        });
+        (adres, is)
+    }
+
+    type Gonder =
+        fn(&str, &str, &[(String, String)], &[u8], Duration, bool, usize, bool) -> Result<Vec<u8>, String>;
+    #[cfg(windows)]
+    const YOLLAR: [Gonder; 2] = [imp::istek_gonder, curl::istek_gonder];
+    #[cfg(not(windows))]
+    const YOLLAR: [Gonder; 1] = [imp::istek_gonder];
+
+    #[test]
+    fn iki_ag_yolu_da_istegi_aynen_iletir() {
+        // Turkce, tirnak, ters bolu, @ ve satir sonu bozulmadan gitmeli; govde buyuk olabilir.
+        let govde = serde_json::to_vec(&serde_json::json!({"m": format!("@ş\"\\n\n{}", "x".repeat(300_000))})).unwrap();
+        let bas = [("Authorization".to_string(), "Bearer a\"b\\c".to_string())];
+        for gonder in YOLLAR {
+            let (url, is) = sunucu("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let r = gonder("POST", &url, &bas, &govde, Duration::from_secs(10), false, 1000, false).unwrap();
+            let (b, g) = is.join().unwrap();
+            assert_eq!(r, b"ok");
+            assert!(b.starts_with("POST /v1/x") && b.contains("Bearer a\"b\\c"), "{b}");
+            assert!(g == govde, "govde degisti");
+        }
+    }
+
+    #[test]
+    fn iki_ag_yolu_da_hata_kodunu_ve_yonlendirmeyi_bildirir() {
+        for gonder in YOLLAR {
+            let (url, is) = sunucu("HTTP/1.1 401 X\r\nContent-Length: 5\r\nConnection: close\r\n\r\nyasak");
+            let e = gonder("POST", &url, &[], b"{}", Duration::from_secs(10), false, 1000, false).unwrap_err();
+            is.join().unwrap();
+            assert_eq!(e, "HTTP 401: yasak");
+            // Izlense baglanti hatasi gelirdi.
+            let (url, is) = sunucu(
+                "HTTP/1.1 302 X\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            let e = gonder("POST", &url, &[], b"{}", Duration::from_secs(10), false, 1000, false).unwrap_err();
+            is.join().unwrap();
+            assert_eq!(e, "HTTP 302");
+        }
+    }
 
     #[test]
     fn url_ayristirma_http_ve_https() {

@@ -1,9 +1,11 @@
 //! Motor: bakma ve eyleme donguleri, guvenlik siralamasi ve MCP sunucusu.
 //! Windows'a dogrudan dokunmaz; her sey `Parts` icindeki arayuzlerden gecer.
+mod depo;
 mod eylem;
 mod gunluk;
 pub mod mcp;
 pub mod metin;
+mod terminal;
 mod tipler;
 
 pub use tipler::*;
@@ -11,7 +13,7 @@ pub use tipler::*;
 use gunluk::Log;
 use ortak::*;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -36,6 +38,10 @@ pub struct Engine {
     pointer: Option<PointerFn>,
     overlay: Option<OverlayFn>,
     mode: AtomicU8,
+    /// Her kip degisiminde artar: bekleyen onay eski kipe aittir.
+    mode_turn: AtomicU64,
+    /// Suren isin bitmesini bekleyen kip degisimi sayisi.
+    mode_waiting: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -117,6 +123,8 @@ impl Engine {
             pointer: None,
             overlay: None,
             mode: AtomicU8::new(code(mode)),
+            mode_turn: AtomicU64::new(0),
+            mode_waiting: AtomicUsize::new(0),
         }
     }
 
@@ -158,26 +166,20 @@ impl Engine {
     }
 
     /// NOCA korumali terminal/dosya islemleri icin kip + durdurma + kesin onay (Exact-Call Approval) kapisi.
-    pub fn confirm_shell(&self, title: &str, detail: &str, needs_confirm: bool) -> Result<()> {
-        if self.parts.stop.state() == GuardState::Stopped {
-            return Err(Error::Stopped);
-        }
+    pub fn confirm_shell(&self, title: &str, detail: &str, needs_confirm: bool, cancel: &Cancel) -> Result<()> {
+        self.not_stopped()?;
+        let turn = self.mode_turn();
         match self.mode() {
             Mode::DryRun => return Err(Error::Blocked("Deneme modunda terminal komutu çalıştırılmaz.".into())),
             Mode::Guide => return Err(Error::Blocked("Göster modunda terminal komutu çalıştırılmaz.".into())),
             Mode::Background | Mode::Drive => {}
         }
         if needs_confirm {
-            let req = ConfirmRequest {
-                title: title.into(),
-                detail: detail.into(),
-                needs_click: true,
-            };
-            if !self.parts.confirm.ask(&req, &self.parts.stop, self.cfg.confirm_timeout) {
-                return Err(Error::Denied);
-            }
+            let req = ConfirmRequest { title: title.into(), detail: detail.into(), needs_click: true };
+            self.ask(req, cancel)?;
         }
-        Ok(())
+        // Onay beklerken kip degistiyse izin eski kip icindi.
+        if self.mode_turn() != turn { Err(Error::Paused) } else { Ok(()) }
     }
 
     pub fn mode(&self) -> Mode {
@@ -186,14 +188,26 @@ impl Engine {
 
     /// Yalniz kullanicinin fiziksel istegiyle cagrilmali. Suren is duraklatilarak kesilir;
     /// yeni kip ancak o is bitince gecerli olur, boylece bir adim iki kipte calismaz.
+    /// Acik onay penceresi izin verilmeden kapanir; yoksa cevap gelene dek beklenirdi.
     pub fn set_mode(&self, m: Mode) {
         if m == self.mode() {
             return;
         }
+        self.mode_turn.fetch_add(1, Ordering::SeqCst);
+        self.mode_waiting.fetch_add(1, Ordering::SeqCst);
         self.parts.stop.pause();
         let _run = lock(&self.run);
         self.mode.store(code(m), Ordering::SeqCst);
+        self.mode_waiting.fetch_sub(1, Ordering::SeqCst);
         self.parts.stop.clear_pause();
+    }
+
+    pub(crate) fn mode_turn(&self) -> u64 {
+        self.mode_turn.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn mode_changing(&self) -> bool {
+        self.mode_waiting.load(Ordering::SeqCst) > 0
     }
 
     /// Hicbir isi beklemeden cevap verir.
@@ -230,6 +244,11 @@ impl Engine {
         self.look(pick, opts.previous_id, opts.image, edge)
     }
 
+    /// Modele son gosterilen koordinatlari ekrana cevirir; o bakista goruntu yoksa zaten ekran pikselidir.
+    pub fn shown_to_screen(&self, r: Rect) -> Rect {
+        lock(&self.state).latest.as_ref().and_then(|s| s.view).map_or(r, |v| v.from_image(r))
+    }
+
     /// Goruntu pikselini masaustu pikseline cevirir; yalniz son bakis icin.
     pub fn image_to_screen(&self, id: u64, x: i64, y: i64) -> Result<(i32, i32)> {
         let snap = self.snapshot(Some(id))?;
@@ -238,6 +257,10 @@ impl Engine {
             .ok_or_else(|| Error::Unsupported("bu bakista goruntu yok; no kullan".into()))?;
         view.to_screen(x, y)
             .ok_or_else(|| Error::NotFound(format!("nokta goruntunun disinda: {x},{y}")))
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.parts.stop.state() == GuardState::Stopped
     }
 
     fn not_stopped(&self) -> Result<()> {
@@ -309,11 +332,17 @@ impl Engine {
                 let t = Instant::now();
                 let r = if image {
                     self.parts.screen.capture(&target, edge).map(|f| {
+                        let v = View { region: f.region, width: f.width, height: f.height };
                         let hash = f.hash;
-                        (Some(f), Some(hash))
+                        (Some(f), Some((v, hash)))
                     })
                 } else {
-                    self.parts.screen.capture_hash(&target).map(|h| (None, h.map(|(_, hash)| hash)))
+                    self.parts.screen.capture_hash(&target).map(|h| {
+                        (None, h.map(|(region, hash)| {
+                            let (w, h) = sigdir(region.w.max(1) as usize, region.h.max(1) as usize, edge as usize);
+                            (View { region, width: w as u32, height: h as u32 }, hash)
+                        }))
+                    })
                 };
                 (r, timed(t))
             });
@@ -337,7 +366,7 @@ impl Engine {
             }
         }
         let mut notes = vec![];
-        let ((frame, hash), mut elements) = match (cap, list) {
+        let ((frame, bakis), mut elements) = match (cap, list) {
             (Err(e), Err(_)) => return Err(e),
             (f, l) => (
                 f.map_err(|e| notes.push(format!("goruntu yok: {e}"))).unwrap_or((None, None)),
@@ -348,7 +377,7 @@ impl Engine {
         for e in elements.iter_mut().filter(|e| e.password) {
             e.value = None;
         }
-        let view = frame.as_ref().map(|f| View { region: f.region, width: f.width, height: f.height });
+        let (view, hash) = bakis.unzip();
         let hwnd = window.as_ref().map(|w| w.hwnd);
 
         let mut st = lock(&self.state);

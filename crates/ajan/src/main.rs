@@ -7,34 +7,51 @@ mod aninda;
 mod api;
 mod araclar;
 mod ayarlar;
+mod bakim;
 mod baslangic;
 mod beceri;
+mod bekle;
+mod calis;
 mod cekirdek;
+mod ders;
+mod dogal;
+mod dosya;
 mod dosya_birak;
 mod gecmis;
+mod gorsel;
 mod goruntu;
 mod gpu;
 mod hafiza;
 mod hatirlat;
+mod kasa;
 mod kilit;
 mod kirp;
+mod kisayol;
 mod kopru;
 mod model;
 mod notlar;
+mod ogret;
 mod ozet;
 mod panolar;
+mod pencere_duzen;
 mod rehber;
+mod sabah;
 mod secili;
 mod sesli;
 mod sesnot;
 mod sistem;
 mod sohbet;
+mod solidworks;
 mod sozluk;
+mod tablo;
 mod tarayici;
 mod temizlik;
+mod toplu;
 mod winhttp;
+mod yazi_duzelt;
 mod yerel_http;
 mod zaman_cizelgesi;
+mod zamanla;
 
 use cekirdek::{kur, Secenek};
 use motor::ObserveOptions;
@@ -43,6 +60,10 @@ use std::time::Instant;
 
 /// Platforma uygun uygulama veri ust klasoru (`LOCALAPPDATA` / `~/Library/Application Support` / `~/.local/share`).
 pub(crate) fn veri_klasoru_yolu() -> Option<std::path::PathBuf> {
+    // Testler kullanicinin gercek kayitlarina ve arama indeksine yazmasin.
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("ajan-test-veri-{}", std::process::id())));
+    }
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
@@ -169,26 +190,13 @@ fn kur_kisayol() -> std::result::Result<(), String> {
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().map_err(|e| format!("Program yolu alınamadı: {e}"))?;
-        let exe_s = exe.display().to_string().replace('\'', "''");
-        let betik = format!(
-            "$ws = New-Object -ComObject WScript.Shell; \
-             $hedefler = @(\
-               (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Ajan.lnk'), \
-               (Join-Path ([Environment]::GetFolderPath('Programs')) 'Ajan.lnk')\
-             ); \
-             foreach ($h in $hedefler) {{ \
-               $s = $ws.CreateShortcut($h); \
-               $s.TargetPath = '{exe_s}'; \
-               $s.WorkingDirectory = (Split-Path '{exe_s}'); \
-               $s.Save(); \
-             }}"
-        );
-        let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &betik])
-            .output()
-            .map_err(|e| format!("PowerShell başlatılamadı: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("Kısayol oluşturulamadı: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        let dizin = exe.parent().ok_or("Ajan çalışma dizini belirlenemedi.")?;
+        // Biri basarisiz olsa da digeri denenir.
+        let sonuclar = [kisayol::masaustu(), kisayol::programlar()]
+            .map(|k| k.and_then(|k| kisayol::olustur(&k.join("Ajan.lnk"), &exe, dizin, None)));
+        let hatalar: Vec<String> = sonuclar.into_iter().filter_map(|s| s.err()).collect();
+        if !hatalar.is_empty() {
+            return Err(format!("Kısayol oluşturulamadı: {}", hatalar.join("; ")));
         }
         println!("Masaüstü ve Başlat menüsüne Ajan kısayolu oluşturuldu.");
         Ok(())
@@ -207,7 +215,7 @@ fn gecmis_yaz(adet: usize) {
         return;
     }
     for (i, k) in liste.iter().enumerate() {
-        let oynat = if k.eylemler.is_empty() { "" } else { " [eylem]" };
+        let oynat = if k.tekrarlanabilir() { " [eylem]" } else { "" };
         println!("{:>2}. [{} · {:.1} sn]{} {} -> {}", i + 1, k.tur, k.sure_ms as f32 / 1000.0, oynat, k.istek, k.sonuc);
     }
 }
@@ -229,6 +237,7 @@ fn main() {
             let Some(_tek) = kilit::TekOrnek::al(kilit::VARSAYILAN_AD) else {
                 return;
             };
+            kilit::ana_ol();
             let s = Secenek { mode: Mode::Drive, only_app: None };
             kur(s).map_err(|x| x.to_string()).and_then(|c| {
                 c.isit();
@@ -265,6 +274,7 @@ fn main() {
             let Some(_tek) = kilit::TekOrnek::al(kilit::VARSAYILAN_AD) else {
                 return Ok(());
             };
+            kilit::ana_ol();
             let c = kur(s).map_err(|x| x.to_string())?;
             c.isit();
             if ayarlar::Ayarlar::yukle().sohbet_modu {
@@ -277,6 +287,7 @@ fn main() {
             let Some(_tek) = kilit::TekOrnek::al(kilit::VARSAYILAN_AD) else {
                 return Ok(());
             };
+            kilit::ana_ol();
             let c = kur(s).map_err(|x| x.to_string())?;
             c.isit();
             c.ui.show_bar();
@@ -302,6 +313,9 @@ fn main() {
                 Err("Geçerli bir kayıt numarası ver (ör. `ajan tekrar 1`)".into())
             } else if let Some(k) = gecmis::sec(no) {
                 secenekler(&args[2..]).and_then(|s| {
+                    if let Some(neden) = k.tekrar_engeli() {
+                        return Err(format!("{no} numaralı kayıt tekrarlanamaz: {neden}."));
+                    }
                     let c = kur(s).map_err(|x| x.to_string())?;
                     if !k.eylemler.is_empty() {
                         let o = c.engine.observe(&ObserveOptions { image: false, ..Default::default() })
@@ -311,7 +325,14 @@ fn main() {
                             k.eylemler,
                             &motor::ActOptions { image: false, ..motor::ActOptions::default() },
                         );
-                        println!("Tekrarlandı ({} adım).", r.steps.len());
+                        if let Some(s) = r.steps.iter().find(|s| matches!(s.status, motor::StepStatus::Failed(_) | motor::StepStatus::Skipped)) {
+                            return Err(format!("Tekrarlanamadı, {}. adımda kaldı: {}", s.index + 1, s.message));
+                        }
+                        if r.steps.iter().any(|s| s.status == motor::StepStatus::Planned) {
+                            println!("Deneme: {} adım planlandı, hiçbir şeye dokunulmadı.", r.steps.len());
+                        } else {
+                            println!("Tekrarlandı ({} adım).", r.steps.len());
+                        }
                     } else {
                         println!("{}", cekirdek::tek_gorev(&c, &k.istek));
                     }

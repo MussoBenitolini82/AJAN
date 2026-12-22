@@ -116,14 +116,7 @@ fn weights(src: usize, dst: usize) -> Vec<Span> {
 }
 
 /// Oran korunur, hicbir zaman buyutulmez.
-pub(crate) fn fit(w: usize, h: usize, max_edge: usize) -> (usize, usize) {
-    let long = w.max(h);
-    if long <= max_edge {
-        return (w, h);
-    }
-    let f = |v: usize| ((v * max_edge + long / 2) / long).max(1);
-    (f(w), f(h))
-}
+pub(crate) use ortak::sigdir as fit;
 
 #[cfg(test)]
 mod tests {

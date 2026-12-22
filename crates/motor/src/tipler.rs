@@ -75,6 +75,16 @@ impl View {
             axis(y, self.height, self.region.y, self.region.h)?,
         ))
     }
+    /// `to_image`in tersi; goruntunun disina tasan cizim de cevrilir.
+    pub fn from_image(&self, r: Rect) -> Rect {
+        let axis = |p: i32, n: u32, len: i32| (p as i64 * len as i64 / (n as i64).max(1)) as i32;
+        Rect {
+            x: axis(r.x, self.width, self.region.w).saturating_add(self.region.x),
+            y: axis(r.y, self.height, self.region.h).saturating_add(self.region.y),
+            w: axis(r.w, self.width, self.region.w),
+            h: axis(r.h, self.height, self.region.h),
+        }
+    }
     pub fn to_image(&self, r: Rect) -> Rect {
         let axis = |p: i32, n: u32, len: i32| (p as i64 * n as i64 / len.max(1) as i64) as i32;
         Rect {
@@ -202,5 +212,18 @@ pub(crate) fn kind(a: &Action) -> &'static str {
         Action::OpenUrl { .. } => "adres_ac",
         Action::FocusWindow { .. } => "pencere_sec",
         Action::Wait { .. } => "bekle",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cizim_goruntuden_ekrana_doner() {
+        let v = View { region: Rect { x: 300, y: 100, w: 1600, h: 900 }, width: 800, height: 450 };
+        let r = Rect { x: 700, y: 300, w: 200, h: 100 };
+        assert_eq!(v.to_image(r), Rect { x: 200, y: 100, w: 100, h: 50 });
+        assert_eq!(v.from_image(v.to_image(r)), r);
     }
 }

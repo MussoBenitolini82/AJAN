@@ -5,26 +5,22 @@
 //!    - Görseller (`png`, `jpg`, `jpeg`, `webp`, `bmp`): Ollama açıksa yerel GPU Vision
 //!      (`ayar.ollama_vision_model`, `/api/chat` + base64); kapalıysa veya hata verirse
 //!      yerel Windows WinRT OCR (`crate::goruntu::ekran_ocr_jpeg`) yedeğine düşer.
-//!    - PDF (`pdf`): `FlateDecode` zlib akışları (`flate2::read::ZlibDecoder`) dahil en çok
-//!      6.000 karakterlik metin çıkarır; yerel Ollama (`ayar.ollama_model`, `think: false`,
-//!      `keep_alive: "30m"`) ile özetler/yanıtlar, Ollama kapalıysa temiz önizleme döner.
+//!    - PDF (`pdf`): `crate::calis::pdf` ile en çok 6.000 karakterlik metin çıkarır; yerel Ollama (`ayar.ollama_model`, `think: false`,
+//!      `keep_alive: "5m"`) ile özetler/yanıtlar, Ollama kapalıysa temiz önizleme döner.
 //!    - Metin / Kod (`txt`, `md`, `rs`, `py`, `c`, `cpp`, `h`, `js`, `ts`, `json`, `toml`,
 //!      `yaml`, `yml`, `csv`, `html`, `css`, `log`): en çok 6.000 karakter okuyup Ollama ile
 //!      özetler/yanıtlar (çevrimdışıysa önizleme döner).
 //!    - Diğer dosyalar: dosya adı, boyut, uzantı ve son değişiklik zamanını temiz biçimde raporlar.
 
 use crate::ayarlar::Ayarlar;
-use flate2::read::ZlibDecoder;
 use serde_json::{json, Value};
-use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-const EN_BUYUK_DOSYA: u64 = 25 * 1024 * 1024;
+pub(crate) const EN_BUYUK_DOSYA: u64 = 25 * 1024 * 1024;
 const EN_COK_METIN_KARAKTER: usize = 6_000;
 const ONIZLEME_KARAKTER: usize = 800;
 const OCR_ONIZLEME_KARAKTER: usize = 1_400;
-const PDF_OKUNACAK_EN_COK_BAYT: usize = 4 * 1024 * 1024;
 
 const VARSAYILAN_GORSEL_SORUSU: &str =
     "Bu görselde ne var? Önemli ayrıntıları, yazıları ve içeriği kısaca Türkçe özetle.";
@@ -208,7 +204,7 @@ fn pdf_incele(
     if metin.trim().is_empty() {
         return Ok(format!(
             "**{dosya_adi}** ({boyut_str} · PDF)\n\n\
-             PDF içinden okunabilir metin çıkarılamadı (taranmış veya görüntü tabanlı PDF olabilir)."
+             PDF içinden okunabilir metin çıkarılamadı (taranmış, şifreli veya bozuk kodlamalı PDF olabilir)."
         ));
     }
 
@@ -314,112 +310,9 @@ fn metin_ozet_veya_onizleme(
     )
 }
 
-// ---------------------------------------------------------------------------
-// PDF metin cikarma (FlateDecode zlib + literal dizgi + duz metin yedegi)
-// ---------------------------------------------------------------------------
-
+/// Okunakli metin yoksa bos.
 fn pdf_metin_cikar(bayt: &[u8], limit: usize) -> String {
-    let mut cikti = String::new();
-    let mut pos = 0;
-    let sinir = bayt.len().min(PDF_OKUNACAK_EN_COK_BAYT);
-
-    // 1) stream..endstream bloklarini ac (FlateDecode zlib veya sıkıştırılmamış) ve (...) dizgilerini topla.
-    while pos + 6 < sinir && cikti.chars().count() < limit {
-        let Some(rel) = bayt[pos..sinir].windows(6).position(|w| w == b"stream") else {
-            break;
-        };
-        let mut s = pos + rel + 6;
-        if s < sinir && bayt[s] == b'\r' {
-            s += 1;
-        }
-        if s < sinir && bayt[s] == b'\n' {
-            s += 1;
-        }
-        let Some(end_rel) = bayt[s..sinir].windows(9).position(|w| w == b"endstream") else {
-            break;
-        };
-        let ham = &bayt[s..s + end_rel];
-        let mut acilmis = Vec::new();
-        let dec = ZlibDecoder::new(ham);
-        if dec.take(256 * 1024).read_to_end(&mut acilmis).is_ok() && !acilmis.is_empty() {
-            pdf_dizgi_topla(&acilmis, &mut cikti, limit);
-        } else {
-            pdf_dizgi_topla(ham, &mut cikti, limit);
-        }
-        pos = s + end_rel + 9;
-    }
-
-    if !cikti.is_empty() {
-        return karakter_kirp(&cikti, limit);
-    }
-
-    // 2) Yedek: akis disindaki (...) literal dizgilerini tara.
-    pdf_dizgi_topla(&bayt[..sinir], &mut cikti, limit);
-    if !cikti.is_empty() {
-        return karakter_kirp(&cikti, limit);
-    }
-
-    // 3) Son yedek: duz metin iceren PDF'lerden okunabilir ASCII parcalari topla.
-    let mut akim = String::new();
-    for &b in bayt.iter().take(512 * 1024) {
-        if (0x20..=0x7E).contains(&b) {
-            akim.push(b as char);
-        } else {
-            if akim.len() >= 6 && akim.chars().filter(|c| c.is_alphabetic()).count() >= 4 {
-                if !cikti.is_empty() {
-                    cikti.push(' ');
-                }
-                cikti.push_str(akim.trim());
-                if cikti.chars().count() >= limit {
-                    break;
-                }
-            }
-            akim.clear();
-        }
-    }
-    karakter_kirp(&cikti, limit)
-}
-
-fn pdf_dizgi_topla(veri: &[u8], cikti: &mut String, limit: usize) {
-    let mut i = 0;
-    let mut mevcut_karakter = cikti.chars().count();
-    while i < veri.len() && mevcut_karakter < limit {
-        if veri[i] != b'(' {
-            i += 1;
-            continue;
-        }
-        i += 1;
-        let mut parca = String::new();
-        let mut derin = 1u32;
-        while i < veri.len() && derin > 0 {
-            let b = veri[i];
-            i += 1;
-            if b == b'\\' && i < veri.len() {
-                let n = veri[i];
-                i += 1;
-                match n {
-                    b'n' | b'r' | b't' => parca.push(' '),
-                    b'(' | b')' | b'\\' => parca.push(n as char),
-                    _ => {}
-                }
-            } else if b == b'(' {
-                derin += 1;
-            } else if b == b')' {
-                derin -= 1;
-            } else if (0x20..=0x7E).contains(&b) || b >= 0xC0 {
-                parca.push(b as char);
-            }
-        }
-        let t = parca.trim();
-        if t.len() >= 2 && t.chars().any(|c| c.is_alphabetic()) {
-            if !cikti.is_empty() {
-                cikti.push(' ');
-                mevcut_karakter += 1;
-            }
-            cikti.push_str(t);
-            mevcut_karakter += t.chars().count();
-        }
-    }
+    crate::calis::pdf::metin_cikar(bayt, limit).map(|(m, _)| m).ok().filter(|m| crate::calis::pdf::okunakli(m)).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -459,7 +352,7 @@ fn ollama_metin_sor(
         "model": ayar.ollama_model,
         "stream": false,
         "think": false,
-        "keep_alive": "30m",
+        "keep_alive": crate::api::OLLAMA_KEEP_ALIVE,
         "options": {
             "temperature": 0.2,
             "num_ctx": 8192
@@ -488,7 +381,7 @@ fn ollama_vision_sor(
     let govde = json!({
         "model": model,
         "stream": false,
-        "keep_alive": "30m",
+        "keep_alive": crate::api::OLLAMA_KEEP_ALIVE,
         "messages": [
             {
                 "role": "system",
@@ -708,5 +601,16 @@ mod tests {
         assert!(rapor.contains(".bin"));
         assert!(rapor.contains("5 B"));
         assert!(rapor.contains("UTC"));
+    }
+
+    #[test]
+    fn modeller_kisa_sure_bellekte_kalir() {
+        let (url, is) = crate::akis::tests::sahte_ollama("ok");
+        let ayar = Ayarlar { ollama_url: url, ..Ayarlar::default() };
+        assert_eq!(ollama_metin_sor(&ayar, "a.txt", "Metin", "m", ""), Ok("ok".into()));
+        assert_eq!(is.join().unwrap()["keep_alive"], "5m");
+        let (url, is) = crate::akis::tests::sahte_ollama("ok");
+        assert_eq!(ollama_vision_sor(&url, "v", b"x", "s"), Ok("ok".into()));
+        assert_eq!(is.join().unwrap()["keep_alive"], "5m");
     }
 }

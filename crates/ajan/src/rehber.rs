@@ -1,6 +1,6 @@
 //! Adım Adım Etkileşimli Rehber Modu (`/rehber <hedef>`, `/sonraki`, `/rehber kapat`).
 //!
-//! Verilen bir hedefi yerel Ollama (`think: false`, `keep_alive: "30m"`) ile
+//! Verilen bir hedefi yerel Ollama (`think: false`, `keep_alive: "5m"`) ile
 //! 3–6 kısa, numaralı Türkçe adıma böler ve kullanıcıyı tek tek yönlendirir.
 //! Ollama kapalıysa veya erişilemezse temiz bir 3 adımlı şablona düşer.
 
@@ -194,7 +194,7 @@ fn ollama_sohbet_istegi(ayar: &Ayarlar, hedef: &str) -> Result<String, String> {
         "model": ayar.ollama_model,
         "stream": false,
         "think": false,
-        "keep_alive": "30m",
+        "keep_alive": crate::api::OLLAMA_KEEP_ALIVE,
         "options": {
             "temperature": 0.2,
             "num_ctx": 4096
@@ -414,5 +414,13 @@ Umarım yardımcı olur!";
         let msj = yonetici.baslat(&ayar, "   ");
         assert!(msj.contains("/rehber <hedef>"));
         assert!(!yonetici.aktif_mi());
+    }
+
+    #[test]
+    fn metin_modeli_kisa_sure_bellekte_kalir() {
+        let (url, is) = crate::akis::tests::sahte_ollama("ok");
+        let ayar = Ayarlar { ollama_url: url, ..Ayarlar::default() };
+        assert_eq!(ollama_sohbet_istegi(&ayar, "h"), Ok("ok".into()));
+        assert_eq!(is.join().unwrap()["keep_alive"], "5m");
     }
 }

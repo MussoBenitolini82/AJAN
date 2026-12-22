@@ -563,6 +563,23 @@ fn strip_outer(mut s: &str) -> &str {
     s
 }
 
+/// "type c kablo ne işe yarar", "type hatası nedir": burada "type" yaz komutu degil, adin parcasi.
+/// Bu metinleri yazdirmak isteyen "type: ..." diyebilir.
+fn type_is_a_noun(payload: &str) -> bool {
+    let norm = normalize_tr(payload);
+    let norm = norm.trim_end_matches(is_trailing_punct).trim_end();
+    let first = norm.split_whitespace().next().unwrap_or("");
+    // USB Type-C; "c'nin" ve "c," de sayilir. "c++", "C:\\" ve "ç" sayilmaz.
+    let usb_c = payload.starts_with(['c', 'C'])
+        && first
+            .strip_prefix('c')
+            .is_some_and(|k| k.trim_end_matches(is_trailing_punct).is_empty() || k.starts_with(is_apostrophe));
+    let asks_meaning = ["nedir", "ne ise yarar", "ne demek", "ne anlama gelir", "ne anlama geliyor"]
+        .iter()
+        .any(|q| norm.strip_suffix(q).is_some_and(|k| k.ends_with(char::is_whitespace)));
+    usb_c || asks_meaning
+}
+
 fn parse_explicit_type(trimmed: &str) -> Option<String> {
     let after_lead = strip_leading_fillers_for_type(trimmed);
 
@@ -585,7 +602,7 @@ fn parse_explicit_type(trimmed: &str) -> Option<String> {
     if let Some((first, rest)) = split_first_word(after_lead) {
         if normalize_tr(first) == "type" {
             let payload = rest.trim_start();
-            if !payload.is_empty() {
+            if !payload.is_empty() && !type_is_a_noun(payload) {
                 return Some(payload.to_string());
             }
             return None;
@@ -2575,6 +2592,36 @@ mod tests {
             p.parse("click the Save button", 1600),
             Parsed::ClickNamed("Save".to_string())
         );
+    }
+
+    #[test]
+    fn type_as_a_noun_goes_to_model() {
+        for s in [
+            "type c kablo ne işe yarar",
+            "Type C",
+            "type c'nin farkı ne?",
+            "type-c",
+            "Type-C kablo ne işe yarar?",
+            "type-c şarj aleti öner",
+            "type hatası nedir?",
+            "type script ne demek",
+            "type 2 diyabet NEDİR",
+        ] {
+            assert_eq!(Parser::new().parse(s, 0), Parsed::NotInstant, "{s}");
+        }
+        for (s, t) in [
+            ("type hello", "hello"),
+            ("type cat", "cat"),
+            ("type ç", "ç"),
+            ("type c++ code", "c++ code"),
+            ("type C:\\Users", "C:\\Users"),
+            ("type nedir", "nedir"),
+            ("type how are you?", "how are you?"),
+            ("type nasılsın", "nasılsın"),
+            ("type: c kablo nedir", "c kablo nedir"),
+        ] {
+            assert_eq!(Parser::new().parse(s, 0), Parsed::Actions(vec![Action::Type { text: t.into() }]), "{s}");
+        }
     }
 
     #[test]

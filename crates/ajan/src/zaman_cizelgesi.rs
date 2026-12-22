@@ -57,6 +57,12 @@ pub fn makro_olustur(arg: &str) -> String {
         );
     }
 
+    if !kayit.metni_yeterli() {
+        return format!(
+            "#{no} numaralı kayıt ekrandaki öğe numarasına bağlı olduğu için makroya dönüştürülemedi."
+        );
+    }
+
     match crate::beceri::ekle(&ad, istek) {
         Ok(mesaj) => format!("{mesaj}\nKaynak kayıt: **#{no}** — `{istek}`"),
         Err(err) => err,

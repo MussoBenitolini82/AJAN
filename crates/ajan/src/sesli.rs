@@ -5,16 +5,23 @@ use guvenlik::fold;
 use ortak::{GuardState, StopToken};
 use ses::kayit::{dinle_bitirilebilir, Ayar};
 use ses::yazi::{bul, Yazici};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+fn sade(metin: &str) -> String {
+    fold(metin).trim_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace()).trim().to_string()
+}
+
 /// Kullanici "dur" / "iptal" dediginde calisan gorevi aninda kesmek icin kontrol.
 pub fn dur_komutu_mu(metin: &str) -> bool {
-    let f = fold(metin);
-    let temiz = f.trim_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace()).trim();
-    matches!(temiz, "dur" | "durdur" | "iptal" | "iptal et" | "birak" | "kes" | "stop" | "cancel")
+    matches!(sade(metin).as_str(), "dur" | "durdur" | "iptal" | "iptal et" | "birak" | "kes" | "stop" | "cancel")
+}
+
+/// "Kes" hem durdurma hem kesme (Ctrl+X) olabilir.
+pub fn kes_mi(metin: &str) -> bool {
+    sade(metin) == "kes"
 }
 
 /// Surekli dinleme (sohbet) modunu sesle kapatma komutlari.
@@ -83,12 +90,86 @@ pub fn uyandirma_ayikla(metin: &str, uyandirma: Option<&str>) -> Option<String> 
 
 /// Whisper modeli bu kadar sure bosta kalirsa VRAM bosaltilir (~1,8 GB).
 const VRAM_UYKU_SURESI: Duration = Duration::from_secs(900);
+/// Surekli dinleme art arda bu kadar hatadan sonra kapanir.
+const HATA_SINIRI: u32 = 3;
+
+/// Surekli dinleme oturumu. Her acilis yeni numara alir; eski is parcacigi yenisinin yerine gecemez
+/// ve yenisini kapatamaz.
+#[derive(Default)]
+struct Oturum {
+    sira: AtomicU64,
+    /// Acik oturumun numarasi; 0: kapali.
+    acik: AtomicU64,
+}
+
+impl Oturum {
+    /// Zaten acik oturum varsa `None`.
+    fn ac(&self) -> Option<u64> {
+        let no = self.sira.fetch_add(1, Ordering::SeqCst) + 1;
+        self.acik.compare_exchange(0, no, Ordering::SeqCst, Ordering::SeqCst).ok().map(|_| no)
+    }
+
+    fn acik_mi(&self, no: u64) -> bool {
+        self.acik.load(Ordering::SeqCst) == no
+    }
+
+    fn var_mi(&self) -> bool {
+        !self.acik_mi(0)
+    }
+
+    /// Hangisi acikse kapatir.
+    fn kapat(&self) -> bool {
+        self.acik.swap(0, Ordering::SeqCst) != 0
+    }
+
+    /// Yalniz bu oturumu kapatir.
+    fn bitir(&self, no: u64) -> bool {
+        self.acik.compare_exchange(no, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+}
+
+/// Dinleme dongusunun cubuktan kullandigi kisim.
+trait Yuzey {
+    fn say(&self, m: &str);
+    fn notify(&self, m: &str);
+    fn set_chat_mode(&self, acik: bool);
+}
+impl Yuzey for Ui {
+    fn say(&self, m: &str) {
+        Ui::say(self, m);
+    }
+    fn notify(&self, m: &str) {
+        Ui::notify(self, m);
+    }
+    fn set_chat_mode(&self, acik: bool) {
+        Ui::set_chat_mode(self, acik);
+    }
+}
+
+type Bayrak<'a> = &'a dyn Fn() -> bool;
+
+/// Mikrofon ve yazici; testte sahtesi verilir.
+struct Kulak<'a> {
+    /// (bitir, iptal) bayraklariyla kaydeder.
+    dinle: &'a dyn Fn(Bayrak, Bayrak) -> Result<Option<Vec<f32>>, String>,
+    cevir: &'a dyn Fn(&[f32]) -> Result<String, String>,
+    /// Hatadan sonraki ilk bekleme; art arda hatada uzar.
+    hata_molasi: Duration,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Duyulan {
+    Metin(String),
+    Sessizlik,
+    /// Dinlerken ya da yaziya cevrilirken iptal edildi, durduruldu.
+    Birakildi,
+}
 
 pub struct Ses {
     dinliyor: AtomicBool,
-    sohbet: AtomicBool,
-    iptal: Arc<AtomicBool>,
-    bitir: Arc<AtomicBool>,
+    sohbet: Oturum,
+    iptal: AtomicBool,
+    bitir: AtomicBool,
     /// Ilk kullanimda yuklenir (~0,5 sn, ~600 MB bellek).
     yazici: Mutex<Option<Yazici>>,
     /// Whisper'in son kullanildigi an (bosta kalinca VRAM bosaltmak icin).
@@ -99,9 +180,9 @@ impl Ses {
     pub fn new() -> Self {
         Ses {
             dinliyor: AtomicBool::new(false),
-            sohbet: AtomicBool::new(false),
-            iptal: Arc::default(),
-            bitir: Arc::default(),
+            sohbet: Oturum::default(),
+            iptal: AtomicBool::new(false),
+            bitir: AtomicBool::new(false),
             yazici: Mutex::new(None),
             son_kullanim: Mutex::new(None),
         }
@@ -132,7 +213,7 @@ impl Ses {
     /// Whisper yukluyse, aktif dinleme/sohbet yoksa ve 15 dakikadir kullanilmadiysa
     /// modeli bellekten dusurerek ~1,8 GB VRAM bosaltir; sonraki sesli komutta otomatik yuklenir.
     pub fn vram_uyut_gerekirse(&self) {
-        if self.dinliyor() || self.sohbet.load(Ordering::SeqCst) {
+        if self.dinliyor() || self.sohbet.var_mi() {
             return;
         }
         let bosta_eski = {
@@ -147,7 +228,7 @@ impl Ses {
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return,
         };
-        if y.is_none() || self.dinliyor() || self.sohbet.load(Ordering::SeqCst) {
+        if y.is_none() || self.dinliyor() || self.sohbet.var_mi() {
             return;
         }
         let hala_eski = {
@@ -173,7 +254,7 @@ impl Ses {
         mesgul: &Arc<AtomicBool>,
         isler: &Sender<(String, bool)>,
     ) {
-        if self.sohbet.load(Ordering::SeqCst) {
+        if self.sohbet.var_mi() {
             self.sohbet_kapat(ui);
         } else {
             self.sohbet_baslat(ui, stop, mesgul, isler);
@@ -188,110 +269,142 @@ impl Ses {
         mesgul: &Arc<AtomicBool>,
         isler: &Sender<(String, bool)>,
     ) {
-        if self.sohbet.swap(true, Ordering::SeqCst) {
-            return;
-        }
+        let Some(no) = self.sohbet.ac() else { return };
         ui.set_chat_mode(true);
         ui.say("Sürekli dinleme açık. Konuşabilirsin; kapatmak için \"sohbeti kapat\" de.");
         let (s, u, stop, mesgul, isler) =
             (self.clone(), ui.clone(), stop.clone(), mesgul.clone(), isler.clone());
         let ok = std::thread::Builder::new().name("sohbet".into()).spawn(move || {
             let ayar = Ayar { baslama_bekle: Duration::from_secs(60), ..Ayar::default() };
-            while s.sohbet.load(Ordering::SeqCst) && stop.state() != GuardState::Stopped {
-                // Gorev surerken mikrofon acilmaz.
-                if mesgul.load(Ordering::SeqCst)
-                    || s.dinliyor.load(Ordering::SeqCst)
-                    || stop.state() != GuardState::Ready
-                {
-                    std::thread::sleep(Duration::from_millis(80));
-                    continue;
-                }
-                if s.dinliyor.swap(true, Ordering::SeqCst) {
-                    continue;
-                }
-                s.iptal.store(false, Ordering::SeqCst);
-                s.bitir.store(false, Ordering::SeqCst);
-                let iptal = s.iptal.clone();
-                let bitir = s.bitir.clone();
-                let pcm = dinle_bitirilebilir(
-                    &ayar,
-                    &|| bitir.load(Ordering::SeqCst),
-                    &|| {
-                        iptal.load(Ordering::SeqCst)
-                            || !s.sohbet.load(Ordering::SeqCst)
-                            || stop.state() == GuardState::Stopped
-                    },
-                );
-                let sonuc = match pcm {
-                    Ok(Some(pcm)) => {
-                        u.say("Yazıya çevriliyor…");
-                        s.yaziya_cevir(&pcm)
-                    }
-                    Ok(None) => Ok(String::new()),
-                    Err(e) => Err(e),
-                };
-                s.dinliyor.store(false, Ordering::SeqCst);
-                if !s.sohbet.load(Ordering::SeqCst) || stop.state() == GuardState::Stopped {
-                    break;
-                }
-                match sonuc {
-                    Ok(m) if m.is_empty() => {}
-                    Ok(m) if dur_komutu_mu(&m) => {
-                        stop.stop();
-                        s.sohbet_kapat(&u);
-                        u.notify("Durduruldu.");
-                        break;
-                    }
-                    Ok(m) if sohbet_kapat_komutu_mu(&m) => {
-                        s.sohbet_kapat(&u);
-                        break;
-                    }
-                    Ok(m) => {
-                        let uy = crate::ayarlar::Ayarlar::yukle().uyandirma;
-                        let Some(komut) = uyandirma_ayikla(&m, uy.as_deref()) else {
-                            // Uyandirma sozcugu gecmedi: cevre konusmasi yok sayilir.
-                            continue;
-                        };
-                        if dur_komutu_mu(&komut) {
-                            stop.stop();
-                            s.sohbet_kapat(&u);
-                            u.notify("Durduruldu.");
-                            break;
-                        }
-                        if sohbet_kapat_komutu_mu(&komut) {
-                            s.sohbet_kapat(&u);
-                            break;
-                        }
-                        u.say(&format!("Duydum: {komut}"));
-                        if isler.send((komut, true)).is_err() {
-                            break;
-                        }
-                        // Cubuk is parcaciginin gorevi almasi icin kisa bekleme.
-                        std::thread::sleep(Duration::from_millis(250));
-                    }
-                    Err(e) => {
-                        u.notify(&e);
-                        std::thread::sleep(Duration::from_secs(2));
-                    }
-                }
-            }
-            s.sohbet.store(false, Ordering::SeqCst);
-            u.set_chat_mode(false);
+            let kulak = Kulak {
+                dinle: &|bitir, iptal| dinle_bitirilebilir(&ayar, bitir, iptal),
+                cevir: &|pcm| s.yaziya_cevir(pcm),
+                hata_molasi: Duration::from_secs(2),
+            };
+            s.sohbet_dongusu(no, &u, &stop, &mesgul, &isler, &kulak);
         });
-        if ok.is_err() {
-            self.sohbet.store(false, Ordering::SeqCst);
+        if ok.is_err() && self.sohbet.bitir(no) {
             ui.set_chat_mode(false);
         }
     }
 
+    /// `no` numarali oturum acik kaldikca dinler.
+    fn sohbet_dongusu(
+        &self,
+        no: u64,
+        u: &dyn Yuzey,
+        stop: &StopToken,
+        mesgul: &AtomicBool,
+        isler: &Sender<(String, bool)>,
+        kulak: &Kulak,
+    ) {
+        let mut hata = 0;
+        while self.sohbet.acik_mi(no) && stop.state() != GuardState::Stopped {
+            // Gorev surerken mikrofon acilmaz.
+            if mesgul.load(Ordering::SeqCst)
+                || self.dinliyor.load(Ordering::SeqCst)
+                || stop.state() != GuardState::Ready
+            {
+                std::thread::sleep(Duration::from_millis(80));
+                continue;
+            }
+            if self.dinliyor.swap(true, Ordering::SeqCst) {
+                continue;
+            }
+            self.iptal.store(false, Ordering::SeqCst);
+            self.bitir.store(false, Ordering::SeqCst);
+            let sonuc = self.dinle_ve_cevir(u, stop, &|| self.sohbet.acik_mi(no), kulak);
+            self.dinliyor.store(false, Ordering::SeqCst);
+            if !self.sohbet.acik_mi(no) || stop.state() == GuardState::Stopped {
+                break;
+            }
+            let m = match sonuc {
+                Ok(d) => {
+                    hata = 0;
+                    match d {
+                        Duyulan::Metin(m) if !m.is_empty() => m,
+                        _ => continue,
+                    }
+                }
+                Err(e) => {
+                    hata += 1;
+                    if hata >= HATA_SINIRI {
+                        if self.sohbet.bitir(no) {
+                            u.set_chat_mode(false);
+                            u.notify(&format!("{e}\nSürekli dinleme kapatıldı."));
+                        }
+                        break;
+                    }
+                    u.say(&e);
+                    std::thread::sleep(kulak.hata_molasi * hata);
+                    continue;
+                }
+            };
+            // Uyandirma sozcugu olmadan da durdurulabilir ve kapatilabilir.
+            let komut = if dur_komutu_mu(&m) || sohbet_kapat_komutu_mu(&m) {
+                m
+            } else {
+                let uy = crate::ayarlar::Ayarlar::yukle().uyandirma;
+                // Uyandirma sozcugu gecmedi: cevre konusmasi yok sayilir.
+                let Some(k) = uyandirma_ayikla(&m, uy.as_deref()) else { continue };
+                k
+            };
+            if dur_komutu_mu(&komut) {
+                stop.stop();
+                self.sohbet_bitir(no, u);
+                u.notify("Durduruldu.");
+                break;
+            }
+            if sohbet_kapat_komutu_mu(&komut) {
+                self.sohbet_bitir(no, u);
+                break;
+            }
+            u.say(&format!("Duydum: {komut}"));
+            if isler.send((komut, true)).is_err() {
+                break;
+            }
+            // Cubuk is parcaciginin gorevi almasi icin kisa bekleme.
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        // Bu arada yeni oturum acildiysa onun durumuna dokunulmaz.
+        if self.sohbet.bitir(no) {
+            u.set_chat_mode(false);
+        }
+    }
+
+    fn sohbet_bitir(&self, no: u64, u: &dyn Yuzey) {
+        if self.sohbet.bitir(no) {
+            u.set_chat_mode(false);
+            u.say("Sürekli dinleme kapatıldı.");
+        }
+    }
+
+    /// `dinliyor` alinmisken cagrilir. Yaziya cevirme surerken gelen iptal ve durdurma da gecerlidir.
+    fn dinle_ve_cevir(&self, u: &dyn Yuzey, stop: &StopToken, gecerli: Bayrak, kulak: &Kulak) -> Result<Duyulan, String> {
+        let birakildi =
+            || self.iptal.load(Ordering::SeqCst) || !gecerli() || stop.state() == GuardState::Stopped;
+        let pcm = (kulak.dinle)(&|| self.bitir.load(Ordering::SeqCst), &birakildi);
+        if birakildi() {
+            return Ok(Duyulan::Birakildi);
+        }
+        let Some(pcm) = pcm? else { return Ok(Duyulan::Sessizlik) };
+        u.say("Yazıya çevriliyor…");
+        let metin = (kulak.cevir)(&pcm);
+        if birakildi() {
+            return Ok(Duyulan::Birakildi);
+        }
+        Ok(Duyulan::Metin(metin?))
+    }
+
     pub fn sohbet_kapat(&self, ui: &Ui) {
-        let acikti = self.sohbet.swap(false, Ordering::SeqCst);
+        let acikti = self.sohbet.kapat();
         self.iptal.store(true, Ordering::SeqCst);
         ui.set_chat_mode(false);
         if acikti {
             ui.say("Sürekli dinleme kapatıldı.");
         }
     }
+
     /// Dinliyorsa iptal eder; degilse dinlemeye baslar.
     pub fn dinle_ya_da_birak(self: &Arc<Self>, ui: &Ui, stop: &StopToken, isler: &Sender<(String, bool)>) {
         if self.dinliyor.load(Ordering::SeqCst) {
@@ -338,22 +451,17 @@ impl Ses {
     }
 
     fn duy(&self, ui: &Ui, stop: &StopToken) -> Result<String, String> {
-        let iptal = self.iptal.clone();
-        let bitir = self.bitir.clone();
-        let pcm = dinle_bitirilebilir(
-            &Ayar::default(),
-            &|| bitir.load(Ordering::SeqCst),
-            &|| iptal.load(Ordering::SeqCst) || stop.state() == GuardState::Stopped,
-        )?;
-        let Some(pcm) = pcm else {
-            return Err(if self.iptal.load(Ordering::SeqCst) { "Dinleme bırakıldı." } else { "Ses duyulmadı." }.into());
+        let kulak = Kulak {
+            dinle: &|bitir, iptal| dinle_bitirilebilir(&Ayar::default(), bitir, iptal),
+            cevir: &|pcm| self.yaziya_cevir(pcm),
+            hata_molasi: Duration::ZERO,
         };
-        ui.say("Yazıya çevriliyor…");
-        let metin = self.yaziya_cevir(&pcm)?;
-        if metin.is_empty() {
-            return Err("Anlayamadım, yeniden dener misin?".into());
+        match self.dinle_ve_cevir(ui, stop, &|| true, &kulak)? {
+            Duyulan::Birakildi => Err("Dinleme bırakıldı.".into()),
+            Duyulan::Sessizlik => Err("Ses duyulmadı.".into()),
+            Duyulan::Metin(m) if m.is_empty() => Err("Anlayamadım, yeniden dener misin?".into()),
+            Duyulan::Metin(m) => Ok(m),
         }
-        Ok(metin)
     }
 
     fn yaziya_cevir(&self, pcm: &[f32]) -> Result<String, String> {
@@ -408,6 +516,96 @@ mod tests {
         );
         assert_eq!(uyandirma_ayikla("odadaki başka konuşma", Some("ajan")), None);
         assert_eq!(uyandirma_ayikla("ajan", Some("ajan")), None);
+    }
+
+    #[derive(Default)]
+    struct SahteYuzey(Mutex<Vec<String>>);
+    impl Yuzey for SahteYuzey {
+        fn say(&self, m: &str) {
+            self.0.lock().unwrap().push(format!("say {m}"));
+        }
+        fn notify(&self, m: &str) {
+            self.0.lock().unwrap().push(format!("bildir {m}"));
+        }
+        fn set_chat_mode(&self, acik: bool) {
+            self.0.lock().unwrap().push(format!("kip {acik}"));
+        }
+    }
+
+    #[test]
+    fn ceviri_surerken_iptal_edilen_metin_gonderilmez() {
+        let ses = Ses::new();
+        let stop = StopToken::new();
+        let u = SahteYuzey::default();
+        let duy = |cevir: &dyn Fn(&[f32]) -> Result<String, String>| {
+            ses.iptal.store(false, Ordering::SeqCst);
+            let kulak = Kulak { dinle: &|_, _| Ok(Some(vec![0.0; 8])), cevir, hata_molasi: Duration::ZERO };
+            ses.dinle_ve_cevir(&u, &stop, &|| true, &kulak)
+        };
+        assert_eq!(duy(&|_| Ok("aç".into())), Ok(Duyulan::Metin("aç".into())));
+        assert_eq!(
+            duy(&|_| {
+                ses.sus();
+                Ok("dosyayı sil".into())
+            }),
+            Ok(Duyulan::Birakildi)
+        );
+        assert_eq!(
+            duy(&|_| {
+                stop.stop();
+                Ok("dosyayı sil".into())
+            }),
+            Ok(Duyulan::Birakildi)
+        );
+    }
+
+    #[test]
+    fn surekli_dinleme_mikrofon_hatasinda_bir_kez_bildirip_kapanir() {
+        let ses = Ses::new();
+        let u = SahteYuzey::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let deneme = std::cell::Cell::new(0);
+        let kulak = Kulak {
+            dinle: &|_, _| {
+                deneme.set(deneme.get() + 1);
+                assert!(deneme.get() < 20, "sonsuz deneme");
+                Err("Mikrofon açılamadı.".into())
+            },
+            cevir: &|_| unreachable!(),
+            hata_molasi: Duration::ZERO,
+        };
+        let no = ses.sohbet.ac().unwrap();
+        ses.sohbet_dongusu(no, &u, &StopToken::new(), &AtomicBool::new(false), &tx, &kulak);
+        assert_eq!(deneme.get(), HATA_SINIRI);
+        assert!(!ses.sohbet.var_mi() && !ses.dinliyor());
+        let k = u.0.lock().unwrap();
+        assert_eq!(k.iter().filter(|m| m.starts_with("bildir")).count(), 1, "{k:?}");
+        assert!(k.iter().any(|m| m == "kip false") && k.iter().any(|m| m.contains("kapatıldı")), "{k:?}");
+    }
+
+    #[test]
+    fn kapat_ac_yarisinda_eski_oturum_yenisine_karismaz() {
+        let ses = Ses::new();
+        let u = SahteYuzey::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let eski = ses.sohbet.ac().unwrap();
+        assert_eq!(ses.sohbet.ac(), None, "ikinci dongu acilmamali");
+        let yeni = std::cell::Cell::new(0);
+        // Eski dongu yaziya cevirirken kullanici kapatip yeniden acar.
+        let kulak = Kulak {
+            dinle: &|_, _| Ok(Some(vec![0.0; 8])),
+            cevir: &|_| {
+                assert_eq!(yeni.get(), 0, "eski dongu dinlemeyi surdurdu");
+                assert!(ses.sohbet.kapat());
+                yeni.set(ses.sohbet.ac().unwrap());
+                Ok("eski komut".into())
+            },
+            hata_molasi: Duration::ZERO,
+        };
+        ses.sohbet_dongusu(eski, &u, &StopToken::new(), &AtomicBool::new(false), &tx, &kulak);
+        assert!(ses.sohbet.acik_mi(yeni.get()), "yeni oturum acik kalmali");
+        assert!(rx.try_recv().is_err(), "kapatilan oturumun komutu gitmemeli");
+        assert!(!u.0.lock().unwrap().iter().any(|m| m.starts_with("kip")));
     }
 
     #[test]

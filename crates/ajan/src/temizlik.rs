@@ -59,9 +59,15 @@ pub(crate) fn gunluk_kirp(yol: &Path, sinir_bayt: u64, son_satir: usize) -> bool
     if !meta.is_file() || meta.len() <= sinir_bayt {
         return false;
     }
-    let Ok(ham) = fs::read(yol) else {
+    // Baska Ajan sureci dosyayi yaziyorsa yerine yenisi konunca onun satirlari kaybolurdu; sonraki acilisa kalir.
+    let mut ac = fs::OpenOptions::new();
+    ac.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut ac, 0);
+    let mut ham = Vec::new();
+    if !ac.open(yol).is_ok_and(|mut f| std::io::Read::read_to_end(&mut f, &mut ham).is_ok()) {
         return false;
-    };
+    }
     let metin = String::from_utf8_lossy(&ham);
     let satirlar: Vec<&str> = metin.lines().collect();
     let bas = satirlar.len().saturating_sub(son_satir);
@@ -70,7 +76,7 @@ pub(crate) fn gunluk_kirp(yol: &Path, sinir_bayt: u64, son_satir: usize) -> bool
         cikti.push_str(s);
         cikti.push('\n');
     }
-    fs::write(yol, cikti).is_ok()
+    crate::dosya::atomik_yaz(yol, cikti).is_ok()
 }
 
 /// Acilista 5 dakikadan eski `ajan_ocr_*.jpg` / `ajan_kirp_*.jpg` gecici dosyalarini temizler
@@ -261,6 +267,11 @@ mod tests {
             }
         }
         assert!(fs::metadata(&yol).unwrap().len() > GUNLUK_SINIR_BAYT);
+        #[cfg(windows)]
+        {
+            let _yazan = fs::OpenOptions::new().append(true).open(&yol).unwrap();
+            assert!(!gunluk_kirp(&yol, GUNLUK_SINIR_BAYT, GUNLUK_SON_SATIR), "yazilan gunluk kirpilmaz");
+        }
         assert!(gunluk_kirp(&yol, GUNLUK_SINIR_BAYT, GUNLUK_SON_SATIR));
 
         let icerik = fs::read_to_string(&yol).unwrap();

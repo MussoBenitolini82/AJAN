@@ -19,6 +19,7 @@ use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJ
 
 const AD: &str = "ajan-gorev";
 pub const ORTAM: &str = "AJAN_KOPRU";
+const YARIM_ISTEMCI: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn yol(ad: &str, yon: &str) -> String {
     format!(r"\\.\pipe\{ad}-{yon}")
@@ -52,6 +53,22 @@ fn bekle(f: &File) -> io::Result<()> {
     }
 }
 
+/// Istemci iki boru arasinda olurse `cevap` sonsuza dek beklenirdi: sure dolunca kendimiz baglanip
+/// uyandiririz, `serve` de kapanmis istek borusunu gorup biter.
+fn cevabi_bekle(ad: &str, cevap: &File) -> io::Result<()> {
+    std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        s.spawn(move || {
+            if rx.recv_timeout(YARIM_ISTEMCI) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let _ = OpenOptions::new().read(true).open(yol(ad, "cevap"));
+            }
+        });
+        let r = bekle(cevap);
+        drop(tx);
+        r
+    })
+}
+
 /// Acik kaldigi surece gelen istemcilere motoru sunar.
 pub struct Kopru {
     ad: String,
@@ -82,13 +99,14 @@ impl Kopru {
         let mut ilk = Some(cift()?);
         let bitti = Arc::new(AtomicBool::new(false));
         let b = bitti.clone();
+        let ad2 = ad.to_string();
         let is = std::thread::Builder::new().name("kopru".into()).spawn(move || {
             while let Some((istek, cevap)) = ilk.take().or_else(|| cift().ok()) {
                 // Borulardan once kapanma istendiyse uyandiran da gelmeyecek.
                 if b.load(Ordering::SeqCst) {
                     break;
                 }
-                if bekle(&istek).and_then(|_| bekle(&cevap)).is_err() || b.load(Ordering::SeqCst) {
+                if bekle(&istek).and_then(|_| cevabi_bekle(&ad2, &cevap)).is_err() || b.load(Ordering::SeqCst) {
                     break;
                 }
                 let _ = motor::mcp::serve(engine.clone(), istek, cevap);
@@ -128,6 +146,38 @@ pub fn aktar() -> bool {
     });
     let _ = io::copy(&mut cevap, &mut io::stdout().lock());
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yarim_baglanan_istemci_kopruyu_kilitlemez() {
+        let ad = format!("ajan-test-yarim-{}", std::process::id());
+        let istek = boru(&ad, "istek", PIPE_ACCESS_INBOUND).unwrap();
+        let cevap = boru(&ad, "cevap", PIPE_ACCESS_OUTBOUND).unwrap();
+        drop(OpenOptions::new().write(true).open(yol(&ad, "istek")).unwrap());
+        let _ = bekle(&istek);
+        let bas = std::time::Instant::now();
+        let _ = cevabi_bekle(&ad, &cevap);
+        assert!(bas.elapsed() < YARIM_ISTEMCI * 3);
+        let mut b = Vec::new();
+        let _ = io::Read::read_to_end(&mut &istek, &mut b);
+        assert!(b.is_empty());
+    }
+
+    #[test]
+    fn tam_baglanan_istemci_beklemez() {
+        let ad = format!("ajan-test-tam-{}", std::process::id());
+        let istek = boru(&ad, "istek", PIPE_ACCESS_INBOUND).unwrap();
+        let cevap = boru(&ad, "cevap", PIPE_ACCESS_OUTBOUND).unwrap();
+        let istemci = baglan(&ad).unwrap();
+        let bas = std::time::Instant::now();
+        bekle(&istek).and_then(|_| cevabi_bekle(&ad, &cevap)).unwrap();
+        assert!(bas.elapsed() < YARIM_ISTEMCI / 2);
+        drop(istemci);
+    }
 }
 }
 

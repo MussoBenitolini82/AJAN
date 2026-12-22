@@ -194,6 +194,13 @@ pub(crate) fn draw(g: &Gfx, p: &Pen, t: &Theme, l: &BarLayout, k: &Look) {
     });
 }
 
+/// Sayfada yalniz kendi betigimiz calisir: her acilista yeni nonce, CSP'ye ve betik etiketine yazilir.
+fn sayfa() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let nonce = format!("{:016x}{:016x}", RandomState::new().hash_one(1), RandomState::new().hash_one(2));
+    include_str!("skydive.html").replace("AJAN_NONCE", &nonce)
+}
+
 /// Imlecten onceki sozcugun basi (Ctrl+Geri).
 fn word_start(s: &[u16], at: usize) -> usize {
     let space = |i: usize| s[i] == 0x20;
@@ -269,7 +276,7 @@ impl Bar {
         let dark = app.theme.get().dark;
         glass_window(self.hwnd, dark);
         let built = wry::WebViewBuilder::with_web_context(&mut ctx)
-            .with_html(include_str!("skydive.html"))
+            .with_html(sayfa())
             .with_transparent(true)
             .with_background_color((0, 0, 0, 0))
             .with_bounds(wry::Rect {
@@ -458,6 +465,11 @@ impl Bar {
         }
     }
 
+    pub(crate) fn web_komutu(&self, komut: &str) {
+        let Some(ref web) = *self.web.borrow() else { return };
+        let _ = web.view.evaluate_script(&format!("window.ajanKomut && window.ajanKomut({});", serde_json::json!(komut)));
+    }
+
     pub(crate) fn push_web_say(&self, text: &str, is_final: bool) {
         let Some(ref web) = *self.web.borrow() else { return };
         let Ok(js_text) = serde_json::to_string(text) else { return };
@@ -474,9 +486,7 @@ impl Bar {
     fn send_settings_to_web(&self) {
         let Some(ref web) = *self.web.borrow() else { return };
         let mut obj = Self::settings_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.as_object().cloned())
+            .and_then(|p| crate::dosya::ayar_oku(&p).ok())
             .unwrap_or_default();
         obj.entry("saglayici").or_insert_with(|| serde_json::json!("claude"));
         obj.entry("claude_acik_tut").or_insert_with(|| serde_json::json!(true));
@@ -489,21 +499,10 @@ impl Bar {
 
     fn save_settings_from_web(&self, patch: &serde_json::Map<String, serde_json::Value>) {
         let Some(path) = Self::settings_path() else { return };
-        let mut obj = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        for (k, v) in patch {
-            obj.insert(k.clone(), v.clone());
+        match crate::dosya::ayar_kaydet(&path, patch) {
+            Ok(()) => self.push_web_say("Ayarlar kaydedildi (sonraki komutta geçerli).", true),
+            Err(e) => self.push_web_say(&format!("Ayarlar kaydedilmedi: {e}."), true),
         }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(pretty) = serde_json::to_string_pretty(&serde_json::Value::Object(obj)) {
-            let _ = std::fs::write(&path, pretty);
-        }
-        self.push_web_say("Ayarlar kaydedildi (sonraki komutta geçerli).", true);
     }
 
     pub(crate) fn drain_ipc(&self, app: &App) {
@@ -551,12 +550,9 @@ impl Bar {
                 }
                 "load_history" => self.send_history_to_web(),
                 "read_clipboard" => self.send_clipboard_to_web(),
-                "open_file" => {
-                    if let Some(p) = v["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        let path = std::path::Path::new(p);
-                        if path.is_absolute() && path.exists() {
-                            let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
-                        }
+                "open_file" if recent_physical() => {
+                    if let Some(a) = v["path"].as_str().and_then(crate::dosya::acma) {
+                        let _ = crate::dosya::gezgin(&a).spawn();
                     }
                 }
                 "vram_bosalt" => app.emit(UiEvent::Command("/vram bosalt".into())),
@@ -1164,11 +1160,9 @@ fn read_clipboard_text() -> Option<String> {
             if ptr.is_null() {
                 return None;
             }
-            let mut len = 0usize;
-            while len < 4000 && *ptr.add(len) != 0 {
-                len += 1;
-            }
-            let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+            let all = std::slice::from_raw_parts(ptr, (GlobalSize(HGLOBAL(h.0 as _)) / 2).min(4000));
+            let len = all.iter().position(|&c| c == 0).unwrap_or(all.len());
+            let s = String::from_utf16_lossy(&all[..len]);
             let _ = GlobalUnlock(HGLOBAL(h.0 as _));
             Some(s)
         })();
@@ -1187,6 +1181,41 @@ mod tests {
         assert_eq!(word_start(&s, 15), 8);
         assert_eq!(word_start(&s, 3), 0);
         assert_eq!(word_start(&s, 0), 0);
+    }
+    #[test]
+    fn sayfada_yalniz_nonce_tasiyan_betik_var() {
+        let s = sayfa();
+        assert!(!s.contains("AJAN_NONCE") && s != sayfa());
+        let nonce = s.split("script-src 'nonce-").nth(1).and_then(|k| k.split('\'').next()).unwrap();
+        assert_eq!(nonce.len(), 32);
+        assert_eq!(s.matches("<script").count(), 1);
+        assert!(s.contains(&format!("<script nonce=\"{nonce}\">")));
+        assert!(!s.contains("unsafe-eval") && !s.contains("script-src 'unsafe"));
+    }
+    /// Sayfadaki islevin kendisi calisir; node yoksa yalniz kaynaga bakilir.
+    #[test]
+    fn model_metni_oznitelik_acamaz() {
+        let s = include_str!("skydive.html").replace("\r\n", "\n");
+        let islev = s.split("function renderMd").nth(1).and_then(|k| k.split("\n}\n").next()).unwrap();
+        assert!(islev.contains("&quot;") && islev.contains("&#39;"));
+        let dene = r#"
+const saldiri = [
+  '`C:\\x" onmouseover="alert(1)" a="`', "`C:\\x' onclick='alert(1)`", '`C:\\x"><img src=x onerror=alert(1)>`',
+  '**`C:\\a" onfocus=alert(1) autofocus b="**`', '- `C:\\x" style="x`\n- *`C:\\y" z="*`', '<script>alert(1)</script>',
+];
+for (const m of saldiri) {
+  const h = renderMd(m);
+  // Kendi etiketlerimiz cikinca geriye ne etiket ne tirnak kalir.
+  const kalan = h.replace(/<button class="file-link" type="button" data-path="[^"]*" title="Açmak için tıkla">/g, "")
+    .replace(/<\/?(button|code|strong|em|ul|li|br)>/g, "");
+  if (/[<>"']/.test(kalan)) { console.log("DELINDI: " + h); process.exit(1); }
+}
+const yol = /data-path="([^"]*)"/.exec(renderMd("aç: `C:\\O'Brien & co\\a.txt`"))[1];
+if (yol !== "C:\\O&#39;Brien &amp; co\\a.txt") { console.log("yol: " + yol); process.exit(1); }
+"#;
+        let betik = format!("function renderMd{islev}\n}}\n{dene}");
+        let Ok(o) = std::process::Command::new("node").args(["-e", &betik]).output() else { return };
+        assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     }
     #[test]
     fn yapistirma_tek_satir() {

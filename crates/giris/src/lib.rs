@@ -13,6 +13,7 @@ mod ekran;
 mod girdi;
 #[cfg(windows)]
 mod kanca;
+mod kayitci;
 #[cfg(windows)]
 mod nobet;
 #[cfg(windows)]
@@ -28,6 +29,7 @@ pub use ekran::{GdiScreen, JPEG_QUALITY};
 pub use girdi::{InputConfig, SendInputDevice};
 #[cfg(windows)]
 pub use kanca::{pause_cause, Guard, PhysicalInput, PhysicalKind, PhysicalLog};
+pub use kayitci::{pencere_sinifi, Basili, Cevirici, Cozum, HamOlay, HamTur, HamTus, KayitDurumu, Kayitci};
 #[cfg(windows)]
 pub use nobet::{Decision, Event, GuardConfig, GuardLogic};
 

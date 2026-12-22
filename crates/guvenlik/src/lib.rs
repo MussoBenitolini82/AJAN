@@ -244,6 +244,14 @@ fn assess_window_block(action: &Action, window: Option<&WindowInfo>) -> Risk {
     Risk::Allow
 }
 
+pub fn is_banking_or_checkout(w: &WindowInfo) -> bool {
+    is_banking_or_checkout_window(w)
+}
+
+pub fn is_blocked_window(w: &WindowInfo) -> bool {
+    w.elevated || blocked_window_reason(w).is_some()
+}
+
 fn blocked_window_reason(w: &WindowInfo) -> Option<&'static str> {
     let stem = exe_stem(&w.exe);
     match stem.as_str() {
@@ -695,8 +703,15 @@ fn assess_click(ctx: &RiskContext, button: Button, count: u8, by_point: bool) ->
         return Risk::Confirm("Adsız öğeye tıklama onay gerektirir".into());
     }
     // Uzun baglanti/satir metni komut degil iceriktir (haber basligi, e-posta satiri).
+    // Riskli bir eylemle basliyorsa yine komuttur: "Şimdi satın al Apple iPhone 15 128 GB Siyah".
     if tokens.len() > 6 && matches!(role.as_str(), "link" | "row" | "cell" | "text" | "image") {
-        return Risk::Allow;
+        return match leading_danger(&tokens) {
+            Some(category) => Risk::Confirm(format!(
+                "Riskli öğeye tıklama ({category}: '{}') onay gerektirir",
+                el.name.trim()
+            )),
+            None => Risk::Allow,
+        };
     }
     // "Biçimlendir/Format" menusu yalniz Dosya Gezgini'nde disk bicimlendirir.
     if role == "menuitem"
@@ -752,6 +767,46 @@ fn opens_program(w: &WindowInfo, role: &str, name: &str) -> bool {
     hit(EXPLORER_EXTS)
         || has_any_token(&tokenize(name), &["setup", "install", "installer", "kurulum", "uninstall"])
         || (downloads && !name.contains('.'))
+}
+
+/// Uzun ad riskli bir eylemle mi basliyor? "Hemen", "lütfen" gibi en cok iki belirtec atlanir.
+fn leading_danger(tokens: &[String]) -> Option<&'static str> {
+    const LEAD: &[&str] = &["hemen", "simdi", "lutfen", "tek", "tikla", "kolayca", "guvenle", "now", "please"];
+    let lead = tokens.iter().take(2).take_while(|t| LEAD.contains(&t.as_str())).count();
+    (0..=lead).find_map(|i| danger_at_start(&tokens[i..]))
+}
+
+fn danger_at_start(tokens: &[String]) -> Option<&'static str> {
+    // Haber basliginda ad da olabilir ("Order in the court", "Post office"); ancak emir gibi surerse sayilir.
+    const NOUN_TOO: &[&str] = &[
+        "order", "post", "share", "transfer", "pay", "purchase", "format", "reset", "upload", "trash", "tweet",
+        "shutdown", "restart", "run", "calistir", "confirm", "submit", "evet", "yes", "ode", "grant",
+    ];
+    const GOES_ON: &[&str] = &[
+        "now", "this", "your", "my", "all", "online", "anyway", "as", "money", "funds", "disk", "drive", "payment",
+        "purchase", "order",
+    ];
+    // Riskli sozcuk ikinci siradaysa ilki onun nesnesi ya da yardimcisi olmali ("Siparişi onayla", "Complete purchase").
+    const OBJECT: &[&str] = &[
+        "satin", "siparis", "siparisi", "sepeti", "odemeyi", "odeme", "alisverisi", "para", "havale", "eft", "hesabi",
+        "hesabimi", "uyeligi", "uyeligimi", "aboneligi", "degisiklikleri", "uygulamayi", "programi", "complete",
+        "confirm", "submit", "place", "make", "close", "cancel",
+    ];
+    let first = tokens.first()?.as_str();
+    let second = tokens.get(1).map_or("", String::as_str);
+    let danger = |t: &[String]| dangerous_click_label(&t.join(" "));
+    if let Some(category) = danger(&tokens[..1]) {
+        let amount = matches!(first, "pay" | "transfer") && second.starts_with(|c: char| c.is_ascii_digit());
+        let turkish_pay = first == "ode" && second != "to";
+        if !NOUN_TOO.contains(&first) || amount || turkish_pay || GOES_ON.contains(&second) {
+            return Some(category);
+        }
+        return None;
+    }
+    (2..=tokens.len().min(4)).find_map(|n| {
+        let category = danger(&tokens[..n])?;
+        (OBJECT.contains(&first) || danger(&tokens[1..n]).is_none()).then_some(category)
+    })
 }
 
 fn dangerous_click_label(folded_name: &str) -> Option<&'static str> {
@@ -3021,6 +3076,57 @@ mod tests {
         assert!(asks(&click("link", "Sil", &w)));
         let gezgin = make_window("explorer.exe", "Bu bilgisayar");
         assert!(asks(&click("menuitem", "Format", &gezgin)));
+    }
+
+    #[test]
+    fn uzun_ad_eylemle_basliyorsa_sorulur() {
+        let w = make_window("chrome.exe", "Mağaza");
+        let roller = ["link", "row", "cell", "text", "image"];
+        for ad in [
+            "Şimdi satın al Apple iPhone 15 128 GB Siyah",
+            "Satın al: Apple iPhone 15 128 GB Siyah",
+            "Hemen al Apple iPhone 15 128 GB Siyah",
+            "Lütfen hemen satın alın Apple iPhone 15 128 GB",
+            "Tek tıkla satın al Apple iPhone 15 128 GB",
+            "Siparişi onayla ve ödemeye geç toplam 1500 TL",
+            "Sil: rapor 2024 son hali ve bütün ekleri",
+            "Gönder: rapor 2024 son hali Ayşe Yılmaz için",
+            "Para gönder Ayşe Yılmaz hesabına 500 TL bugün",
+            "Aboneliği iptal et ve kalan günleri geri ver",
+            "Öde 1500 TL Garanti kartı ile tek çekim",
+            "Buy now Apple iPhone 15 128 GB Black",
+            "Pay $49.99 with Visa ending in 4242 today",
+            "Place order for Apple iPhone 15 128 GB",
+            "Delete this conversation and all of its messages",
+            "Share this article with your friends on Facebook",
+            "Complete purchase of Apple iPhone 15 128 GB",
+        ] {
+            for rol in roller {
+                assert!(asks(&click(rol, ad, &w)), "{rol} {ad}");
+            }
+        }
+        for ad in [
+            "Bakanlık açıkladı: yeni kararla satın al ve kirala dönemi",
+            "Satın alma gücü son on yılın en düşük seviyesinde",
+            "Ayşe Yılmaz: lütfen raporu gönder ve bana haber ver",
+            "Ödeme sistemleri çöktü, binlerce kişi alışveriş yapamadı dün akşam",
+            "Silahlı saldırı sonrası bölgede güvenlik önlemleri artırıldı bu sabah",
+            "Şimdi ne olacak: uzmanlar sil baştan bir plan öneriyor",
+            "Siparişiniz kargoya verildi, tahmini teslim tarihi 12 Mart Salı",
+            "Post office scandal: what we know so far today",
+            "Order in the court as judge silences the crowd",
+            "Share prices fall as investors sell off tech stocks",
+            "Pay rise for nurses agreed after months of talks",
+            "Ode to Joy by Beethoven performed live in Vienna",
+            "Transfer news: striker set to delete his old contract",
+            "Amazon: your order has shipped and will arrive today",
+            "Evet dedi ve binlerce kişinin önünde evlendi dün akşam",
+            "How to delete a commit from history in Git",
+        ] {
+            for rol in roller {
+                assert_eq!(click(rol, ad, &w), Risk::Allow, "{rol} {ad}");
+            }
+        }
     }
 
     #[test]

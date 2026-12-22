@@ -1,6 +1,7 @@
 //! Eylem dongusu: her adimda durdurma -> pencere -> oge -> risk -> onay -> yeniden dogrulama -> girdi.
 use crate::metin::escape;
 use crate::*;
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 const CHUNK: usize = 500;
 const TICK: Duration = Duration::from_millis(10);
@@ -10,6 +11,14 @@ const BLINK_WAIT: Duration = Duration::from_millis(1300);
 const FOCUS_LAG: Duration = Duration::from_millis(20);
 /// Onay penceresi kapaninca hedefin yeniden one gelmesi icin.
 const FRONT_WAIT: Duration = Duration::from_millis(600);
+/// Bu kadar ve daha kisa bekleme aynen uyunur; daha uzunu da bundan once bitmez.
+const WAIT_MIN: Duration = Duration::from_millis(1500);
+/// Beklerken ekrana bakma araligi.
+const WAIT_STEP: Duration = Duration::from_millis(150);
+/// Degisen ekran bu kadar sabit kalinca durulmus sayilir (imlec ~530 ms'de bir yanip soner).
+const WAIT_CALM: Duration = Duration::from_millis(700);
+/// Yakalama yavassa iki ornek yetmez: aradaki degisim kacmis olabilir.
+const WAIT_SAMPLES: u32 = 3;
 
 /// Panikte bile tuslari birakir ve `active(false)` der.
 struct Acting<'a> {
@@ -36,6 +45,43 @@ impl Drop for Acting<'_> {
             self.parts.input.release_all();
         }
         (self.parts.active)(false);
+    }
+}
+
+/// Pencere ve ekran ozeti.
+type Look = (isize, u64);
+
+/// Bekleme sirasinda ekran degisip duruldu mu?
+struct Calm {
+    /// Ilk ornek bekleme basindaki ekrandir.
+    seen: Vec<Look>,
+    last: Option<Look>,
+    /// Son ekran bu beklemede ilk kez goruldu. Eskiye donus (yanip sonme) ilerleme sayilmaz.
+    fresh: bool,
+    since: Instant,
+    count: u32,
+}
+impl Calm {
+    fn new() -> Self {
+        Calm { seen: vec![], last: None, fresh: false, since: Instant::now(), count: 0 }
+    }
+    /// Yeni ornek; `None` yakalanamadi demektir ve sabit kalma suresini sifirlar.
+    fn add(&mut self, look: Option<Look>) -> bool {
+        let Some(k) = look else {
+            self.count = 0;
+            return false;
+        };
+        if self.last != Some(k) {
+            self.fresh = !self.seen.is_empty() && !self.seen.contains(&k);
+            self.seen.push(k);
+            self.last = Some(k);
+            self.count = 0;
+        }
+        if self.count == 0 {
+            self.since = Instant::now();
+        }
+        self.count += 1;
+        self.fresh && self.count >= WAIT_SAMPLES && self.since.elapsed() >= WAIT_CALM
     }
 }
 
@@ -326,11 +372,7 @@ impl Engine {
         if (run.sent || waited || was_stale) && self.guard(&run).is_ok() {
             let snap = run.snap.as_deref();
             let hwnd = snap.and_then(|s| s.window.as_ref()).map(|w| w.hwnd);
-            // Surus: one gelen iletisim kutusu gorulsun. Digerlerinde ayni pencerede kal.
-            let pick = || match hwnd {
-                Some(h) if self.mode() != Mode::Drive => Pick::Prefer(h),
-                _ => Pick::Front,
-            };
+            let pick = || self.next_pick(snap);
             if run.sent {
                 let t = Instant::now();
                 self.settle(&pick(), hwnd.zip(snap.and_then(|s| s.hash)), &|| self.guard(&run).is_ok());
@@ -348,6 +390,14 @@ impl Engine {
         let total_ms = start.elapsed().as_millis() as u64;
         self.log.batch(steps.len(), settle_ms, total_ms);
         ActOutcome { steps, observation, settle_ms, total_ms }
+    }
+
+    /// Surus: one gelen iletisim kutusu gorulsun. Digerlerinde ayni pencerede kal.
+    fn next_pick(&self, snap: Option<&Snapshot>) -> Pick {
+        match snap.and_then(|s| s.window.as_ref()) {
+            Some(w) if self.mode() != Mode::Drive => Pick::Prefer(w.hwnd),
+            _ => Pick::Front,
+        }
     }
 
     fn sends(&self) -> bool {
@@ -373,12 +423,9 @@ impl Engine {
     fn step(&self, run: &mut Run, a: &Action) -> Result<(StepStatus, String)> {
         self.guard(run)?;
         if let Action::Wait { ms } = a {
-            let end = Instant::now() + Duration::from_millis(*ms as u64);
-            while let Some(left) = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
-                std::thread::sleep(left.min(TICK * 2));
-                self.guard(run)?;
-            }
-            return Ok((StepStatus::Done, "tamam".into()));
+            let early = self.wait(run, Duration::from_millis(*ms as u64))?;
+            let text = early.map_or("tamam".into(), |d| format!("ekran duruldu, {} ms'de bitti", d.as_millis()));
+            return Ok((StepStatus::Done, text));
         }
         let mut pointer = false;
         loop {
@@ -412,6 +459,60 @@ impl Engine {
                 r => return r.map(|_| (StepStatus::Done, "tamam".into())),
             }
         }
+    }
+
+    /// En cok `max` bekler. Ekran beklerken degisip durulursa gecen sureyi dondurur, yoksa `None`.
+    fn wait(&self, run: &Run, max: Duration) -> Result<Option<Duration>> {
+        let start = Instant::now();
+        let watch = (max > WAIT_MIN).then(|| self.watcher());
+        let pick = self.next_pick(run.snap.as_deref());
+        let mut calm = Calm::new();
+        // Yakalamasi suren pencere ve sonraki bakis ani.
+        let mut asked: Option<isize> = None;
+        let mut next = start;
+        while let Some(left) = max.checked_sub(start.elapsed()).filter(|d| !d.is_zero()) {
+            if let Some((ask, got)) = &watch {
+                if let Some(hwnd) = asked {
+                    if let Ok(hash) = got.try_recv() {
+                        asked = None;
+                        if calm.add(hash.map(|h| (hwnd, h))) && start.elapsed() >= WAIT_MIN {
+                            return Ok(Some(start.elapsed()));
+                        }
+                    }
+                } else if Instant::now() >= next {
+                    next = Instant::now() + WAIT_STEP;
+                    match self.pick(&pick) {
+                        Ok(t) => {
+                            let hwnd = if let Target::Window(w) = &t { w.hwnd } else { 0 };
+                            asked = ask.send(t).is_ok().then_some(hwnd);
+                        }
+                        Err(_) => {
+                            calm.add(None);
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(left.min(TICK * 2));
+            self.guard(run)?;
+        }
+        Ok(None)
+    }
+
+    /// Ozeti ayri parcacikta alir: donmus pencerenin yakalanmasi durdurmayi ve sureyi geciktirmez.
+    /// Parcacik acilmaz ya da cokerse kanal kapanir, bekleme sureye doner.
+    fn watcher(&self) -> (Sender<Target>, Receiver<Option<u64>>) {
+        let (ask, targets) = channel::<Target>();
+        let (give, got) = channel();
+        let screen = self.parts.screen.clone();
+        let _ = std::thread::Builder::new().name("bekle-ekran".into()).spawn(move || {
+            for t in targets {
+                let hash = screen.capture_hash(&t).ok().flatten().map(|(_, h)| h);
+                if give.send(hash).is_err() {
+                    return;
+                }
+            }
+        });
+        (ask, got)
     }
 
     fn point(&self, a: &Action, p: &Ready) {
@@ -492,7 +593,8 @@ impl Engine {
         // Cevaptan sonra her dokunus duraklatir; taban yenilenmedigi icin duraklama onayi yener.
         (self.parts.active)(false);
         self.guard(run)?;
-        let answer = self.ask(run, detail);
+        let req = ConfirmRequest { title: "Onay gerekiyor".into(), detail, needs_click: true };
+        let answer = self.ask(req, run.cancel);
         (self.parts.active)(true);
         answer?;
         self.guard(run)?;
@@ -526,22 +628,22 @@ impl Engine {
     }
 
     /// Onay penceresine cocuk token verilir: Esc-Esc ve iptal kapatir, fare oynamasi kapatmaz.
-    fn ask(&self, run: &Run, detail: String) -> Result<()> {
+    pub(crate) fn ask(&self, req: ConfirmRequest, cancel: &Cancel) -> Result<()> {
         struct Finish<'a>(&'a AtomicBool);
         impl Drop for Finish<'_> {
             fn drop(&mut self) {
                 self.0.store(true, Ordering::SeqCst);
             }
         }
-        let req = ConfirmRequest { title: "Onay gerekiyor".into(), detail, needs_click: true };
         let child = StopToken::new();
         let done = AtomicBool::new(false);
+        let turn = self.mode_turn();
+        let mode_moved = || self.mode_changing() || self.mode_turn() != turn;
         let parent = &self.parts.stop;
-        let cancel = run.cancel;
         let yes = std::thread::scope(|s| {
             s.spawn(|| {
                 while !done.load(Ordering::SeqCst) {
-                    if parent.state() == GuardState::Stopped || cancel.is_cancelled() {
+                    if parent.state() == GuardState::Stopped || cancel.is_cancelled() || mode_moved() {
                         child.stop();
                         return;
                     }
@@ -554,6 +656,9 @@ impl Engine {
         self.not_stopped()?;
         if cancel.is_cancelled() {
             return Err(Error::Blocked(CANCELLED.into()));
+        }
+        if mode_moved() {
+            return Err(Error::Paused);
         }
         if child.state() != GuardState::Ready {
             return Err(Error::Stopped);
@@ -863,6 +968,68 @@ impl Engine {
             true => Ok(()),
             false => Err(Error::Stale("odak baska bir ogede".into())),
         }
+    }
+
+    /// Yalniz `ogret` icin dar ve ayri parola yolu; MCP ve modeller bu yola erisemez.
+    /// Her kucuk parcadan once kip, durdurma, pencere, parola alani ve ek site dogrulamasi yenilenir.
+    /// Parola hicbir gunluge ya da hata iletisine yazilmaz; pano hic kullanilmaz.
+    pub fn type_verified_password(
+        &self,
+        window: &WindowInfo,
+        expected: &Element,
+        secret: &str,
+        cancel: &Cancel,
+        verify_extra: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        let _run = lock(&self.run);
+        let _busy = Busy::new(&self.busy);
+        if self.mode() != Mode::Drive {
+            return Err(Error::Blocked("parola yalniz surus kipinde yazilir".into()));
+        }
+        if secret.is_empty() || secret.chars().count() > 256 || secret.chars().any(char::is_control) {
+            return Err(Error::Unsupported("parola bicimi gecersiz".into()));
+        }
+        let run = Run { snap: None, base: self.parts.stop.epoch(), cancel, sent: false, note: None };
+        let dogrula = || -> Result<WindowInfo> {
+            self.guard(&run)?;
+            let w = self.live_window(window)?;
+            not_elevated(&w)?;
+            if !self.allowed(&w) {
+                return Err(Error::Blocked("bu pencereye parola yazilamaz".into()));
+            }
+            let now = self.focus_in(&w)?.ok_or_else(|| Error::Stale("odakta oge yok".into()))?;
+            if key(&now) != key(expected) {
+                return Err(Error::Stale("odak baska bir ogede".into()));
+            }
+            if !now.password {
+                return Err(Error::Blocked("odaktaki alan artik parola alani degil".into()));
+            }
+            verify_extra()?;
+            Ok(w)
+        };
+        let _ = dogrula()?;
+        let mut acting = Acting::new(self);
+        lock(&self.state).latest = None;
+        let chars: Vec<char> = secret.chars().collect();
+        for parca in chars.chunks(4) {
+            if let Err(e) = dogrula() {
+                acting.failed = true;
+                return Err(e);
+            }
+            let mut s: String = parca.iter().collect();
+            let r = self.parts.input.type_secret(&self.parts.stop, &s);
+            unsafe {
+                for b in s.as_bytes_mut() {
+                    std::ptr::write_volatile(b, 0);
+                }
+            }
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            if let Err(e) = r {
+                acting.failed = true;
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     /// Metin parca parca gider; her parcadan once iptal, durdurma, pencere ve odak denetlenir.

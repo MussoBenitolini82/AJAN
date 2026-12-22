@@ -30,11 +30,13 @@ static fn_full p_full = NULL;
 static fn_n_seg p_n_seg = NULL;
 static fn_seg_text p_seg_text = NULL;
 static fn_free p_free = NULL;
+/* Butun islevler bulundu mu; eksikse NULL cagrilmaz. */
+static int g_hazir = 0;
 
 static void sessiz(enum ggml_log_level l, const char *t, void *u) { (void)l; (void)t; (void)u; }
 
 static int yukle_dll(void) {
-    if (g_whisper) return 1;
+    if (g_whisper) return g_hazir;
     HMODULE self = NULL;
     if (!GetModuleHandleExA(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -77,8 +79,9 @@ static int yukle_dll(void) {
     p_seg_text = (fn_seg_text)GetProcAddress(g_whisper, "whisper_full_get_segment_text");
     p_free = (fn_free)GetProcAddress(g_whisper, "whisper_free");
 
-    return p_ctx_params && p_free_ctx_params && p_init && p_full_params && p_free_params &&
+    g_hazir = p_ctx_params && p_free_ctx_params && p_init && p_full_params && p_free_params &&
            p_full && p_n_seg && p_seg_text && p_free;
+    return g_hazir;
 }
 
 API struct whisper_context *ajan_yukle(const char *yol, int gpu) {
@@ -92,19 +95,15 @@ API struct whisper_context *ajan_yukle(const char *yol, int gpu) {
     return c;
 }
 
-/* 16 kHz tek kanal float ses. Donus: yazilan bayt (UTF-8, NUL dahil degil), hata: -1. */
-API int ajan_yaziya(struct whisper_context *c, const float *ses, int n, int is, char *cikti, int sigar) {
-    if (!c || !ses || n <= 0 || !cikti || sigar <= 0 || !g_whisper) return -1;
+/* istem NULL olabilir. dil: "tr" ya da "auto". */
+static int yaz(struct whisper_context *c, const float *ses, int n, int is, char *cikti, int sigar,
+               const char *dil, const char *istem) {
+    if (!c || !ses || n <= 0 || !cikti || sigar <= 0 || !g_hazir) return -1;
     /* GPU (CUDA/Metal) uzerinde Beam Search (3) dusuk gecikmeyle calisir ve Turkce+Ingilizce dogrulugu korur. */
     struct whisper_full_params *p = p_full_params(WHISPER_SAMPLING_BEAM_SEARCH);
     p->beam_search.beam_size = 3;
-    p->language = "tr";
-    p->initial_prompt =
-        "Türkçe ve İngilizce karışık bilgisayar komutları: Ajan, Riot Games, Riot Client, League of Legends, "
-        "LoL, Valorant, Steam, Discord, WhatsApp, Chrome, Opera, Edge, YouTube, Spotify, Instagram, Gmail, "
-        "GitHub, Visual Studio Code, VS Code, CodeBlocks, Antigravity, SolidWorks, Obsidian, PowerPoint, "
-        "Word, Excel, PDF, Claude, Gemini, Ollama, Not Defteri, klasör, pencere, tıkla, yaz, aç, kapat, "
-        "giriş yap, kullanıcı adı, şifre, özetle, çevir, kopyala, yapıştır, durdur.";
+    p->language = dil;
+    p->initial_prompt = istem;
     p->n_threads = is > 0 ? is : 6;
     p->no_context = true;
     p->no_timestamps = true;
@@ -116,7 +115,7 @@ API int ajan_yaziya(struct whisper_context *c, const float *ses, int n, int is, 
     p->suppress_blank = true;
     p->suppress_nst = true;
     p->temperature = 0.0f;
-    p->temperature_inc = 0.0f;
+    p->temperature_inc = 0.2f;
     p->no_speech_thold = 0.65f;
     p->entropy_thold = 2.4f;
     p->logprob_thold = -1.0f;
@@ -137,6 +136,21 @@ API int ajan_yaziya(struct whisper_context *c, const float *ses, int n, int is, 
     }
     cikti[yazilan] = 0;
     return yazilan;
+}
+
+/* 16 kHz tek kanal float ses. Donus: yazilan bayt (UTF-8, NUL dahil degil), hata: -1. */
+API int ajan_yaziya(struct whisper_context *c, const float *ses, int n, int is, char *cikti, int sigar) {
+    return yaz(c, ses, n, is, cikti, sigar, "tr",
+        "Türkçe ve İngilizce karışık bilgisayar komutları: Ajan, Riot Games, Riot Client, League of Legends, "
+        "LoL, Valorant, Steam, Discord, WhatsApp, Chrome, Opera, Edge, YouTube, Spotify, Instagram, Gmail, "
+        "GitHub, Visual Studio Code, VS Code, CodeBlocks, Antigravity, SolidWorks, Obsidian, PowerPoint, "
+        "Word, Excel, PDF, Claude, Gemini, Ollama, Not Defteri, klasör, pencere, tıkla, yaz, aç, kapat, "
+        "giriş yap, kullanıcı adı, şifre, özetle, çevir, kopyala, yapıştır, durdur.");
+}
+
+/* Ders/video sesi: dil sesten bulunur, komut sozlugu verilmez (dokume sizar). */
+API int ajan_yaziya_ders(struct whisper_context *c, const float *ses, int n, int is, char *cikti, int sigar) {
+    return yaz(c, ses, n, is, cikti, sigar, "auto", NULL);
 }
 
 API void ajan_birak(struct whisper_context *c) {

@@ -1,0 +1,216 @@
+//! Parola alani yer dogrulama ve banka/kart/CVV/OTP engelleme kurallari.
+use guvenlik::fold;
+use ortak::{Element, WindowInfo};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static SAYAC: AtomicU64 = AtomicU64::new(1);
+
+/// Bilinen masaustu web tarayicisi mi?
+pub fn tarayici_mi(exe: &str) -> bool {
+    let ad = exe.trim().to_ascii_lowercase();
+    let kok = ad.strip_suffix(".exe").unwrap_or(&ad);
+    matches!(
+        kok,
+        "chrome"
+            | "msedge"
+            | "edge"
+            | "firefox"
+            | "opera"
+            | "opera_gx"
+            | "brave"
+            | "vivaldi"
+            | "arc"
+            | "waterfox"
+            | "librewolf"
+            | "zen"
+            | "chromium"
+            | "floorp"
+            | "yandex"
+            | "browser"
+            | "iexplore"
+            | "tor"
+    )
+}
+
+/// Yalniz `https://` adreslerinden tam site adini (`host` veya `:443` disi `host:port`) cikarir.
+/// `@`, bosluk, denetim karakteri, ters bolu veya gecersiz host iceren her sey reddedilir.
+pub fn https_site(url: &str) -> Option<String> {
+    let s = url.trim();
+    if s.len() < 9 || !s[..8].eq_ignore_ascii_case("https://") {
+        return None;
+    }
+    let kalan = &s[8..];
+    let authority = kalan.split(['/', '?', '#']).next()?;
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let (host_ham, port) = match authority.split_once(':') {
+        Some((h, p)) => {
+            if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let n: u16 = p.parse().ok()?;
+            if n == 0 {
+                return None;
+            }
+            (h, if n == 443 { None } else { Some(n) })
+        }
+        None => (authority, None),
+    };
+    let host = host_ham.to_ascii_lowercase();
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-'))
+    {
+        return None;
+    }
+    if host.split('.').any(|lbl| lbl.is_empty() || lbl.starts_with('-') || lbl.ends_with('-')) {
+        return None;
+    }
+    Some(match port {
+        Some(p) => format!("{host}:{p}"),
+        None => host,
+    })
+}
+
+fn kelimeler(metin: &str) -> Vec<String> {
+    fold(metin)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Banka, odeme, kart, CVV, tek kullanimlik kod veya engelli pencere mi?
+/// Boyle alanlara parola kaydedilmez ve yazilmaz; her zaman kullaniciya birakilir.
+pub fn yasak_parola_yeri(w: &WindowInfo, e: &Element, site: Option<&str>) -> bool {
+    if guvenlik::is_blocked_window(w) || guvenlik::is_banking_or_checkout(w) {
+        return true;
+    }
+    if let Some(s) = site {
+        let host = s.split(':').next().unwrap_or(s);
+        let parcalar: Vec<&str> = host.split(['.', '-']).filter(|x| !x.is_empty()).collect();
+        const BANKA_ALAN: &[&str] = &[
+            "bank", "banka", "garanti", "ziraat", "isbank", "akbank", "yapikredi", "halkbank",
+            "vakifbank", "denizbank", "finansbank", "qnb", "enpara", "kuveytturk", "papara",
+            "iyzico", "paytr", "paypal", "stripe", "checkout", "odeme", "payment", "3dsecure",
+            "binance", "btcturk", "paribu", "coinbase",
+        ];
+        if parcalar.iter().any(|p| BANKA_ALAN.contains(p)) {
+            return true;
+        }
+    }
+    let alan_k = kelimeler(&e.name);
+    let baslik_k = kelimeler(&w.title);
+    const TEKLI: &[&str] = &[
+        "cvv", "cvv2", "cvc", "cvc2", "cid", "otp", "totp", "2fa", "mfa", "sms", "authenticator",
+        "epin", "pin", "kart", "card", "expiry", "expiration",
+    ];
+    const IKILI: &[&[&str]] = &[
+        &["son", "kullanma"],
+        &["guvenlik", "kodu"],
+        &["security", "code"],
+        &["dogrulama", "kodu"],
+        &["onay", "kodu"],
+        &["tek", "kullanimlik"],
+        &["one", "time"],
+        &["verification", "code"],
+        &["mobil", "onay"],
+        &["6", "haneli"],
+        &["3d", "secure"],
+    ];
+    let ikili_var = |k: &[String]| k.windows(2).any(|w| IKILI.iter().any(|p| w[0] == p[0] && w[1] == p[1]));
+    if alan_k.iter().any(|t| TEKLI.contains(&t.as_str())) || ikili_var(&alan_k) {
+        return true;
+    }
+    const BASLIK_TEKLI: &[&str] = &["otp", "totp", "2fa", "mfa", "3dsecure", "cvv", "cvc"];
+    baslik_k.iter().any(|t| BASLIK_TEKLI.contains(&t.as_str())) || ikili_var(&baslik_k)
+}
+
+/// Her parola adimi icin benzersiz Windows Kimlik Bilgileri Yöneticisi anahtari.
+/// Is adi ya da parola icermez.
+pub fn yeni_kimlik() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_millis());
+    let n = SAYAC.fetch_add(1, Ordering::Relaxed);
+    format!("Ajan:ogret:{ms:x}_{n}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ortak::Rect;
+
+    fn win(exe: &str, title: &str) -> WindowInfo {
+        WindowInfo {
+            hwnd: 1,
+            pid: 100,
+            start_time: 1,
+            exe: exe.into(),
+            title: title.into(),
+            rect: Rect { x: 0, y: 0, w: 800, h: 600 },
+            foreground: true,
+            elevated: false,
+        }
+    }
+
+    fn el(name: &str) -> Element {
+        Element {
+            no: 1,
+            role: "field".into(),
+            name: name.into(),
+            value: None,
+            rect: Rect { x: 0, y: 0, w: 120, h: 24 },
+            enabled: true,
+            focused: true,
+            password: true,
+            hwnd: 1,
+            runtime_id: vec![1],
+            acts: vec![],
+        }
+    }
+
+    #[test]
+    fn https_site_sahtekarligi_ve_http_reddedilir() {
+        assert_eq!(https_site("https://GitHub.com/login").as_deref(), Some("github.com"));
+        assert_eq!(https_site("https://app.example.com:443/a?b=1").as_deref(), Some("app.example.com"));
+        assert_eq!(https_site("https://localhost:8443/giris").as_deref(), Some("localhost:8443"));
+        assert_eq!(https_site("http://github.com/login"), None);
+        assert_eq!(https_site("https://github.com@evil.com/login"), None);
+        assert_eq!(https_site("https://evil.com\\github.com"), None);
+        assert_eq!(https_site("https://"), None);
+        assert_eq!(https_site("https://a..b.com/"), None);
+        assert_eq!(https_site("https://site.com:abc/"), None);
+        assert_eq!(https_site("ftp://site.com/"), None);
+    }
+
+    #[test]
+    fn banka_kart_cvv_otp_yasaktir() {
+        assert!(yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("Parola"), Some("online.ziraat.com.tr")));
+        assert!(yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("Parola"), Some("odeme.magaza.com")));
+        assert!(yasak_parola_yeri(&win("chrome.exe", "Akbank İnternet"), &el("Şifre"), Some("example.com")));
+        assert!(yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("CVV Kodu"), Some("example.com")));
+        assert!(yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("Tek kullanımlık kod"), Some("example.com")));
+        assert!(yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("2FA Code"), Some("example.com")));
+        assert!(yasak_parola_yeri(&win("chrome.exe", "3D Secure Onay"), &el("Kod"), Some("example.com")));
+        assert!(yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("Kart PIN"), Some("example.com")));
+        assert!(!yasak_parola_yeri(&win("chrome.exe", "Sign in"), &el("Password"), Some("github.com")));
+        assert!(!yasak_parola_yeri(&win("uygulama.exe", "Giriş"), &el("Parola"), None));
+    }
+
+    #[test]
+    fn kimlik_benzersiz_ve_sade() {
+        let a = yeni_kimlik();
+        let b = yeni_kimlik();
+        assert_ne!(a, b);
+        assert!(a.starts_with("Ajan:ogret:"));
+    }
+}

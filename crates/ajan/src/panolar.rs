@@ -6,7 +6,7 @@
 //! denetler; yalnızca sıra numarası değiştiğinde `CF_UNICODETEXT` okur ve parola
 //! benzeri dizgeleri geçmişe almaz.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -37,7 +37,7 @@ struct PanoDeposu {
 impl PanoDeposu {
     fn yeni(dosya: Option<PathBuf>) -> Self {
         let mut depo = Self { kayitlar: Vec::new(), dosya };
-        depo.diskten_yukle();
+        let _ = depo.yenile();
         depo
     }
 
@@ -48,6 +48,11 @@ impl PanoDeposu {
 
     fn ekle(&mut self, ham: &str) -> bool {
         if ham.trim().is_empty() || sifre_benzeri_mi(ham) {
+            return false;
+        }
+        // Baska surec listeyi degistirmis olabilir: okuma ve yazma tek kilit altinda.
+        let _k = self.kilitle();
+        if self.yenile().is_err() {
             return false;
         }
         let metin = karakter_sinirla(ham, MAX_KARAKTER);
@@ -61,13 +66,17 @@ impl PanoDeposu {
         if self.kayitlar.len() > MAX_KAYIT {
             self.kayitlar.truncate(MAX_KAYIT);
         }
-        self.diske_kaydet();
-        true
+        self.diske_kaydet().is_ok()
     }
 
-    fn temizle(&mut self) {
+    fn temizle(&mut self) -> Result<(), String> {
+        let _k = self.kilitle();
         self.kayitlar.clear();
-        self.diske_kaydet();
+        self.diske_kaydet()
+    }
+
+    fn kilitle(&self) -> Option<std::fs::File> {
+        self.dosya.as_deref().and_then(crate::dosya::kilitle)
     }
 
     #[allow(dead_code)]
@@ -82,16 +91,18 @@ impl PanoDeposu {
         self.kayitlar.get(no - 1).map(|s| s.as_str())
     }
 
-    fn diskten_yukle(&mut self) {
+    /// Bellek yalniz onbellektir; her islemden once diskteki liste esas alinir.
+    /// Dosya var ama okunamiyorsa hata: ustune yazilmamali.
+    fn yenile(&mut self) -> Result<(), String> {
         let Some(ref yol) = self.dosya else {
-            return;
+            return Ok(());
         };
-        let Ok(icerik) = std::fs::read_to_string(yol) else {
-            return;
+        let ham_liste: Vec<String> = match std::fs::read(yol) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(format!("Pano geçmişi okunamadı: {e}")),
         };
-        let Ok(ham_liste) = serde_json::from_str::<Vec<String>>(&icerik) else {
-            return;
-        };
+        self.kayitlar.clear();
         // En eski öğeden en yeniye doğru ekleyerek sırayı, tekilliği ve sınırları koru.
         for oge in ham_liste.into_iter().rev() {
             if oge.trim().is_empty() || sifre_benzeri_mi(&oge) {
@@ -106,29 +117,16 @@ impl PanoDeposu {
                 self.kayitlar.truncate(MAX_KAYIT);
             }
         }
+        Ok(())
     }
 
-    fn diske_kaydet(&self) {
+    fn diske_kaydet(&self) -> Result<(), String> {
         let Some(ref yol) = self.dosya else {
-            return;
+            return Ok(());
         };
-        if let Some(ust) = yol.parent() {
-            let _ = std::fs::create_dir_all(ust);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(&self.kayitlar) {
-            let _ = guvenli_yaz(yol, &json);
-        }
+        let json = serde_json::to_string_pretty(&self.kayitlar).map_err(|e| e.to_string())?;
+        crate::dosya::atomik_yaz(yol, json).map_err(|e| format!("Pano geçmişi kaydedilemedi: {e}"))
     }
-}
-
-fn guvenli_yaz(yol: &Path, icerik: &str) -> std::io::Result<()> {
-    let gecici = yol.with_extension("json.tmp");
-    std::fs::write(&gecici, icerik)?;
-    if std::fs::rename(&gecici, yol).is_err() {
-        std::fs::write(yol, icerik)?;
-        let _ = std::fs::remove_file(&gecici);
-    }
-    Ok(())
 }
 
 fn varsayilan_dosya_yolu() -> Option<PathBuf> {
@@ -166,6 +164,9 @@ impl PanoIzleyici {
                     let yeni_sira = pano_sira_no();
                     if yeni_sira != son_sira {
                         son_sira = yeni_sira;
+                        if !crate::kilit::arka_plan_gorevlisi() {
+                            continue;
+                        }
                         if let Some(metin) = pano_metin_oku() {
                             if let Ok(mut d) = depo().lock() {
                                 d.ekle(&metin);
@@ -191,7 +192,7 @@ impl Drop for PanoIzleyici {
 /// Bellekteki tüm pano kayıtlarını en yeniden eskiye doğru döndürür (en fazla 20 kayıt).
 #[allow(dead_code)]
 pub fn liste() -> Vec<String> {
-    depo().lock().map(|d| d.liste()).unwrap_or_default()
+    depo().lock().map(|mut d| d.yenile().map(|()| d.liste()).unwrap_or_default()).unwrap_or_default()
 }
 
 /// 1 tabanlı dizinle geçmişteki bir kaydı Windows panosuna (`CF_UNICODETEXT`) geri yazar
@@ -214,6 +215,7 @@ fn geri_kopyala_ile<F>(depo: &mut PanoDeposu, no: usize, yazici: F) -> Result<St
 where
     F: Fn(&str) -> bool,
 {
+    depo.yenile()?;
     let adet = depo.kayitlar.len();
     if adet == 0 {
         return Err("Pano geçmişi boş.".into());
@@ -224,7 +226,12 @@ where
     if !yazici(&metin) {
         return Err("Panoya yazılamadı. Başka bir uygulama panoyu kilitliyor olabilir.".into());
     }
-    Ok(format!("Panoya kopyalandı (#{no}): {}", onizleme(&metin, ONIZLEME_KARAKTER)))
+    let kesik = if metin.chars().count() >= MAX_KARAKTER {
+        format!("\nUyarı: geçmişte metnin yalnız ilk {MAX_KARAKTER} karakteri saklanıyor; devamı kopyalanmadı.")
+    } else {
+        String::new()
+    };
+    Ok(format!("Panoya kopyalandı (#{no}): {}{kesik}", onizleme(&metin, ONIZLEME_KARAKTER)))
 }
 
 fn komut_isle_ile<F>(depo: &mut PanoDeposu, arg: &str, yazici: F) -> String
@@ -240,12 +247,17 @@ where
         || temiz.eq_ignore_ascii_case("listele")
         || temiz.eq_ignore_ascii_case("liste")
     {
-        return listeyi_bicimle(&depo.kayitlar);
+        return match depo.yenile() {
+            Ok(()) => listeyi_bicimle(&depo.kayitlar),
+            Err(e) => e,
+        };
     }
 
     if temiz.eq_ignore_ascii_case("temizle") || temiz.eq_ignore_ascii_case("sil") {
-        depo.temizle();
-        return "Pano geçmişi temizlendi.".into();
+        return match depo.temizle() {
+            Ok(()) => "Pano geçmişi temizlendi.".into(),
+            Err(e) => e,
+        };
     }
 
     if let Ok(no) = temiz.parse::<usize>() {
@@ -307,7 +319,7 @@ fn onizleme(metin: &str, azami: usize) -> String {
 }
 
 /// Parola, API anahtarı veya özel anahtar benzeri hassas metinleri tespit eder.
-fn sifre_benzeri_mi(metin: &str) -> bool {
+pub(crate) fn sifre_benzeri_mi(metin: &str) -> bool {
     let t = metin.trim();
     if t.is_empty() {
         return false;
@@ -403,12 +415,25 @@ fn sifre_benzeri_mi(metin: &str) -> bool {
         || (uzunluk >= 12 && (buyuk || kucuk_harf) && rakam && ozel)
 }
 
+/// Panoda ne var; ustune yazmadan once bakilir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PanoIcerigi {
+    Bos,
+    /// `gizli`: kopyalayan program "gecmise alma" isareti koymus.
+    Metin { metin: String, gizli: bool },
+    /// Resim, dosya gibi geri konamayacak icerik.
+    Baska,
+    Okunamadi,
+}
+
 #[cfg(windows)]
 mod win_pano {
+    use super::PanoIcerigi;
     use std::ffi::c_void;
     use std::time::Duration;
 
     const CF_UNICODETEXT: u32 = 13;
+    const CF_HDROP: u32 = 15;
     const GMEM_MOVEABLE: u32 = 0x0002;
 
     #[link(name = "user32")]
@@ -417,8 +442,10 @@ mod win_pano {
         fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
         fn CloseClipboard() -> i32;
         fn EmptyClipboard() -> i32;
+        fn CountClipboardFormats() -> i32;
         fn IsClipboardFormatAvailable(format: u32) -> i32;
         fn GetClipboardData(format: u32) -> *mut c_void;
+        fn RegisterClipboardFormatW(ad: *const u16) -> u32;
         fn SetClipboardData(format: u32, hmem: *mut c_void) -> *mut c_void;
     }
 
@@ -457,35 +484,139 @@ mod win_pano {
         unsafe { GetClipboardSequenceNumber() }
     }
 
+    fn bicim(ad: &str) -> u32 {
+        let g: Vec<u16> = ad.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { RegisterClipboardFormatW(g.as_ptr()) }
+    }
+
+    /// Parola yoneticilerinin koydugu "gecmise alma" isaretleri. Pano acikken cagrilir.
+    unsafe fn kaydedilmesin() -> bool {
+        let var = |ad: &str| {
+            let b = bicim(ad);
+            b != 0 && IsClipboardFormatAvailable(b) != 0
+        };
+        if var("ExcludeClipboardContentFromMonitorProcessing") || var("Clipboard Viewer Ignore") {
+            return true;
+        }
+        // Bu bicim DWORD tasir: 0 almayin, 1 alabilirsiniz. Okunamazsa alinmaz.
+        if !var("CanIncludeInClipboardHistory") {
+            return false;
+        }
+        let h = GetClipboardData(bicim("CanIncludeInClipboardHistory"));
+        if h.is_null() || GlobalSize(h) < 4 {
+            return true;
+        }
+        let p = GlobalLock(h) as *const u32;
+        if p.is_null() {
+            return true;
+        }
+        let izin = p.read_unaligned() != 0;
+        let _ = GlobalUnlock(h);
+        !izin
+    }
+
+    /// Pano acikken cagrilir.
+    unsafe fn acik_metin() -> Option<String> {
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        if handle.is_null() {
+            return None;
+        }
+        let byte_len = GlobalSize(handle);
+        if byte_len < 2 {
+            return None;
+        }
+        let ptr = GlobalLock(handle) as *const u16;
+        if ptr.is_null() {
+            return None;
+        }
+        let units = std::slice::from_raw_parts(ptr, byte_len / 2);
+        let len = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+        let metin = String::from_utf16_lossy(&units[..len]);
+        let _ = GlobalUnlock(handle);
+        Some(metin)
+    }
+
     pub fn metin_oku() -> Option<String> {
         let _kilit = PanoKilidi::ac()?;
         unsafe {
-            if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+            if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 || kaydedilmesin() {
                 return None;
             }
-            let handle = GetClipboardData(CF_UNICODETEXT);
-            if handle.is_null() {
-                return None;
-            }
-            let byte_len = GlobalSize(handle);
-            if byte_len < 2 {
-                return None;
-            }
-            let ptr = GlobalLock(handle) as *const u16;
-            if ptr.is_null() {
-                return None;
-            }
-            let units = std::slice::from_raw_parts(ptr, byte_len / 2);
-            let len = units.iter().position(|&c| c == 0).unwrap_or(units.len());
-            let metin = String::from_utf16_lossy(&units[..len]);
-            let _ = GlobalUnlock(handle);
-            Some(metin)
+            acik_metin()
         }
     }
 
-    pub fn metin_yaz(metin: &str) -> bool {
-        let utf16: Vec<u16> = metin.encode_utf16().chain(std::iter::once(0)).collect();
-        let byte_len = utf16.len() * std::mem::size_of::<u16>();
+    pub fn icerik() -> PanoIcerigi {
+        unsafe {
+            if CountClipboardFormats() == 0 {
+                return PanoIcerigi::Bos;
+            }
+            let Some(_kilit) = PanoKilidi::ac() else {
+                return PanoIcerigi::Okunamadi;
+            };
+            if IsClipboardFormatAvailable(CF_HDROP) != 0 || IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+                return PanoIcerigi::Baska;
+            }
+            let gizli = kaydedilmesin();
+            acik_metin().map_or(PanoIcerigi::Okunamadi, |metin| PanoIcerigi::Metin { metin, gizli })
+        }
+    }
+
+    /// Metnin yanindaki bicimli kopyalar (Word, Excel, tarayici). Cok buyukse alinmaz.
+    pub fn ek_bicimler() -> Vec<(u32, Vec<u8>)> {
+        const EN_COK: usize = 16 << 20;
+        let Some(_kilit) = PanoKilidi::ac() else {
+            return Vec::new();
+        };
+        let mut v = Vec::new();
+        for ad in ["HTML Format", "Rich Text Format", "XML Spreadsheet", "Biff12", "Biff8", "Csv"] {
+            unsafe {
+                let b = bicim(ad);
+                if b == 0 || IsClipboardFormatAvailable(b) == 0 {
+                    continue;
+                }
+                let h = GetClipboardData(b);
+                if h.is_null() {
+                    continue;
+                }
+                let boy = GlobalSize(h);
+                let p = GlobalLock(h) as *const u8;
+                if p.is_null() {
+                    continue;
+                }
+                if boy > 0 && boy <= EN_COK {
+                    v.push((b, std::slice::from_raw_parts(p, boy).to_vec()));
+                }
+                let _ = GlobalUnlock(h);
+            }
+        }
+        v
+    }
+
+    /// Pano acikken cagrilir; veri panoya devredilir.
+    unsafe fn koy(bicim: u32, veri: &[u8]) -> bool {
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, veri.len());
+        if hmem.is_null() {
+            return false;
+        }
+        let dst = GlobalLock(hmem) as *mut u8;
+        if dst.is_null() {
+            let _ = GlobalFree(hmem);
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(veri.as_ptr(), dst, veri.len());
+        let _ = GlobalUnlock(hmem);
+        if SetClipboardData(bicim, hmem).is_null() {
+            let _ = GlobalFree(hmem);
+            return false;
+        }
+        true
+    }
+
+    /// `gizli`: metin "gecmise alma" isaretleriyle birlikte konur.
+    pub fn metin_yaz(metin: &str, gizli: bool, ek: &[(u32, Vec<u8>)]) -> bool {
+        let utf16: Vec<u8> =
+            metin.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
         let Some(_kilit) = PanoKilidi::ac() else {
             return false;
         };
@@ -493,28 +624,26 @@ mod win_pano {
             if EmptyClipboard() == 0 {
                 return false;
             }
-            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
-            if hmem.is_null() {
-                return false;
+            if gizli {
+                for ad in ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory"] {
+                    // Isaret konamadiysa parola isaretsiz birakilmaz.
+                    if !koy(bicim(ad), &0u32.to_le_bytes()) {
+                        return false;
+                    }
+                }
             }
-            let dst = GlobalLock(hmem) as *mut u16;
-            if dst.is_null() {
-                let _ = GlobalFree(hmem);
-                return false;
+            // Ek bicim konamazsa duz metin yine geri gelir.
+            let tamam = koy(CF_UNICODETEXT, &utf16);
+            for (b, veri) in ek {
+                koy(*b, veri);
             }
-            std::ptr::copy_nonoverlapping(utf16.as_ptr(), dst, utf16.len());
-            let _ = GlobalUnlock(hmem);
-            if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
-                let _ = GlobalFree(hmem);
-                return false;
-            }
-            true
+            tamam
         }
     }
 }
 
 #[cfg(windows)]
-fn pano_sira_no() -> u32 {
+pub(crate) fn pano_sira_no() -> u32 {
     win_pano::sira_no()
 }
 
@@ -525,11 +654,45 @@ fn pano_metin_oku() -> Option<String> {
 
 #[cfg(windows)]
 fn pano_metin_yaz(metin: &str) -> bool {
-    win_pano::metin_yaz(metin)
+    win_pano::metin_yaz(metin, false, &[])
+}
+
+#[cfg(windows)]
+pub(crate) fn pano_icerigi() -> PanoIcerigi {
+    win_pano::icerik()
 }
 
 #[cfg(not(windows))]
-fn pano_sira_no() -> u32 {
+pub(crate) fn pano_icerigi() -> PanoIcerigi {
+    match pano_metin_oku() {
+        Some(metin) if !metin.is_empty() => PanoIcerigi::Metin { metin, gizli: false },
+        _ => PanoIcerigi::Bos,
+    }
+}
+
+/// Alinan icerigi geri koyar.
+#[cfg(windows)]
+pub(crate) fn pano_geri_koy(metin: &str, gizli: bool, ek: &[(u32, Vec<u8>)]) -> bool {
+    win_pano::metin_yaz(metin, gizli, ek)
+}
+
+#[cfg(windows)]
+pub(crate) fn pano_ek_bicimler() -> Vec<(u32, Vec<u8>)> {
+    win_pano::ek_bicimler()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn pano_ek_bicimler() -> Vec<(u32, Vec<u8>)> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn pano_geri_koy(metin: &str, _gizli: bool, _ek: &[(u32, Vec<u8>)]) -> bool {
+    pano_metin_yaz(metin)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn pano_sira_no() -> u32 {
     0
 }
 
@@ -648,6 +811,43 @@ mod tests {
         // `/panolar temizle` geçmişi siler.
         assert_eq!(komut_isle_ile(&mut d, "/panolar temizle", |_| true), "Pano geçmişi temizlendi.");
         assert!(d.liste().is_empty());
+    }
+
+    #[test]
+    fn baska_surecin_temizledigi_liste_geri_yazilmaz() {
+        let d = std::env::temp_dir().join(format!("ajan-panolar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let yol = d.join("panolar.json");
+        // Iki depo iki sureci temsil eder.
+        let mut uygulama = PanoDeposu::yeni(Some(yol.clone()));
+        assert!(uygulama.ekle("bir") && uygulama.ekle("iki"));
+        let mut komut = PanoDeposu::yeni(Some(yol.clone()));
+        assert_eq!(komut_isle_ile(&mut komut, "temizle", |_| true), "Pano geçmişi temizlendi.");
+
+        assert!(komut_isle_ile(&mut uygulama, "", |_| true).contains("henüz boş"));
+        assert!(komut_isle_ile(&mut uygulama, "1", |_| panic!("silinen kayit kopyalandi")).contains("boş"));
+        assert!(uygulama.ekle("üç"));
+        assert_eq!(PanoDeposu::yeni(Some(yol.clone())).liste(), ["üç"]);
+        // Digerinin ekledigi de korunur.
+        assert!(komut.ekle("dört") && uygulama.ekle("beş"));
+        assert_eq!(uygulama.liste(), ["beş", "dört", "üç"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn okunamayan_gecmisin_ustune_yazilmaz() {
+        let d = std::env::temp_dir().join(format!("ajan-panolar-kilitli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let yol = d.join("panolar.json");
+        let mut depo = PanoDeposu::yeni(Some(yol.clone()));
+        assert!(depo.ekle("eski"));
+        let tutan = crate::dosya::testler::okunamaz_yap(&yol);
+        assert!(!depo.ekle("yeni"));
+        assert!(komut_isle_ile(&mut depo, "", |_| true).contains("okunamadı"));
+        drop(tutan);
+        assert_eq!(PanoDeposu::yeni(Some(yol)).liste(), ["eski"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

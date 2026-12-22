@@ -7,11 +7,13 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
-const AKIS_ARALIK_MS: u64 = 80;
+pub(crate) const AKIS_ARALIK_MS: u64 = 80;
 const AKIS_PARCA_ESIGI: usize = 6;
 const BAGLANTI_ZAMAN_ASIMI_SN: u64 = 10;
 const TOPLAM_ZAMAN_ASIMI_SN: u64 = 120;
 const OKUMA_KONTROL_MS: u64 = 200;
+/// `done:true` gelmeden kopan cevabin sonuna eklenir.
+pub(crate) const YARIM_NOTU: &str = "(cevap yarıda kaldı)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParcalananUrl {
@@ -300,6 +302,11 @@ fn think_temizle(metin: &str) -> &str {
     metin
 }
 
+/// Sunucu cevabi bitirdigini bildirdi mi.
+fn bitis_satiri_mi(satir: &str) -> bool {
+    serde_json::from_str::<Value>(satir.trim()).is_ok_and(|v| v["done"] == true)
+}
+
 fn akis_satirlari_isle<R: BufRead>(
     okuyucu: &mut R,
     stop: &StopToken,
@@ -310,6 +317,8 @@ fn akis_satirlari_isle<R: BufRead>(
     let mut son_gonderim = Instant::now();
     let mut son_gonderilen_uzunluk: usize = 0;
     let mut satir = String::new();
+    // Neden yarida kaldi; `done:true` gelince None.
+    let mut kopma = Some("bağlantı erken kapandı".to_string());
 
     loop {
         if stop.state() == GuardState::Stopped {
@@ -323,7 +332,8 @@ fn akis_satirlari_isle<R: BufRead>(
                 if stop.state() == GuardState::Stopped {
                     return Err("Durduruldu.".into());
                 }
-                return Err(format!("Akış satırı okunamadı: {e}"));
+                kopma = Some(e.to_string());
+                break;
             }
         };
 
@@ -354,6 +364,10 @@ fn akis_satirlari_isle<R: BufRead>(
             Ok(None) => {}
             Err(hata) => return Err(hata),
         }
+        if bitis_satiri_mi(&satir) {
+            kopma = None;
+            break;
+        }
     }
 
     if stop.state() == GuardState::Stopped {
@@ -365,12 +379,22 @@ fn akis_satirlari_isle<R: BufRead>(
         on_parca(temiz_son);
     }
 
-    Ok(temiz_son.to_string())
+    match kopma {
+        None => Ok(temiz_son.to_string()),
+        Some(neden) if temiz_son.is_empty() => Err(format!("Cevap yarıda kesildi: {neden}")),
+        Some(_) => Ok(format!("{temiz_son}\n\n{YARIM_NOTU}")),
+    }
 }
 
 /// Ollama `/api/chat` ucundan gercek zamanli NDJSON akisiyle yanit alir.
 /// Her ~80 ms veya 6 parcada bir `on_parca` geri cagrimini guncel temiz metinle tetikler.
 /// `stop` durduruldugunda TCP akisini aninda kesip kapatir.
+/// Istem ve cevap sigsin diye token penceresi; Turkce metinde token basina ~2,5 karakter.
+/// Kisa isteklerde 4096 kalir: buyuk pencere VRAM yer.
+fn baglam_boyu(karakter: usize) -> usize {
+    (karakter * 2 / 5 + 2048).div_ceil(4096).clamp(1, 5) * 4096
+}
+
 pub fn ollama_akis_sor(
     ollama_url: &str,
     model: &str,
@@ -389,9 +413,9 @@ pub fn ollama_akis_sor(
         "model": model,
         "stream": true,
         "think": false,
-        "keep_alive": "30m",
+        "keep_alive": crate::api::OLLAMA_KEEP_ALIVE,
         "options": {
-            "num_ctx": 4096,
+            "num_ctx": baglam_boyu(sistem.chars().count() + kullanici.chars().count()),
             "temperature": 0.3
         },
         "messages": [
@@ -505,8 +529,17 @@ pub fn ollama_akis_sor(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn uzun_istem_kirpilmaz() {
+        assert_eq!(baglam_boyu(300), 4096);
+        assert_eq!(baglam_boyu(5_120), 4096);
+        assert_eq!(baglam_boyu(14_000), 8192);
+        assert_eq!(baglam_boyu(26_000), 16_384);
+        assert_eq!(baglam_boyu(1_000_000), 20_480);
+    }
 
     #[test]
     fn ollama_url_v1_soyulur() {
@@ -584,7 +617,28 @@ mod tests {
         assert_eq!(think_temizle(&biriken), "Selam dostum!");
     }
 
-    fn http_istek_oku(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    #[test]
+    fn done_gelmeden_kopan_akis_basari_sayilmaz() {
+        let isle = |ham: &str| akis_satirlari_isle(&mut ham.as_bytes(), &StopToken::new(), &|_| {});
+        let parca = "{\"message\":{\"content\":\"Yarım cev\"},\"done\":false}\n";
+        let son = "{\"message\":{\"content\":\"ap\"},\"done\":true}\n";
+        assert_eq!(isle(&format!("{parca}{son}")).unwrap(), "Yarım cevap");
+        assert_eq!(isle(parca).unwrap(), format!("Yarım cev\n\n{YARIM_NOTU}"));
+        // Yarim kalan satir da metne karismaz.
+        assert_eq!(isle(&format!("{parca}{{\"mess")).unwrap(), format!("Yarım cev\n\n{YARIM_NOTU}"));
+        for bos in ["", "{\"message\":{\"content\":\"<think>plan\"},\"done\":false}\n"] {
+            assert!(isle(bos).unwrap_err().contains("yarıda kesildi"));
+        }
+        // Bitti bilgisi geldiyse bos cevap hata degildir; karari cagiran verir.
+        assert_eq!(isle("{\"message\":{\"content\":\"\"},\"done\":true}\n").unwrap(), "");
+
+        // Okuma hatasi (sifirlanan baglanti, bozuk chunk) da kopmadir.
+        let mut o = BufReader::new(parca.as_bytes().chain(ChunkedOkuyucu::yeni(&b"zz\r\n"[..])));
+        let r = akis_satirlari_isle(&mut o, &StopToken::new(), &|_| {}).unwrap();
+        assert!(r.ends_with(YARIM_NOTU), "{r}");
+    }
+
+    pub(crate) fn http_istek_oku(stream: &mut TcpStream) -> (String, Vec<u8>) {
         let mut okuyucu = BufReader::new(stream.try_clone().expect("stream klonlanamadi"));
         let mut ilk = String::new();
         okuyucu.read_line(&mut ilk).expect("istek satiri okunamadi");
@@ -606,6 +660,24 @@ mod tests {
             okuyucu.read_exact(&mut govde).expect("govde okunamadi");
         }
         (ilk.trim_end().to_string(), govde)
+    }
+
+    /// Tek istek kabul eden sahte Ollama; istegin JSON govdesini doner, `icerik` ile cevaplar.
+    pub(crate) fn sahte_ollama(icerik: &'static str) -> (String, std::thread::JoinHandle<Value>) {
+        let d = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", d.local_addr().unwrap());
+        let is = std::thread::spawn(move || loop {
+            let (mut s, _) = d.accept().unwrap();
+            // `ollama_hazir` yalniz baglanip kapatir.
+            if s.peek(&mut [0u8; 1]).unwrap_or(0) == 0 {
+                continue;
+            }
+            let (_, govde) = http_istek_oku(&mut s);
+            let y = json!({"message": {"content": icerik}}).to_string();
+            write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{y}", y.len()).unwrap();
+            return serde_json::from_slice(&govde).unwrap();
+        });
+        (url, is)
     }
 
     fn chunk_yaz(stream: &mut TcpStream, veri: &str) {
@@ -633,6 +705,7 @@ mod tests {
             let istek_json: Value = serde_json::from_slice(&govde).expect("istek JSON degil");
             assert_eq!(istek_json["model"], "qwen3:8b");
             assert_eq!(istek_json["stream"], true);
+            assert_eq!(istek_json["keep_alive"], "5m");
 
             let baslik = concat!(
                 "HTTP/1.1 200 OK\r\n",
@@ -669,8 +742,8 @@ mod tests {
                 &mut stream,
                 "{\"message\":{\"content\":\"\"},\"done\":true}\n",
             );
-            stream.write_all(b"0\r\n\r\n").unwrap();
-            stream.flush().unwrap();
+            // Istemci `done:true` gorunce baglantiyi kapatmis olabilir.
+            let _ = stream.write_all(b"0\r\n\r\n");
         });
 
         let stop = StopToken::new();

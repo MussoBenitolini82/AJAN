@@ -9,17 +9,25 @@ use std::time::Duration;
 pub struct Ayar {
     /// Konusma basladiktan sonra en uzun kayit suresi.
     pub en_uzun: Duration,
-    /// Bu kadar sessizlik olunca kayit biter.
+    /// Bu kadar sessizlik olunca kayit biter. `VARSAYILAN_SESSIZLIK` ise sure konusmanin
+    /// uzunluguna gore secilir; baska her deger aynen gecerlidir.
     pub sessizlik: Duration,
     /// Bu sure icinde konusma baslamazsa `Ok(None)`.
     pub baslama_bekle: Duration,
 }
 
+/// Bu degerle bitis dinamiktir: kisa konusmada `KISA_SESSIZLIK`, uzunda `UZUN_SESSIZLIK`.
+pub const VARSAYILAN_SESSIZLIK: Duration = Duration::from_millis(850);
+const KISA_SESSIZLIK: Duration = Duration::from_millis(600);
+const UZUN_SESSIZLIK: Duration = Duration::from_millis(900);
+/// Bundan kisa konusma (sondaki sessizlik haric) kisa komut sayilir.
+const KISA_KONUSMA: Duration = Duration::from_secs(2);
+
 impl Default for Ayar {
     fn default() -> Self {
         Ayar {
             en_uzun: Duration::from_secs(15),
-            sessizlik: Duration::from_millis(850),
+            sessizlik: VARSAYILAN_SESSIZLIK,
             baslama_bekle: Duration::from_secs(6),
         }
     }
@@ -80,7 +88,9 @@ pub(crate) struct Vad {
     bitti: bool,
     konusma_cerceve: usize,
     sessiz_sayac: usize,
-    sessizlik_c: usize,
+    /// Kisa ve uzun konusmadan sonra beklenen sessizlik; sabit ayarda ikisi ayni.
+    kisa_c: usize,
+    uzun_c: usize,
     en_uzun_c: usize,
     bekle_c: usize,
 }
@@ -91,6 +101,10 @@ fn cerceve_sayisi(sure: Duration) -> usize {
 
 impl Vad {
     pub(crate) fn yeni(ayar: &Ayar) -> Self {
+        let (kisa, uzun) = match ayar.sessizlik {
+            VARSAYILAN_SESSIZLIK => (KISA_SESSIZLIK, UZUN_SESSIZLIK),
+            s => (s, s),
+        };
         Vad {
             ogrenilen: Vec::with_capacity(OGRENME_CERCEVE),
             taban: TABAN_ALT,
@@ -100,7 +114,8 @@ impl Vad {
             bitti: false,
             konusma_cerceve: 0,
             sessiz_sayac: 0,
-            sessizlik_c: cerceve_sayisi(ayar.sessizlik),
+            kisa_c: cerceve_sayisi(kisa),
+            uzun_c: cerceve_sayisi(uzun),
             en_uzun_c: cerceve_sayisi(ayar.en_uzun),
             bekle_c: cerceve_sayisi(ayar.baslama_bekle),
         }
@@ -128,7 +143,9 @@ impl Vad {
             } else {
                 self.sessiz_sayac += 1;
             }
-            if self.sessiz_sayac >= self.sessizlik_c || self.konusma_cerceve >= self.en_uzun_c {
+            let konusma = self.konusma_cerceve - self.sessiz_sayac;
+            let yeter = if konusma < cerceve_sayisi(KISA_KONUSMA) { self.kisa_c } else { self.uzun_c };
+            if self.sessiz_sayac >= yeter || self.konusma_cerceve >= self.en_uzun_c {
                 self.bitti = true;
                 return Olay::Bitti { sessiz: self.sessiz_sayac };
             }
@@ -694,7 +711,7 @@ pub fn dinle_bitirilebilir(
 }
 
 #[cfg(windows)]
-mod wasapi {
+pub(crate) mod wasapi {
     use super::*;
     use std::time::Instant;
     use windows::core::HRESULT;
@@ -727,10 +744,10 @@ mod wasapi {
     const EMNIYET_PAYI: Duration = Duration::from_secs(2);
 
     /// Yalnizca kendi basariyla baslattigi COM'u kapatir.
-    pub(super) struct Com(bool);
+    pub(crate) struct Com(bool);
 
     impl Com {
-        pub(super) fn baslat() -> Result<Com, String> {
+        pub(crate) fn baslat() -> Result<Com, String> {
             let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             if hr.is_ok() {
                 // S_OK ya da S_FALSE: ikisi de CoUninitialize ile dengelenmeli.
@@ -774,10 +791,10 @@ mod wasapi {
 
     /// Ses yakalama is parcaciginin onceligini `THREAD_PRIORITY_ABOVE_NORMAL` (1) yapar,
     /// kapsamdan cikarken `THREAD_PRIORITY_NORMAL` (0) olarak geri yukler.
-    struct YuksekOncelik(bool);
+    pub(crate) struct YuksekOncelik(bool);
 
     impl YuksekOncelik {
-        fn ac() -> Self {
+        pub(crate) fn ac() -> Self {
             let ok = unsafe {
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL).is_ok()
             };
@@ -795,7 +812,7 @@ mod wasapi {
         }
     }
 
-    fn hata(baglam: &str, e: &windows::core::Error) -> String {
+    pub(crate) fn hata(baglam: &str, e: &windows::core::Error) -> String {
         let c = e.code();
         if c == E_ACCESSDENIED {
             "Mikrofona erişim yok: Windows Ayarlar > Gizlilik > Mikrofon".into()
@@ -838,7 +855,8 @@ mod wasapi {
     }
 
     /// Once dogrudan 16 kHz mono float ister; olmazsa aygitin karisim bicimini kullanir.
-    fn istemci_ac(aygit: &IMMDevice) -> Result<(IAudioClient, Bicim), String> {
+    /// `ek_bayrak`: mikrofonda 0, sistem sesinde AUDCLNT_STREAMFLAGS_LOOPBACK.
+    pub(crate) fn istemci_ac(aygit: &IMMDevice, ek_bayrak: u32, tampon: i64) -> Result<(IAudioClient, Bicim), String> {
         let istemci = istemci_etkinlestir(aygit)?;
         let istek = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
@@ -852,8 +870,8 @@ mod wasapi {
         let r = unsafe {
             istemci.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                TAMPON_HNS,
+                ek_bayrak | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                tampon,
                 0,
                 &istek,
                 None,
@@ -884,7 +902,7 @@ mod wasapi {
             return Err("Mikrofon biçimi alınamadı".into());
         }
         let bicim = unsafe { karisim_bicimi(karisim) }?;
-        unsafe { istemci.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, TAMPON_HNS, 0, karisim, None) }
+        unsafe { istemci.Initialize(AUDCLNT_SHAREMODE_SHARED, ek_bayrak, tampon, 0, karisim, None) }
             .map_err(|e| hata("Mikrofon başlatılamadı", &e))?;
         Ok((istemci, bicim))
     }
@@ -911,7 +929,7 @@ mod wasapi {
         if iptal() {
             return Ok(None);
         }
-        let (istemci, bicim) = istemci_ac(&aygit)?;
+        let (istemci, bicim) = istemci_ac(&aygit, 0, TAMPON_HNS)?;
         let yakala: IAudioCaptureClient = unsafe { istemci.GetService() }
             .map_err(|e| hata("Mikrofon okuyucusu alınamadı", &e))?;
         if iptal() {
@@ -1103,6 +1121,58 @@ mod testler {
         assert_eq!(s, Olay::Bitti { sessiz: 40 });
         // Konusma 75. cercevede biter; 800 ms (40 cerceve) sonra kapanir.
         assert!((113..=116).contains(&si), "bitis {si}");
+    }
+
+    /// `konusma_ms` konusup susunca bitisteki sessiz cerceve sayisi.
+    fn bitis_sessizligi(ayar: &Ayar, konusma_ms: usize) -> usize {
+        let mut g = Gurultu(10);
+        let mut ses = gurultu(500, 0.001, &mut g);
+        ses.extend(konusma(konusma_ms, 0.1, &mut g));
+        ses.extend(gurultu(3000, 0.001, &mut g));
+        let o = calistir(&mut Vad::yeni(ayar), &ses);
+        match o[..] {
+            [(_, Olay::Basladi { .. }), (_, Olay::Bitti { sessiz })] => sessiz,
+            _ => panic!("{o:?}"),
+        }
+    }
+
+    #[test]
+    fn varsayilan_sessizlik_konusmaya_gore() {
+        let a = Ayar::default();
+        assert_eq!(bitis_sessizligi(&a, 600), 30); // 600 ms
+        // Sondaki sessizlik sayilsaydi 1,8 sn'lik konusma uzun olurdu.
+        assert_eq!(bitis_sessizligi(&a, 1800), 30);
+        assert_eq!(bitis_sessizligi(&a, 2200), 45); // 900 ms
+        assert_eq!(bitis_sessizligi(&a, 5000), 45);
+        // Baska alanlar degisince de dinamik kalir (sohbet).
+        let a = Ayar { baslama_bekle: Duration::from_secs(60), ..Ayar::default() };
+        assert_eq!(bitis_sessizligi(&a, 600), 30);
+    }
+
+    #[test]
+    fn ozel_sessizlik_aynen_gecerli() {
+        for (ms, cerceve) in [(400, 20), (840, 42), (900, 45), (2200, 110)] {
+            let a = ayar(60_000, ms, 8_000);
+            assert_eq!(bitis_sessizligi(&a, 600), cerceve, "{ms}");
+            assert_eq!(bitis_sessizligi(&a, 3000), cerceve, "{ms}");
+        }
+    }
+
+    #[test]
+    fn varsayilanda_duraksama_siniri() {
+        // "Ajan... notlari ac": 500 ms'lik ara bolmez, 700 ms'lik ara boler.
+        for (ara, bitis) in [(500, 1), (700, 2)] {
+            let mut g = Gurultu(11);
+            let mut ses = gurultu(400, 0.001, &mut g);
+            ses.extend(konusma(500, 0.08, &mut g));
+            ses.extend(gurultu(ara, 0.001, &mut g));
+            let ikinci = ses.len() / CERCEVE;
+            ses.extend(konusma(800, 0.08, &mut g));
+            ses.extend(gurultu(1500, 0.001, &mut g));
+            let o = calistir(&mut Vad::yeni(&Ayar::default()), &ses);
+            assert!(matches!(o[1].1, Olay::Bitti { sessiz: 30 }), "{o:?}");
+            assert_eq!(o[1].0 < ikinci, bitis == 2, "{ara}: {o:?}");
+        }
     }
 
     #[test]

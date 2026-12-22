@@ -451,6 +451,49 @@ impl SendInputDevice {
         }
     }
 
+    fn type_text_mode(&self, stop: &StopToken, text: &str, allow_paste: bool) -> Result<()> {
+        // NFC: "I" + birlesen nokta tek "İ" olarak gitsin.
+        let text: String = text.replace("\r\n", "\n").replace('\r', "\n").nfc().collect();
+        if let Some(c) = text.chars().find(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+            return Err(Error::Unsupported(format!("denetim karakteri U+{:04X}", c as u32)));
+        }
+        self.run(stop, &MODIFIERS, |w| {
+            let front = self.os.foreground();
+            let chars: Vec<char> = text.chars().collect();
+            let key = |c: &char| matches!(c, '\n' | '\t');
+            let mut paste = allow_paste;
+            let mut i = 0;
+            while i < chars.len() {
+                if i > 0 {
+                    w.sleep(self.cfg.char_gap)?;
+                    self.hands_off(w, &MODIFIERS)?;
+                    self.same_front(front, i)?;
+                }
+                let run = chars[i..].iter().position(key).unwrap_or(chars.len() - i);
+                if paste && run >= PASTE_MIN && (i == 0 || key(&chars[i - 1])) {
+                    paste = self.paste(w, front, &chars[i..i + run].iter().collect::<String>(), i)?;
+                    if paste {
+                        i += run;
+                        continue;
+                    }
+                }
+                let c = chars[i];
+                i += 1;
+                match c {
+                    '\n' => self.press(w, &[VK_RETURN.0])?,
+                    '\t' => self.press(w, &[VK_TAB.0])?,
+                    c if self.cfg.real_keys && self.type_key(w, c)? => {}
+                    c => {
+                        w.sleep(self.cfg.packet_gap)?;
+                        self.type_char(w, c)?;
+                        w.sleep(self.cfg.packet_gap)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Yalniz hareketi gonderir.
     fn move_raw(&self, desk: Rect, x: i32, y: i32) -> Result<()> {
         self.send(&[mouse_input(
@@ -529,46 +572,14 @@ impl Input for SendInputDevice {
 
     /// Odak baska pencereye gecerse Stale: metnin kalani yanlis yere yazilmaz.
     fn type_text(&self, stop: &StopToken, text: &str) -> Result<()> {
-        // NFC: "I" + birlesen nokta tek "İ" olarak gitsin.
-        let text: String = text.replace("\r\n", "\n").replace('\r', "\n").nfc().collect();
-        if let Some(c) = text.chars().find(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
-            return Err(Error::Unsupported(format!("denetim karakteri U+{:04X}", c as u32)));
+        self.type_text_mode(stop, text, self.cfg.paste)
+    }
+
+    fn type_secret(&self, stop: &StopToken, text: &str) -> Result<()> {
+        if text.chars().any(char::is_control) {
+            return Err(Error::Unsupported("parolada denetim karakteri olamaz".into()));
         }
-        self.run(stop, &MODIFIERS, |w| {
-            let front = self.os.foreground();
-            let chars: Vec<char> = text.chars().collect();
-            let key = |c: &char| matches!(c, '\n' | '\t');
-            let mut paste = self.cfg.paste;
-            let mut i = 0;
-            while i < chars.len() {
-                if i > 0 {
-                    w.sleep(self.cfg.char_gap)?;
-                    self.hands_off(w, &MODIFIERS)?;
-                    self.same_front(front, i)?;
-                }
-                let run = chars[i..].iter().position(key).unwrap_or(chars.len() - i);
-                if paste && run >= PASTE_MIN && (i == 0 || key(&chars[i - 1])) {
-                    paste = self.paste(w, front, &chars[i..i + run].iter().collect::<String>(), i)?;
-                    if paste {
-                        i += run;
-                        continue;
-                    }
-                }
-                let c = chars[i];
-                i += 1;
-                match c {
-                    '\n' => self.press(w, &[VK_RETURN.0])?,
-                    '\t' => self.press(w, &[VK_TAB.0])?,
-                    c if self.cfg.real_keys && self.type_key(w, c)? => {}
-                    c => {
-                        w.sleep(self.cfg.packet_gap)?;
-                        self.type_char(w, c)?;
-                        w.sleep(self.cfg.packet_gap)?;
-                    }
-                }
-            }
-            Ok(())
-        })
+        self.type_text_mode(stop, text, false)
     }
 
     fn key(&self, stop: &StopToken, combo: &str) -> Result<()> {
@@ -608,17 +619,24 @@ impl Input for SendInputDevice {
             let desk = self.os.desktop()?;
             let b = self.button_of(Button::Left);
             self.down(w, b)?;
-            w.sleep(self.cfg.hold * 4)?;
             let lerp = |a: i32, b: i32, i: i32| {
                 (i64::from(a) + (i64::from(b) - i64::from(a)) * i64::from(i) / i64::from(DRAG_STEPS)) as i32
             };
-            for i in 1..DRAG_STEPS {
-                w.check()?;
-                self.move_raw(desk, lerp(from.0, to.0, i), lerp(from.1, to.1, i))?;
-                w.sleep(self.cfg.drag_time / DRAG_STEPS as u32)?;
+            let r = (|| {
+                w.sleep(self.cfg.hold * 4)?;
+                for i in 1..DRAG_STEPS {
+                    w.check()?;
+                    self.move_raw(desk, lerp(from.0, to.0, i), lerp(from.1, to.1, i))?;
+                    w.sleep(self.cfg.drag_time / DRAG_STEPS as u32)?;
+                }
+                self.move_to(w, to.0, to.1)?;
+                w.sleep(self.cfg.hold * 4)
+            })();
+            if r.is_err() {
+                // Yarida kesildi: tasinan sey aradaki klasore dusmesin, basladigi yere birakilir.
+                let _ = self.move_raw(desk, from.0, from.1);
             }
-            self.move_to(w, to.0, to.1)?;
-            w.sleep(self.cfg.hold * 4)?;
+            r?;
             self.up(b)
         })
     }
@@ -824,6 +842,16 @@ mod tests {
         d.drag(&StopToken::new(), (0, 0), (240, 24)).unwrap();
         let l = log(&f);
         assert!(l.starts_with("m0,0 f2:0 m10,1 ") && l.ends_with("m240,24 f4:0"), "{l}");
+    }
+
+    #[test]
+    fn kesilen_surukleme_basladigi_yere_birakir() {
+        let t = StopToken::new();
+        let (f, d) = device(Fake { stop_after: Some((6, t.clone())), ..Default::default() });
+        assert_eq!(d.drag(&t, (0, 0), (240, 24)), Err(Error::Stopped));
+        let l = log(&f);
+        assert!(l.starts_with("m0,0 f2:0 m10,1 ") && l.ends_with(" m0,0 f4:0") && !l.contains("m240,24"), "{l}");
+        assert!(lock(&d.held).is_empty());
     }
 
     #[test]
@@ -1047,5 +1075,18 @@ mod tests {
         });
         assert_eq!(r, Ok(()));
         assert_eq!(b.user_text().as_deref(), Some("yeni kopya"));
+    }
+
+    #[test]
+    fn type_secret_panoyu_hic_kullanmaz() {
+        let b = sahte::Board::with_text("eski pano");
+        let before = b.lock().content.clone();
+        let (f, d) = pasting(Fake::default(), b.clone(), true);
+        d.type_secret(&StopToken::new(), "qqqqqqqqqqqqqqqq").unwrap();
+        let sent = log(&f);
+        assert_eq!(sent.split("+51 -51").count() - 1, 16, "{sent}");
+        assert!(!sent.contains("+A2") && !sent.contains("+56"), "{sent}");
+        assert_eq!(b.lock().content, before);
+        assert_eq!(d.type_secret(&StopToken::new(), "a\nb"), Err(Error::Unsupported("parolada denetim karakteri olamaz".into())));
     }
 }

@@ -8,6 +8,8 @@ use std::time::Duration;
 
 /// Ayni anda yasayabilecek isci (terk edilip hala takili olanlar dahil).
 const EN_COK: usize = 12;
+/// Iscinin acilisi (COM, UIA) isin suresinden sayilmaz; en cok bu kadar beklenir.
+const ACILIS: Duration = Duration::from_secs(4);
 
 /// Geri alinamaz adim ile cagiranin vazgecmesi arasindaki yarisi tek karara indirir.
 #[derive(Clone, Default)]
@@ -50,20 +52,31 @@ impl<C: 'static> Havuz<C> {
             return Err(Error::Os("yanit vermeyen uygulamalar yuzunden isci kalmadi".into()));
         }
         let (tx, rx) = channel::<Is<C>>();
+        let (hazir_tx, hazir_rx) = sync_channel::<()>(1);
         let kur = self.kur;
         std::thread::Builder::new()
             .name("ogeler-isci".into())
             .spawn(move || {
                 let _sayac = sayac;
-                let mut c = kur();
-                while let Ok(is) = rx.recv() {
-                    is(c.as_mut().map_err(|e| e.clone()));
-                    if c.is_err() {
-                        break;
+                let c = kur();
+                let _ = hazir_tx.send(());
+                match c {
+                    Ok(mut c) => {
+                        while let Ok(is) = rx.recv() {
+                            is(Ok(&mut c));
+                        }
+                    }
+                    Err(e) => {
+                        if let Ok(is) = rx.recv() {
+                            // Kuyruk cevaptan once kapanir: cagiran bu isciyi yeniden kullanmaya kalkarsa isi geri gelir.
+                            drop(rx);
+                            is(Err(e));
+                        }
                     }
                 }
             })
             .map_err(|e| Error::Os(e.to_string()))?;
+        let _ = hazir_rx.recv_timeout(ACILIS);
         Ok(tx)
     }
 
@@ -162,6 +175,23 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(h.calistir(SN, |_, _| Ok(5)), Err(Error::Unsupported("x".into())));
         }
+    }
+
+    #[test]
+    fn kurulamayan_isciye_yeni_is_verilmez() {
+        let h: Havuz<()> = Havuz::new(|| Err(Error::Unsupported("x".into())));
+        for _ in 0..500 {
+            assert_eq!(h.calistir(SN, |_, _| Ok(5)), Err(Error::Unsupported("x".into())));
+        }
+    }
+
+    #[test]
+    fn yavas_acilis_isin_suresini_yemez() {
+        let h = Havuz::new(|| {
+            uyu(300);
+            Ok(1u32)
+        });
+        assert_eq!(h.calistir(Duration::from_millis(150), say), Ok(2));
     }
 
     #[test]

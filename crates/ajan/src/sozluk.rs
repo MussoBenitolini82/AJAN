@@ -85,33 +85,25 @@ fn onbellek_guncelle(yol: &Path, kurallar: &[Kural]) {
 }
 
 /// Belirtilen JSON dosyasından kullanıcı kurallarını yükler. Dosya yoksa boş liste döner.
+/// Var ama okunamıyorsa hata döner.
 /// Dosyanın `(mtime, len)` imzası değişmediyse bellek içi önbellekten döner.
-pub fn yukle_yoldan(yol: &Path) -> Vec<Kural> {
-    let Some((mtime, len)) = dosya_imzasi(yol) else {
-        return Vec::new();
-    };
-    {
+pub fn yukle_yoldan(yol: &Path) -> Result<Vec<Kural>, String> {
+    if let Some((mtime, len)) = dosya_imzasi(yol) {
         let g = KURALLAR_ONBELLEK.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cm, cl, ref kurallar)) = *g {
             if cm == mtime && cl == len {
-                return kurallar.clone();
+                return Ok(kurallar.clone());
             }
         }
     }
     let _kilit = DOSYA_KILIDI.lock().unwrap_or_else(|e| e.into_inner());
-    let kurallar = yukle_kilitsiz(yol);
-    if let Some((m, l)) = dosya_imzasi(yol) {
-        let mut g = KURALLAR_ONBELLEK.lock().unwrap_or_else(|e| e.into_inner());
-        *g = Some((m, l, kurallar.clone()));
-    }
-    kurallar
+    let kurallar = yukle_kilitsiz(yol)?;
+    onbellek_guncelle(yol, &kurallar);
+    Ok(kurallar)
 }
 
-fn yukle_kilitsiz(yol: &Path) -> Vec<Kural> {
-    let Ok(icerik) = std::fs::read_to_string(yol) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<Kural>>(&icerik).unwrap_or_default()
+fn yukle_kilitsiz(yol: &Path) -> Result<Vec<Kural>, String> {
+    crate::dosya::json_liste(yol)
 }
 
 fn kaydet_kilitsiz(yol: &Path, kurallar: &[Kural]) -> Result<(), String> {
@@ -120,13 +112,13 @@ fn kaydet_kilitsiz(yol: &Path, kurallar: &[Kural]) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(kurallar)
         .map_err(|e| format!("Sözlük JSON oluşturulamadı: {e}"))?;
-    std::fs::write(yol, json).map_err(|e| format!("Sözlük dosyası yazılamadı: {e}"))
+    crate::dosya::atomik_yaz(yol, json).map_err(|e| format!("Sözlük dosyası yazılamadı: {e}"))
 }
 
 /// Kullanıcı kurallarını varsayılan `%LOCALAPPDATA%\Ajan\ses_sozluk.json` dosyasından okur
 /// ve yerleşik kurallarla birlikte metne uygular.
 pub fn duzelt(metin: &str) -> String {
-    let kullanici = dosya_yolu().map(|y| yukle_yoldan(&y)).unwrap_or_default();
+    let kullanici = dosya_yolu().and_then(|y| yukle_yoldan(&y).ok()).unwrap_or_default();
     duzelt_kurallarla(metin, &kullanici)
 }
 
@@ -263,7 +255,12 @@ fn ekle_isle(kalan: &str, yol: &Path) -> String {
     };
 
     let _kilit = DOSYA_KILIDI.lock().unwrap_or_else(|e| e.into_inner());
-    let mut kurallar = yukle_kilitsiz(yol);
+    // Baska surec de ayni dosyaya yazabilir.
+    let _surec = crate::dosya::kilitle(yol);
+    let mut kurallar = match yukle_kilitsiz(yol) {
+        Ok(k) => k,
+        Err(e) => return e,
+    };
     let hedef = tr_kucuk(yanlis);
     let guncellendi = if let Some(mevcut) = kurallar.iter_mut().find(|k| tr_kucuk(&k.yanlis) == hedef) {
         mevcut.yanlis = yanlis.to_string();
@@ -293,7 +290,12 @@ fn sil_isle(kalan: &str, yol: &Path) -> String {
     }
 
     let _kilit = DOSYA_KILIDI.lock().unwrap_or_else(|e| e.into_inner());
-    let mut kurallar = yukle_kilitsiz(yol);
+    // Baska surec de ayni dosyaya yazabilir.
+    let _surec = crate::dosya::kilitle(yol);
+    let mut kurallar = match yukle_kilitsiz(yol) {
+        Ok(k) => k,
+        Err(e) => return e,
+    };
     let hedef = tr_kucuk(yanlis);
     let once = kurallar.len();
     kurallar.retain(|k| tr_kucuk(&k.yanlis) != hedef);
@@ -310,7 +312,10 @@ fn sil_isle(kalan: &str, yol: &Path) -> String {
 }
 
 fn listele_metni(yol: &Path) -> String {
-    let kurallar = yukle_yoldan(yol);
+    let kurallar = match yukle_yoldan(yol) {
+        Ok(k) => k,
+        Err(e) => return e,
+    };
     let mut out = String::new();
     if kurallar.is_empty() {
         out.push_str("Kayıtlı kullanıcı sözlük kuralı yok.\n");
@@ -368,6 +373,37 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn okunamayan_sozlugun_ustune_yazilmaz() {
+        let yol = gecici_dosya("kilitli");
+        assert!(komut_isle_yolla("ekle disko = Discord", &yol).contains("eklendi"));
+        let once = std::fs::read(&yol).unwrap();
+        let tutan = crate::dosya::testler::okunamaz_yap(&yol);
+        assert!(komut_isle_yolla("ekle kod = Code", &yol).contains("okunamadı"));
+        assert!(komut_isle_yolla("sil disko", &yol).contains("okunamadı"));
+        drop(tutan);
+        assert_eq!(std::fs::read(&yol).unwrap(), once);
+        let _ = std::fs::remove_dir_all(yol.parent().unwrap());
+    }
+
+    /// Baska surec, surecler arasi dosya kilidiyle temsil edilir.
+    #[test]
+    fn baska_surecin_ekledigi_kural_kaybolmaz() {
+        let yol = gecici_dosya("surec");
+        let kilit = crate::dosya::kilitle(&yol).unwrap();
+        std::thread::scope(|s| {
+            let is = s.spawn(|| komut_isle_yolla("ekle kod = Code", &yol));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            assert!(!is.is_finished(), "kilit beklenmedi");
+            kaydet_kilitsiz(&yol, &[Kural { yanlis: "disko".into(), dogru: "Discord".into() }]).unwrap();
+            drop(kilit);
+            assert!(is.join().unwrap().contains("eklendi"));
+        });
+        assert_eq!(yukle_kilitsiz(&yol).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(yol.parent().unwrap());
+    }
+
+    #[test]
     fn kullanici_crud_gecici_klasorde_calisir() {
         let yol = gecici_dosya("crud");
 
@@ -388,7 +424,7 @@ mod tests {
         assert!(guncel.contains("güncellendi"));
 
         // Listeleme ve kalıcılık doğrulaması
-        let kurallar = yukle_yoldan(&yol);
+        let kurallar = yukle_yoldan(&yol).unwrap();
         assert_eq!(kurallar.len(), 2);
         let liste = komut_isle_yolla("", &yol);
         assert!(liste.contains("Discord App"));
@@ -402,13 +438,13 @@ mod tests {
 
         // Kullanıcı kuralı yerleşik kuralı geçersiz kılabilir
         let _ = komut_isle_yolla("ekle dayot = ÖzelRiot", &yol);
-        let kurallar = yukle_yoldan(&yol);
+        let kurallar = yukle_yoldan(&yol).unwrap();
         assert_eq!(duzelt_kurallarla("Dayot aç", &kurallar), "ÖzelRiot aç");
 
         // Silme (büyük/küçük harf duyarsız)
         let sil = komut_isle_yolla("sil DİSKO", &yol);
         assert!(sil.contains("silindi"));
-        assert_eq!(yukle_yoldan(&yol).len(), 2);
+        assert_eq!(yukle_yoldan(&yol).unwrap().len(), 2);
 
         let sil_yok = komut_isle_yolla("sil olmayan", &yol);
         assert!(sil_yok.contains("bulunamadı"));

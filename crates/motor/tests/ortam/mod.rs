@@ -12,6 +12,7 @@ pub struct World {
     pub front: Option<isize>,
     pub elements: Vec<Element>,
     pub focused: Option<Element>,
+    pub doc_url: Option<(isize, String)>,
     pub hash: u64,
     pub size: (u32, u32),
     /// Gonderilen her sey.
@@ -31,6 +32,11 @@ pub struct World {
     pub panic_on_send: bool,
     /// Her yakalamada ozet degissin (animasyon).
     pub animate: bool,
+    /// Her yakalamada cagrilir: zamana bagli ekran degisimi.
+    pub on_capture: Option<Hook>,
+    pub capture_error: Option<Error>,
+    /// Donmus pencere: yakalama bu kadar surer.
+    pub capture_delay: Duration,
     /// windows() listesinde olmayan ust pencere (menu, gorev cubugu) ve ogesi.
     pub over: Option<(WindowInfo, Element)>,
     /// Bu pencere hedefe ait sayilir.
@@ -82,6 +88,7 @@ impl World {
                 element(4, "field", "Eski", 130, &[ElementAct::Focus]),
             ],
             focused: Some(element(3, "field", "Ad", 90, &[])),
+            doc_url: None,
             hash: 100,
             size: (1000, 800),
             sent: vec![],
@@ -98,6 +105,9 @@ impl World {
             act_error: None,
             panic_on_send: false,
             animate: false,
+            on_capture: None,
+            capture_error: None,
+            capture_delay: Duration::ZERO,
             over: None,
             owned: None,
             no_hit: false,
@@ -134,8 +144,16 @@ impl Fake {
 
 impl Screen for Fake {
     fn capture(&self, t: &Target, max_edge: u32) -> Result<Frame> {
+        std::thread::sleep(self.with(|w| w.capture_delay));
         self.with(|w| {
             w.captured.push(t.clone());
+            if let Some(mut h) = w.on_capture.take() {
+                h(w);
+                w.on_capture = Some(h);
+            }
+            if let Some(e) = &w.capture_error {
+                return Err(e.clone());
+            }
             if w.animate {
                 w.hash += 1;
             }
@@ -161,6 +179,10 @@ impl Input for Fake {
     fn type_text(&self, stop: &StopToken, t: &str) -> Result<()> {
         stop.check()?;
         self.send(format!("yaz {t}"))
+    }
+    fn type_secret(&self, stop: &StopToken, t: &str) -> Result<()> {
+        stop.check()?;
+        self.send(format!("gizli {t}"))
     }
     fn key(&self, stop: &StopToken, c: &str) -> Result<()> {
         stop.check()?;
@@ -209,6 +231,9 @@ impl Elements for Fake {
     }
     fn focused(&self) -> Result<Option<Element>> {
         Ok(self.with(|w| w.focused.clone()))
+    }
+    fn focused_document_url(&self) -> Result<Option<(isize, String)>> {
+        Ok(self.with(|w| w.doc_url.clone()))
     }
     fn act(&self, stop: &StopToken, e: &Element, a: ElementAct, t: Option<&str>) -> Result<()> {
         stop.check()?;
@@ -271,7 +296,9 @@ pub fn risk(a: &Action, c: &RiskContext) -> Risk {
     let name = c.element.map_or("", |e| e.name.as_str());
     let pass = c.element.is_some_and(|e| e.password) || c.focused.is_some_and(|e| e.password);
     match a {
-        _ if pass => Risk::Block("parola".into()),
+        _ if pass && !matches!(a, Action::Key { combo } if matches!(combo.as_str(), "enter" | "tab")) => {
+            Risk::Block("parola".into())
+        }
         _ if name == "Sil" => Risk::Block("silme".into()),
         _ if c.window.is_some_and(|w| w.title == "Tehlikeli") => Risk::Block("pencere".into()),
         Action::Key { combo } if combo == "enter" && c.focused.is_some_and(|f| f.name == "Sohbet") => {

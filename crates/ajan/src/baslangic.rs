@@ -1,15 +1,8 @@
 //! Windows acilisinda sessiz otomatik baslatma (`/baslangic`, `/baslangic ac`, `/baslangic kapat`).
 //! `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Ajan.lnk` kisayolunu
-//! gizli PowerShell (`CREATE_NO_WINDOW`) uzerinden `WScript.Shell` COM nesnesiyle yonetir.
+//! `IShellLinkW` ile (`kisayol.rs`) yonetir.
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use std::process::Command;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const KISAYOL_ADI: &str = "Ajan.lnk";
 
@@ -54,29 +47,6 @@ fn kisayol_yolu() -> Result<PathBuf, String> {
     }
 }
 
-/// PowerShell tek tirnakli dizgileri icin kacis uygular.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn ps_tek_tirnak(deger: &str) -> String {
-    deger.replace('\'', "''")
-}
-
-/// `WScript.Shell` COM ile kisayol olusturan PowerShell betigini uretir.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn kisayol_betigi(kisayol: &Path, hedef_exe: &Path, calisma_dizini: &Path) -> String {
-    let k = ps_tek_tirnak(&kisayol.to_string_lossy());
-    let h = ps_tek_tirnak(&hedef_exe.to_string_lossy());
-    let d = ps_tek_tirnak(&calisma_dizini.to_string_lossy());
-    format!(
-        "$ErrorActionPreference = 'Stop'; \
-         $ws = New-Object -ComObject WScript.Shell; \
-         $s = $ws.CreateShortcut('{k}'); \
-         $s.TargetPath = '{h}'; \
-         $s.WorkingDirectory = '{d}'; \
-         $s.Description = 'Ajan - Windows baslangic kisayolu'; \
-         $s.Save()"
-    )
-}
-
 /// Otomatik baslatmanin acik olup olmadigini doner.
 #[allow(dead_code)]
 pub fn acik_mi() -> bool {
@@ -99,32 +69,8 @@ pub fn ac() -> Result<String, String> {
             .parent()
             .ok_or_else(|| "Ajan çalışma dizini belirlenemedi.".to_string())?;
 
-        let betik = kisayol_betigi(&kisayol, &exe, calisma_dizini);
-
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &betik,
-        ]);
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        let cikti = cmd
-            .output()
-            .map_err(|e| format!("PowerShell başlatılamadı: {e}"))?;
-
-        if !cikti.status.success() {
-            let hata = String::from_utf8_lossy(&cikti.stderr).trim().to_string();
-            let detay = if hata.is_empty() {
-                format!("çıkış kodu {:?}", cikti.status.code())
-            } else {
-                hata
-            };
-            return Err(format!("Başlangıç kısayolu oluşturulamadı: {detay}"));
-        }
+        crate::kisayol::olustur(&kisayol, &exe, calisma_dizini, Some("Ajan - Windows baslangic kisayolu"))
+            .map_err(|e| format!("Başlangıç kısayolu oluşturulamadı: {e}"))?;
 
         Ok(format!(
             "Windows başlangıçta otomatik başlatma açıldı.\nKısayol: `{}`",
@@ -269,20 +215,6 @@ mod tests {
                 "Ajan.lnk"
             ]
         );
-    }
-
-    #[test]
-    fn ps_betigi_tirnak_kacisi_ve_alanlari_icerir() {
-        let lnk = Path::new(r"C:\Users\O'Connor\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Ajan.lnk");
-        let exe = Path::new(r"C:\Ajan\target\release\ajan.exe");
-        let dir = Path::new(r"C:\Ajan\target\release");
-        let betik = kisayol_betigi(lnk, exe, dir);
-
-        assert!(betik.contains("New-Object -ComObject WScript.Shell"));
-        assert!(betik.contains("CreateShortcut('C:\\Users\\O''Connor\\"));
-        assert!(betik.contains("$s.TargetPath = 'C:\\Ajan\\target\\release\\ajan.exe'"));
-        assert!(betik.contains("$s.WorkingDirectory = 'C:\\Ajan\\target\\release'"));
-        assert!(betik.contains("$s.Save()"));
     }
 
     #[test]

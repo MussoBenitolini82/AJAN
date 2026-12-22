@@ -427,11 +427,8 @@ fn dugum(e: &IUIAutomationElement, ust: Option<usize>) -> Dugum {
 /// Etkilesimli alt oge tasimayan saf yaprak UIA turleri.
 fn yaprak_tur(tur: i32) -> bool {
     let t = UIA_CONTROLTYPE_ID(tur);
-    t == UIA_TextControlTypeId
-        || t == UIA_ImageControlTypeId
-        || t == UIA_SeparatorControlTypeId
-        || t == UIA_ThumbControlTypeId
-        || t == UIA_ProgressBarControlTypeId
+    // Text ve Image yaprak degildir: web basliklari ve resim baglantilari altinda link tasir.
+    t == UIA_SeparatorControlTypeId || t == UIA_ThumbControlTypeId || t == UIA_ProgressBarControlTypeId
 }
 
 /// Bos alanli, odaksiz, parolasiz ve etkilesimsiz saf yaprak dugum listeye hic eklenmez.
@@ -440,10 +437,7 @@ fn atlanir_yaprak(d: &Dugum) -> bool {
     !d.parola
         && !d.odakli
         && d.rect.is_empty()
-        && (t == UIA_TextControlTypeId
-            || t == UIA_ImageControlTypeId
-            || t == UIA_SeparatorControlTypeId
-            || t == UIA_ThumbControlTypeId)
+        && (t == UIA_SeparatorControlTypeId || t == UIA_ThumbControlTypeId)
         && !d.invoke
         && !d.toggle
         && !d.select
@@ -456,7 +450,14 @@ fn inilir(d: &Dugum, derin: usize) -> bool {
     !d.parola
         && derin < EN_DERIN
         && !yaprak_tur(d.tip)
-        && d.acilir != Some(ExpandCollapseState_Collapsed.0)
+        && !(d.acilir == Some(ExpandCollapseState_Collapsed.0) && kapaliyken_bos(d.tip))
+}
+
+/// Kapali menu ve agac dalinin alti gorunmez. Kapali acilir kutu ve bolunmus dugme ise
+/// yazi alanini ve dugmelerini gostermeyi surdurur.
+fn kapaliyken_bos(tur: i32) -> bool {
+    let t = UIA_CONTROLTYPE_ID(tur);
+    t == UIA_MenuItemControlTypeId || t == UIA_TreeItemControlTypeId
 }
 
 /// Yerel onbellekte gezer; parola, saf yaprak ve kapali alt agaclara inmez.
@@ -546,10 +547,10 @@ impl Elements for UiaElements {
     fn list(&self, window: &WindowInfo, limit: usize, budget: Duration) -> Result<Vec<Element>> {
         self.kendi_degil(window.pid)?;
         // Sonucun cagirana yetismesi icin ic sure biraz daha kisa.
-        let son = Instant::now() + budget.mul_f32(0.9);
+        let ic_sure = budget.mul_f32(0.9);
         let ilk = self.kaydet(window);
         let w = window.clone();
-        self.havuz.calistir(budget, move |b, _| b.listele(&w, limit, son, ilk))
+        self.havuz.calistir(budget, move |b, _| b.listele(&w, limit, Instant::now() + ic_sure, ilk))
     }
 
     fn refind(&self, element: &Element) -> Result<Element> {
@@ -593,6 +594,35 @@ impl Elements for UiaElements {
                 return Err(Error::Stale("ondeki pencere degisti".into()));
             }
             b.tek_oge(w.hwnd, w.rect, e)
+        })
+    }
+
+    fn focused_document_url(&self) -> Result<Option<(isize, String)>> {
+        let Some(w) = on_pencere() else { return Ok(None) };
+        self.kendi_degil(w.pid)?;
+        self.havuz.calistir(TEK_OGE, move |b, _| {
+            b.sure(TEK_OGE);
+            let e = unsafe { b.uia.GetFocusedElementBuildCache(&b.tek) }.map_err(hata)?;
+            if on_pencere().is_none_or(|o| o.hwnd != w.hwnd) {
+                return Err(Error::Stale("ondeki pencere degisti".into()));
+            }
+            let Ok(gezgin) = (unsafe { b.uia.ControlViewWalker() }) else { return Ok(None) };
+            let mut cur = e;
+            for _ in 0..48 {
+                if unsafe { cur.CachedControlType() }.is_ok_and(|t| t == UIA_DocumentControlTypeId) {
+                    let url = unsafe { cur.GetCurrentPropertyValue(UIA_ValueValuePropertyId) }
+                        .ok()
+                        .and_then(|v| BSTR::try_from(&v).ok())
+                        .map(|s| s.to_string().trim().chars().take(2048).collect::<String>())
+                        .filter(|s| !s.is_empty());
+                    return Ok(url.map(|s| (w.hwnd, s)));
+                }
+                let Ok(ust) = (unsafe { gezgin.GetParentElementBuildCache(&cur, &b.tek) }) else {
+                    break;
+                };
+                cur = ust;
+            }
+            Ok(None)
         })
     }
 
@@ -651,7 +681,8 @@ mod tests {
         let (u, t) = (UiaElements::new(), StopToken::new());
         assert!(matches!(u.act(&t, &o, ElementAct::Invoke, None), Err(Error::Stale(_))));
         assert!(matches!(u.refind(&o), Err(Error::Stale(_))));
-        assert!(matches!(u.list(&w, 5, TEK_OGE), Err(Error::Stale(_)))); // boyle pencere yok
+        let r = u.list(&w, 5, Duration::from_secs(10)); // boyle pencere yok; sure olculmez
+        assert!(matches!(r, Err(Error::Stale(_))), "{r:?}");
         t.stop();
         assert_eq!(u.act(&t, &o, ElementAct::Invoke, None), Err(Error::Stopped));
     }
@@ -676,8 +707,6 @@ mod tests {
     #[test]
     fn yaprak_tur_ve_budama_mantigi() {
         for yaprak in [
-            UIA_TextControlTypeId.0,
-            UIA_ImageControlTypeId.0,
             UIA_SeparatorControlTypeId.0,
             UIA_ThumbControlTypeId.0,
             UIA_ProgressBarControlTypeId.0,
@@ -695,6 +724,8 @@ mod tests {
             UIA_ListItemControlTypeId.0,
             UIA_EditControlTypeId.0,
             UIA_ComboBoxControlTypeId.0,
+            UIA_TextControlTypeId.0,
+            UIA_ImageControlTypeId.0,
         ] {
             assert!(!yaprak_tur(kap), "yaprak olmamali: {kap}");
         }
@@ -703,11 +734,16 @@ mod tests {
         assert!(inilir(&kap_dugum, 0));
         assert!(!inilir(&kap_dugum, EN_DERIN));
         assert!(!inilir(&Dugum { parola: true, ..kap_dugum.clone() }, 0));
-        assert!(!inilir(&Dugum { acilir: Some(ExpandCollapseState_Collapsed.0), ..kap_dugum.clone() }, 0));
+        let kapali = |tip: i32| Dugum { tip, acilir: Some(ExpandCollapseState_Collapsed.0), ..Default::default() };
+        assert!(inilir(&kapali(UIA_ComboBoxControlTypeId.0), 0), "kapali kutunun yazi alani gorunur kalir");
+        assert!(inilir(&kapali(UIA_SplitButtonControlTypeId.0), 0));
+        assert!(!inilir(&kapali(UIA_MenuItemControlTypeId.0), 0));
+        assert!(!inilir(&kapali(UIA_TreeItemControlTypeId.0), 0));
         assert!(inilir(&Dugum { acilir: Some(ExpandCollapseState_Expanded.0), ..kap_dugum.clone() }, 0));
-        assert!(!inilir(&Dugum { tip: UIA_TextControlTypeId.0, ..Default::default() }, 0));
+        assert!(inilir(&Dugum { tip: UIA_TextControlTypeId.0, ..Default::default() }, 0));
+        assert!(!atlanir_yaprak(&Dugum { tip: UIA_TextControlTypeId.0, ..Default::default() }));
 
-        let bos_metin = Dugum { tip: UIA_TextControlTypeId.0, ..Default::default() };
+        let bos_metin = Dugum { tip: UIA_SeparatorControlTypeId.0, ..Default::default() };
         assert!(atlanir_yaprak(&bos_metin));
         assert!(!atlanir_yaprak(&Dugum { parola: true, ..bos_metin.clone() }));
         assert!(!atlanir_yaprak(&Dugum { odakli: true, ..bos_metin.clone() }));

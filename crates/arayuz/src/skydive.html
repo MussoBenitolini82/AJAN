@@ -2,6 +2,7 @@
 <html lang="tr" data-theme="dark">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-AJAN_NONCE'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
   :root {
@@ -762,7 +763,7 @@
   </div>
 </div>
 
-<script>
+<script nonce="AJAN_NONCE">
 const post = (obj) => window.ipc && window.ipc.postMessage(JSON.stringify(obj));
 const $ = (id) => document.getElementById(id);
 
@@ -823,6 +824,19 @@ const SLASH_CMDS = [
   { cmd: "/gor ", desc: "Ekranı yerel Vision ile yorumla", fill: true },
   { cmd: "/kirp ", desc: "Ekran bölgesi kırpıp yerel Vision'a sor", fill: true },
   { cmd: "/dosya ", desc: "PDF/görsel/kod dosyasını analiz et", fill: true },
+  { cmd: "/ciz ", desc: "SolidWorks'te ölçüyle parça çiz (ör. 100x60x10 plaka, köşeler R5)", fill: true },
+  { cmd: "/ders", desc: "Bilgisayarda çalan dersi yazıya dök (başlat)" },
+  { cmd: "/ders bitir", desc: "Ders dinlemeyi bitir, zaman damgalı not çıkar" },
+  { cmd: "/bekle ", desc: "Bitince haber ver/uyut (ör. /bekle indirme bitince uyut)", fill: true },
+  { cmd: "/kasa ", desc: "Beyin kasandaki notlara sor, kaynağıyla cevap al", fill: true },
+  { cmd: "/sabah", desc: "Yaklaşan sınavlar, bugünkü hatırlatıcılar ve yarım işler" },
+  { cmd: "/calis ", desc: "Dersin adını yaz, dosyasını bulup soru sorsun (ör. /calis lineer 10 | tekrar | baska | bitir)", fill: true },
+  { cmd: "/duzelt ", desc: "Seçili yazıyı düzelt ya da yeniden yaz (ör. daha kibar)", fill: true },
+  { cmd: "/ogret", desc: "İşi sen göster, Ajan öğrensin (bitir <ad> | liste | yap <ad>)" },
+  { cmd: "/zamanla ", desc: "İşi zamana bağla (ör. her cuma 18:00 indirilenleri düzenle)", fill: true },
+  { cmd: "/toplu ", desc: "Çok dosyada iş: pdf | ad | tasi | kopyala | resim | geri", fill: true },
+  { cmd: "/tablo", desc: "Ekrandaki tabloyu ya da faturayı Excel'e aktar (kirp: bölge seç)" },
+  { cmd: "/bakim", desc: "Bilgisayar neden yavaş (disk C: | temizle)" },
   { cmd: "/rehber ", desc: "Adım adım etkileşimli rehber başlat", fill: true },
   { cmd: "/sonraki", desc: "Aktif rehberde sonraki adıma geç" },
   { cmd: "/duzenle ", desc: "Klasörü türlere göre düzenle (onizle | geri-al)", fill: true },
@@ -859,9 +873,10 @@ const SLASH_CMDS = [
   { cmd: "/dur", desc: "Çalışan görevi durdur" },
 ];
 
-// Hafif, guvenli Markdown -> HTML (XSS korumali)
+// Hafif, guvenli Markdown -> HTML (XSS korumali). Tirnaklar da kacar: metin data-path icine girer.
 function renderMd(raw) {
-  const esc = raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const esc = raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   let html = esc
     .replace(/`([A-Za-z]:\\[^`]+)`/g, '<button class="file-link" type="button" data-path="$1" title="Açmak için tıkla">$1</button>')
     .replace(/`([^`]+)`/g, "<code>$1</code>")
@@ -1020,7 +1035,11 @@ function updateSlashMenu() {
   matches.slice(0, 5).forEach((c, idx) => {
     const row = document.createElement("div");
     row.className = "sitem" + (idx === 0 ? " sel" : "");
-    row.innerHTML = `<code>${c.cmd}</code><span>${c.desc}</span>`;
+    const cmd = document.createElement("code");
+    cmd.textContent = c.cmd;
+    const desc = document.createElement("span");
+    desc.textContent = c.desc;
+    row.append(cmd, desc);
     row.onclick = () => {
       $("cmd").value = c.cmd;
       if (c.fill) { menu.classList.remove("open"); $("cmd").focus(); updateMainBtn(); }
@@ -1121,7 +1140,12 @@ function sendText(v) {
   if (low === "/sohbet") { $("cmd").value = ""; post({ type: "chat_toggle" }); updateMainBtn(); return; }
   if (low === "/ayarlar") { $("cmd").value = ""; setTab("settings"); updateMainBtn(); return; }
   if (low === "/gecmis" || low === "/geçmiş") { $("cmd").value = ""; setTab("history"); updateMainBtn(); return; }
-  if (low === "/tema") { $("cmd").value = ""; post({ type: "toggle_theme" }); updateMainBtn(); return; }
+  if (low === "/tema" || low === "/tema koyu" || low === "/tema acik") {
+    $("cmd").value = "";
+    if (low === "/tema" || (low === "/tema koyu") !== !!state.dark) post({ type: "toggle_theme" });
+    updateMainBtn();
+    return;
+  }
   if (low === "/pano") { $("cmd").value = ""; clipAction = "özetle"; post({ type: "read_clipboard" }); updateMainBtn(); return; }
   if (low === "/dur") { $("cmd").value = ""; post({ type: "stop" }); updateMainBtn(); return; }
   if (low === "/temizle") {
@@ -1372,6 +1396,16 @@ window.ajanHistory = function(items) {
   });
 };
 
+// Normal cumleyle istenen sayfa komutu; yazilmakta olan metin korunur.
+const SAYFA_KOMUTLARI = ["/goster", "/yap", "/sohbet", "/ayarlar", "/gecmis", "/tema", "/tema koyu", "/tema acik", "/pano", "/temizle"];
+window.ajanKomut = function(k) {
+  if (!SAYFA_KOMUTLARI.includes(k)) return;
+  cancelPendingStatus();
+  const taslak = $("cmd").value;
+  sendText(k);
+  $("cmd").value = taslak;
+  updateMainBtn();
+};
 window.ajanClipboard = function(text) {
   const t = (text || "").trim();
   if (!t) { addMsg("ai", "Panoda metin yok."); return; }

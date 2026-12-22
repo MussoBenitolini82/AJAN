@@ -69,17 +69,29 @@ pub enum GuardState { Ready, Paused, Stopped }
 
 /// Durdurma bilgisi. Kancalar yazar; girdi gonderen her adim once `check` cagirir.
 #[derive(Debug, Clone, Default)]
-pub struct StopToken { state: Arc<AtomicU8>, epoch: Arc<AtomicU64> }
+pub struct StopToken {
+    state: Arc<AtomicU8>, epoch: Arc<AtomicU64>,
+    /// Alt gorev belirteci: ustteki durma/duraklama bunda da gorunur, bunun durmasi ustu etkilemez.
+    ust: Option<Arc<StopToken>>,
+}
 impl StopToken {
     pub fn new() -> Self { Self::default() }
+    /// Tek bir gorevi, butun ajani durdurmadan kesebilmek icin.
+    pub fn alt(&self) -> Self { StopToken { ust: Some(Arc::new(self.clone())), ..Self::default() } }
     pub fn state(&self) -> GuardState {
-        match self.state.load(Ordering::SeqCst) { 0 => GuardState::Ready, 1 => GuardState::Paused, _ => GuardState::Stopped }
+        let ust = self.ust.as_ref().map_or(GuardState::Ready, |u| u.state());
+        match (self.state.load(Ordering::SeqCst), ust) {
+            (0, u) => u,
+            (1, GuardState::Stopped) => GuardState::Stopped,
+            (1, _) => GuardState::Paused,
+            _ => GuardState::Stopped,
+        }
     }
     pub fn check(&self) -> Result<()> {
         match self.state() { GuardState::Ready => Ok(()), GuardState::Paused => Err(Error::Paused), GuardState::Stopped => Err(Error::Stopped) }
     }
     /// Her durma/duraklamada artar: yarim kalan is, durum duzelse de surmesin diye karsilastirilir.
-    pub fn epoch(&self) -> u64 { self.epoch.load(Ordering::SeqCst) }
+    pub fn epoch(&self) -> u64 { self.epoch.load(Ordering::SeqCst) + self.ust.as_ref().map_or(0, |u| u.epoch()) }
     pub fn pause(&self) {
         if self.state.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() { self.epoch.fetch_add(1, Ordering::SeqCst); }
     }
@@ -169,12 +181,22 @@ pub struct RiskContext<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmRequest { pub title: String, pub detail: String, pub needs_click: bool }
 
+/// Uzun kenari `max_edge`'e sigdiran boy; kucuk goruntu buyutulmez. Goruntulu ve goruntusuz bakis ayni olcegi kullanir.
+pub fn sigdir(w: usize, h: usize, max_edge: usize) -> (usize, usize) {
+    let long = w.max(h);
+    if long <= max_edge {
+        return (w, h);
+    }
+    let f = |v: usize| ((v * max_edge + long / 2) / long).max(1);
+    (f(w), f(h))
+}
+
 pub trait Screen: Send + Sync {
     /// Uzun kenar `max_edge`'i gecmez. Window hedefinde yalniz o pencere; baska pencere icerigi asla sizmaz.
     fn capture(&self, target: &Target, max_edge: u32) -> Result<Frame>;
     /// Yalnizca bolge ve piksel ozetini (hash) dondurur; kucultme ve JPEG kodlama yapmaz.
     fn capture_hash(&self, target: &Target) -> Result<Option<(Rect, u64)>> {
-        Ok(self.capture(target, 64).ok().map(|f| (f.region, f.hash)))
+        self.capture(target, 64).map(|f| Some((f.region, f.hash)))
     }
     fn monitors(&self) -> Result<Vec<Rect>>;
 }
@@ -182,6 +204,10 @@ pub trait Screen: Send + Sync {
 pub trait Input: Send + Sync {
     fn click(&self, stop: &StopToken, x: i32, y: i32, button: Button, count: u8) -> Result<()>;
     fn type_text(&self, stop: &StopToken, text: &str) -> Result<()>;
+    /// Panoyu hic kullanmadan, yalnizca tus/karakter gondererek yazar (parola yolu icin).
+    fn type_secret(&self, stop: &StopToken, text: &str) -> Result<()> {
+        self.type_text(stop, text)
+    }
     fn key(&self, stop: &StopToken, combo: &str) -> Result<()>;
     fn scroll(&self, stop: &StopToken, dx: i32, dy: i32, at: Option<(i32, i32)>) -> Result<()>;
     fn drag(&self, stop: &StopToken, from: (i32, i32), to: (i32, i32)) -> Result<()>;
@@ -194,6 +220,10 @@ pub trait Elements: Send + Sync {
     fn refind(&self, element: &Element) -> Result<Element>;
     fn at_point(&self, x: i32, y: i32) -> Result<Option<Element>>;
     fn focused(&self) -> Result<Option<Element>>;
+    /// Odaktaki ogenin en yakin ust `Document` ogesinin Value adresi (tarayicida gecerli sayfa URL'i).
+    fn focused_document_url(&self) -> Result<Option<(isize, String)>> {
+        Ok(None)
+    }
     fn act(&self, stop: &StopToken, element: &Element, act: ElementAct, text: Option<&str>) -> Result<()>;
 }
 pub trait Desktop: Send + Sync {

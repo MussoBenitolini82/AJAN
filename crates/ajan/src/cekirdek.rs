@@ -34,12 +34,14 @@ pub struct Cekirdek {
     isler: Sender<(String, bool)>,
     havuz: Arc<model::Havuz>,
     _hatirlatici: crate::hatirlat::Hatirlatici,
+    _zamanlayici: Option<crate::zamanla::Zamanlayici>,
     _pano_izleyici: crate::panolar::PanoIzleyici,
     _dosya_izleyici: crate::hafiza::DosyaIzleyici,
     _guard: Arc<Guard>,
 }
 impl Cekirdek {
     /// Hem hizli (Sonnet) hem guclu (Opus) Claude oturumlarini ve Whisper modelini onceden isitir.
+    /// Ollama'nin yalniz sunucusu baslatilir; metin modeli VRAM'e ilk istekte yuklenir.
     pub fn isit(&self) {
         let (e1, h1) = (self.engine.clone(), self.havuz.clone());
         let _ = baslat("isit-kolay", move || h1.isit(&e1, Seviye::Kolay));
@@ -50,13 +52,15 @@ impl Cekirdek {
         });
         let s = self.ses.clone();
         let _ = baslat("isit-ses", move || s.onceden_yukle());
-        let _ = baslat("isit-ollama", move || {
+        let _ = baslat("ollama-sunucu", move || {
             let ayar = Ayarlar::yukle();
             if ayar.hibrit_yerel || ayar.saglayici.eq_ignore_ascii_case("ollama") || ayar.saglayici.eq_ignore_ascii_case("hibrit") {
-                crate::api::ollama_isit(&ayar);
+                crate::api::ollama_baslat_gerekirse(&ayar);
             }
         });
         let _ = baslat("temizlik", crate::temizlik::baslangic_temizligi);
+        let (e, ui) = (Arc::downgrade(&self.engine), self.ui.clone());
+        let _ = baslat("sabah", move || sabah_bekle(&e, &ui));
     }
 
     /// API'siz eller serbest surekli dinleme (sohbet) modunu baslatir.
@@ -67,7 +71,7 @@ impl Cekirdek {
 impl Drop for Cekirdek {
     fn drop(&mut self) {
         self.ses.sohbet_kapat(&self.ui);
-        self.havuz.kapat();
+        self.havuz.bitir();
         self.engine.release();
         self.ui.shutdown();
     }
@@ -99,7 +103,7 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
             physical: guard.physical(),
             on_event: Box::new(move |o| olay(o, &yer, &olay_stop, &olay_ses, &olay_mesgul, &olay_isler, &cik_tx)),
         },
-        UiConfig { mode: s.mode, autostart_args: "cubuk".into(), ..UiConfig::default() },
+        UiConfig { mode: s.mode, ..UiConfig::default() },
     )?;
 
     if let Some(ref k) = ayar.kisayol {
@@ -150,11 +154,15 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
     baslat("durum", move || durum_izle(&e, &u, &st, &sd, &hv))?;
     let (e, u, st, hv, ms) =
         (Arc::downgrade(&engine), ui.clone(), stop.clone(), havuz.clone(), mesgul.clone());
+    let secilen = is_tx.clone();
     baslat("cubuk", move || {
-        let mut c = Cubuk::new(u, st, ms, hv);
+        let mut c = Cubuk::new(u, st, ms, hv, secilen);
         for (metin, _sesli) in is_rx {
             let Some(e) = e.upgrade() else { return };
-            let cevap = c.yap(&e, &metin);
+            let mut cevap = c.yap(&e, &metin);
+            if let Some(s) = c.yeni_ayar_sorunu() {
+                cevap = if cevap.is_empty() { s } else { format!("{s}\n\n{cevap}") };
+            }
             // Is modele gittiyse sonucu gorev bildirir; cubuk simdi acilirsa tiklamalarin onune gecer.
             if c.mesgul.load(Ordering::SeqCst) {
                 c.ui.say(&cevap);
@@ -167,9 +175,16 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
     let _hatirlatici = crate::hatirlat::Hatirlatici::baslat(Arc::new(move |msj| {
         hatirlat_ui.notify(msj);
     }));
+    // Tek komutluk surecler zamanlanmis isi ustlenip yarida birakmasin.
+    let _zamanlayici = crate::kilit::masaustu_mu().then(|| {
+        let gonder = Mutex::new(is_tx.clone());
+        crate::zamanla::Zamanlayici::baslat(Arc::new(move |is| {
+            let _ = kilit(&gonder).send((format!("{ZAMANLI} {}", is.komut), false));
+        }))
+    });
     let _pano_izleyici = crate::panolar::PanoIzleyici::baslat();
     let _dosya_izleyici = crate::hafiza::DosyaIzleyici::baslat(ayar.clone());
-    Ok(Cekirdek { engine, ui, cikis, stop, ses, mesgul, isler: is_tx, havuz, _hatirlatici, _pano_izleyici, _dosya_izleyici, _guard: guard })
+    Ok(Cekirdek { engine, ui, cikis, stop, ses, mesgul, isler: is_tx, havuz, _hatirlatici, _zamanlayici, _pano_izleyici, _dosya_izleyici, _guard: guard })
 }
 
 /// Yaniti stderr'e yazar; icerik yazilmaz.
@@ -213,7 +228,9 @@ fn olay(
     let Some((engine, ui)) = yer.get() else { return };
     match o {
         UiEvent::Command(t) => {
-            if crate::sesli::dur_komutu_mu(&t) {
+            // Is yokken yazilan "kes" secimi keser (Ctrl+X).
+            let kes = crate::sesli::kes_mi(&t) && !mesgul.load(Ordering::SeqCst);
+            if crate::sesli::dur_komutu_mu(&t) && !kes {
                 stop.stop();
                 ses.sus();
                 ui.notify("Durduruldu.");
@@ -244,6 +261,21 @@ fn olay(
             stop.stop();
             let _ = cikis.send(());
         }
+    }
+}
+
+/// Sabah ozetini gunde bir kez, kullanici bilgisayar basindayken gosterir.
+fn sabah_bekle(engine: &Weak<Engine>, ui: &Ui) {
+    std::thread::sleep(Duration::from_secs(8));
+    while engine.strong_count() > 0 {
+        if crate::bekle::kullanici_bosta().is_some_and(|b| b < Duration::from_secs(60)) {
+            let a = Ayarlar::yukle();
+            let kasa = crate::kasa::kasa_koku(a.kasa_klasoru.as_deref()).ok();
+            if let Some(m) = crate::sabah::acilista_goster(a.sabah_ozeti, kasa.as_deref(), crate::hatirlat::listele) {
+                ui.notify(&m);
+            }
+        }
+        std::thread::sleep(Duration::from_secs(60));
     }
 }
 
@@ -280,6 +312,19 @@ fn durum_izle(engine: &Weak<Engine>, ui: &Ui, stop: &StopToken, ses: &Ses, havuz
     }
 }
 
+type Sor<'a> = &'a dyn Fn(&str) -> std::result::Result<String, String>;
+
+/// Acik sinav sorusu varken yazilan sey cevap degil komut mu ("chrome'u ac", "muzigi durdur")?
+fn komut_gibi(m: &str) -> bool {
+    model::onek(m).is_some()
+        || crate::aninda::sinifla(m).is_some()
+        || m.split_whitespace().count() > 1 && Parser::new().parse(m, 0) != Parsed::NotInstant
+}
+
+/// Zamanlayicidan gelen isin basligi: acik sinav sorusunun cevabi sayilmaz, suren isi kesmez.
+const ZAMANLI: &str = "/zamanli";
+const ZAMANLI_BEKLEME: Duration = Duration::from_secs(20 * 60);
+
 struct Cubuk {
     ui: Ui,
     stop: StopToken,
@@ -294,19 +339,36 @@ struct Cubuk {
     yarim: Arc<Mutex<Option<(String, Instant)>>>,
     /// Modelde suren gorev var.
     mesgul: Arc<AtomicBool>,
+    /// Suren gorevin belirteci; yeni istek gelince yalniz o gorev kesilir.
+    gorev: StopToken,
+    /// Islenen komutun metni (gecmis kaydi icin).
+    istek: String,
+    /// Islenen is zamanlayicidan geldi: acik soruya cevap sayilmaz, kendisi de soru birakmaz.
+    zamanlanmis: bool,
     havuz: Arc<model::Havuz>,
+    /// Modelin sectigi ozellik buradan, yazilmis gibi ayni siraya girer.
+    isler: Sender<(String, bool)>,
     /// Son `/ara` sonuclarinin dosya yollari (`/ac 1` ile acmak icin).
     son_arama: Arc<Mutex<Vec<String>>>,
     /// Cok turlu sohbet hafizasi (son 8 tur).
     sohbet: Arc<Mutex<crate::sohbet::Sohbet>>,
     /// Adim adim etkilesimli rehber oturumu.
     rehber: crate::rehber::RehberYonetici,
+    calis: crate::calis::Calis,
+    ders: crate::ders::Ders,
+    bekle: crate::bekle::Bekle,
+    ogret: crate::ogret::Ogret,
+    /// Son soylenen ayar dosyasi sorunu; ayni sorun her komutta yinelenmez.
+    ayar_sorunu: Option<String>,
 }
 
 impl Cubuk {
-    fn new(ui: Ui, stop: StopToken, mesgul: Arc<AtomicBool>, havuz: Arc<model::Havuz>) -> Self {
+    fn new(ui: Ui, stop: StopToken, mesgul: Arc<AtomicBool>, havuz: Arc<model::Havuz>, isler: Sender<(String, bool)>) -> Self {
         Cubuk {
             ui,
+            gorev: stop.alt(),
+            istek: String::new(),
+            zamanlanmis: false,
             stop,
             desktop: WinDesktop::new(),
             parser: Parser::new(),
@@ -316,15 +378,193 @@ impl Cubuk {
             yarim: Arc::default(),
             mesgul,
             havuz,
+            isler,
             son_arama: Arc::default(),
             sohbet: Arc::new(Mutex::new(crate::sohbet::Sohbet::new())),
             rehber: crate::rehber::RehberYonetici::new(),
+            calis: crate::calis::Calis::new(),
+            ders: crate::ders::Ders::yeni(),
+            bekle: crate::bekle::Bekle::yeni(),
+            ogret: crate::ogret::Ogret::varsayilan(Ayarlar::yukle().kisayol),
+            ayar_sorunu: None,
         }
     }
 
+    fn yeni_ayar_sorunu(&mut self) -> Option<String> {
+        let yeni = Ayarlar::sorun();
+        if yeni == self.ayar_sorunu {
+            return None;
+        }
+        self.ayar_sorunu = yeni.clone();
+        yeni
+    }
+
     fn yap(&mut self, e: &Arc<Engine>, metin: &str) -> String {
+        if let Some(is) = metin.strip_prefix(ZAMANLI) {
+            return self.zamanli(e, is.trim());
+        }
+        self.isle(e, metin, false)
+    }
+
+    fn zamanli(&mut self, e: &Arc<Engine>, is: &str) -> String {
+        if self.mesgul.load(Ordering::SeqCst) || self.ogret.aktif_mi() {
+            let (mesgul, ogret, isler, ui) = (self.mesgul.clone(), self.ogret.clone(), self.isler.clone(), self.ui.clone());
+            let is = is.to_string();
+            let _ = baslat("zamanli-bekle", move || {
+                let bas = Instant::now();
+                while mesgul.load(Ordering::SeqCst) || ogret.aktif_mi() {
+                    if bas.elapsed() > ZAMANLI_BEKLEME {
+                        return ui.notify(&format!("Zamanlanmış iş yapılamadı, başka bir iş sürüyordu: {is}"));
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                let _ = isler.send((format!("{ZAMANLI} {is}"), false));
+            });
+            return String::new();
+        }
+        let cevap = self.isle(e, is, true);
+        if cevap.is_empty() { format!("⏰ {is}") } else { format!("⏰ {is}\n{cevap}") }
+    }
+
+    fn isle(&mut self, e: &Arc<Engine>, metin: &str, zamanli: bool) -> String {
         let trim = metin.trim();
+        self.istek = trim.to_string();
+        self.zamanlanmis = zamanli;
         let low = trim.to_lowercase();
+        let kok = guvenlik::fold(trim.split_whitespace().next().unwrap_or_default());
+        // Zamanlama cumlesi icindeki isi baska ozellik kapmasin diye en once bakilir.
+        if !zamanli {
+            if let Some(k) = crate::zamanla::cumle(trim) {
+                return self.isle(e, &k, false);
+            }
+        }
+        if let Some(m) = crate::calis::bul::niyet(trim) {
+            let c = self.calis.clone();
+            return self.sorarak(e, "calis", move |sor, iptal, durum| c.isle(&m, sor, iptal, durum));
+        }
+        if kok == "/calis" || !zamanli && self.calis.cevap_mi(trim) && !komut_gibi(trim) {
+            let (c, m) = (self.calis.clone(), trim.to_string());
+            return self.sorarak(e, "calis", move |sor, iptal, durum| c.isle(&m, sor, iptal, durum));
+        }
+        if let Some(k) = crate::dogal::komut(trim) {
+            // Uretilen komut `/` ile baslar; ikinci kez buraya girmez.
+            return self.isle(e, &k, zamanli);
+        }
+        if let Some(k) = crate::ogret::is_cumlesi(trim, &self.ogret.adlar()) {
+            return self.isle(e, &k, zamanli);
+        }
+        let arg = trim.split_once(char::is_whitespace).map_or("", |(_, s)| s.trim()).to_string();
+        if kok == "/zamanla" {
+            // Bir isin kendisi yeni is kuramaz.
+            return if zamanli { "Zamanlanmış bir iş yeni iş kuramaz.".into() } else { crate::zamanla::komut_isle(&arg) };
+        }
+        if kok == "/ogret" {
+            return self.ogret_komutu(e, arg);
+        }
+        if kok == "/duzelt" {
+            let _ = self.one_birak();
+            let e2 = e.clone();
+            return self.uzun_is("duzelt", move |stop, durum| {
+                let bitti = || stop.state() == GuardState::Stopped;
+                durum("Yazı düzeltiliyor…");
+                crate::yazi_duzelt::duzelt(&e2, stop, &arg, &|i| model::duz_sor(&e2, stop, i), &bitti, durum)
+            });
+        }
+        if kok == "/tablo" {
+            self.ui.say("Tablo okunuyor…");
+            let _ = self.one_birak();
+            let (e, ui, stop) = (e.clone(), self.ui.clone(), self.stop.alt());
+            let _ = baslat("tablo", move || {
+                ui.notify(&crate::tablo::komut_isle(&e, &arg, &|| stop.state() == GuardState::Stopped, &|s| ui.say(s)));
+            });
+            return String::new();
+        }
+        if kok == "/bakim" {
+            self.ui.say("Bilgisayara bakılıyor…");
+            let (ui, stop) = (self.ui.clone(), self.stop.alt());
+            let deneme = e.mode() == Mode::DryRun;
+            let _ = baslat("bakim", move || {
+                let onayla = |plan: &str| {
+                    let r = ConfirmRequest { title: "Geçici dosyalar temizlensin mi?".into(), detail: plan.into(), needs_click: false };
+                    !deneme && ui.ask(&r, &stop, Duration::from_secs(120))
+                };
+                ui.notify(&crate::bakim::komut_isle(&arg, &onayla, &|| stop.state() == GuardState::Stopped, &|s| ui.say(s)));
+            });
+            return String::new();
+        }
+        if kok == "/toplu" {
+            let (ui, stop) = (self.ui.clone(), self.stop.alt());
+            let deneme = e.mode() == Mode::DryRun;
+            let _ = baslat("toplu", move || {
+                let onayla = |plan: &str| {
+                    let r = ConfirmRequest { title: "Dosyalarda bu iş yapılsın mı?".into(), detail: plan.into(), needs_click: false };
+                    !deneme && ui.ask(&r, &stop, Duration::from_secs(120))
+                };
+                ui.notify(&crate::toplu::komut_isle(&arg, &onayla, &|| stop.state() == GuardState::Stopped, &|s| ui.say(s)));
+            });
+            return String::new();
+        }
+        // Sayfanin komutlari: cumleden ya da modelden gelirse arayuze geri verilir.
+        if low == "/yenisohbet" {
+            self.ui.web_komutu("/temizle");
+            return String::new();
+        }
+        if matches!(low.as_str(), "/ayarlar" | "/gecmis" | "/tema" | "/tema koyu" | "/tema acik" | "/sohbet" | "/pano" | "/goster" | "/yap") {
+            self.ui.web_komutu(&low);
+            return String::new();
+        }
+        if let Some(ad) = low.strip_prefix("/duzenle sor ").map(|_| trim["/duzenle sor ".len()..].trim().to_string()) {
+            self.ui.say("Klasöre bakılıyor…");
+            let (ui, stop) = (self.ui.clone(), self.stop.alt());
+            let deneme = e.mode() == Mode::DryRun;
+            let _ = baslat("duzenle", move || {
+                let onayla = |plan: &str| {
+                    let r = ConfirmRequest { title: "Klasör düzenlensin mi?".into(), detail: plan.into(), needs_click: false };
+                    !deneme && ui.ask(&r, &stop, Duration::from_secs(120))
+                };
+                ui.notify(&crate::araclar::sorarak_duzenle(&ad, &onayla));
+            });
+            return String::new();
+        }
+        if matches!(kok.as_str(), "/kasa" | "/beyin") {
+            let soru = trim.split_once(char::is_whitespace).map_or("", |(_, s)| s).to_string();
+            self.ui.say("Notlarına bakılıyor…");
+            return self.sorarak(e, "kasa", move |sor, iptal, _| {
+                crate::kasa::kasa_koku(Ayarlar::yukle().kasa_klasoru.as_deref())
+                    .and_then(|k| crate::kasa::sor_kasa(&k, &soru, crate::sesnot::simdi_zaman_damgasi().split(' ').next().unwrap_or_default(), sor, iptal))
+                    .unwrap_or_else(|x| x)
+            });
+        }
+        if matches!(kok.as_str(), "/ciz" | "/solidworks") {
+            let tarif = trim.split_once(char::is_whitespace).map_or("", |(_, s)| s).to_string();
+            self.ui.say("Çizim hazırlanıyor…");
+            let (ui, stop) = (self.ui.clone(), self.stop.alt());
+            return self.sorarak(e, "ciz", move |sor, iptal, durum| {
+                let onayla = |o: &str| {
+                    let r = ConfirmRequest { title: "SolidWorks'te çizilsin mi?".into(), detail: o.into(), needs_click: false };
+                    ui.ask(&r, &stop, Duration::from_secs(120))
+                };
+                crate::solidworks::ciz(&tarif, sor, &onayla, iptal, durum).unwrap_or_else(|x| x)
+            });
+        }
+        if kok == "/ders" {
+            return self.ders_komutu(e, trim.split_once(char::is_whitespace).map_or("", |(_, s)| s.trim()));
+        }
+        if kok == "/bekle" {
+            let arg = trim.split_once(char::is_whitespace).map_or("", |(_, s)| s).to_string();
+            let (b, ui, ui2) = (self.bekle.clone(), self.ui.clone(), self.ui.clone());
+            let _ = baslat("bekle-kur", move || ui.notify(&b.komut_isle(&arg, Arc::new(move |s: &str| ui2.notify(s)))));
+            return String::new();
+        }
+        if kok == "/sabah" {
+            let ui = self.ui.clone();
+            let _ = baslat("sabah", move || {
+                let kasa = crate::kasa::kasa_koku(Ayarlar::yukle().kasa_klasoru.as_deref()).ok();
+                let m = crate::sabah::simdiki(kasa.as_deref(), &crate::hatirlat::listele());
+                ui.notify(if m.is_empty() { "Yaklaşan sınav, hatırlatıcı ya da yarım iş yok." } else { &m });
+            });
+            return String::new();
+        }
         if low == "/indeksle" {
             self.ui.say("Dosyalar yerel GPU ile indeksleniyor…");
             let ui = self.ui.clone();
@@ -355,12 +595,13 @@ impl Cubuk {
             let Ok(no) = no_s.trim().parse::<usize>() else {
                 return "Örnek kullanım: `/ac 1`".into();
             };
-            let yol = kilit(&self.son_arama).get(no.saturating_sub(1)).cloned();
+            let yol = kilit(&self.son_arama).get(no.wrapping_sub(1)).cloned();
             let Some(yol) = yol else {
                 return format!("{no} numaralı arama sonucu yok; önce `/ara <konu>` yaz.");
             };
-            return match std::process::Command::new("explorer.exe").arg(&yol).spawn() {
-                Ok(_) => format!("Açıldı: `{yol}`"),
+            return match arayuz::dosya_ac(&yol) {
+                Ok(true) => format!("Açıldı: `{yol}`"),
+                Ok(false) => format!("Bu dosya çalıştırılabilir türde; açmadım, klasöründe gösterdim: `{yol}`"),
                 Err(err) => format!("Dosya açılamadı: {err}"),
             };
         }
@@ -488,6 +729,10 @@ impl Cubuk {
             return crate::zaman_cizelgesi::zaman_cizelgesi(adet);
         }
         if low == "/geri" {
+            let duzen = crate::araclar::son_duzenleme_zamani();
+            if crate::toplu::son_zaman().is_some_and(|t| duzen.is_none_or(|d| t > d)) {
+                return self.isle(e, "/toplu geri", zamanli);
+            }
             return crate::zaman_cizelgesi::geri_al();
         }
         if low == "/makro" || low.starts_with("/makro ") {
@@ -565,7 +810,12 @@ impl Cubuk {
         if let Some((s, istek)) = model::onek(metin) {
             return self.modele(e, istek, Some(s));
         }
-        if let Some(yanit) = crate::aninda::dene_calistir(metin) {
+        let engel = if self.stop.state() == GuardState::Stopped {
+            Some(DURDU)
+        } else {
+            (e.mode() == Mode::DryRun).then_some("Deneme modu, hiçbir şeye dokunulmadı.")
+        };
+        if let Some(yanit) = crate::aninda::dene_calistir(metin, engel) {
             return yanit;
         }
         let p = self.parser.parse(metin, self.basla.elapsed().as_millis() as u64);
@@ -575,10 +825,100 @@ impl Cubuk {
         if p != Parsed::Stop && self.mesgul.load(Ordering::SeqCst) {
             return MESGUL.into();
         }
-        *kilit(&self.yarim) = None;
+        if !zamanli {
+            *kilit(&self.yarim) = None;
+        }
         match self.calistir(e, p) {
             Ok(s) => s,
-            Err(Error::Stopped) => "Durduruldu. Devam etmek için tepsi menüsünü kullan.".into(),
+            Err(Error::Stopped) => DURDU.into(),
+            Err(x) => x.to_string(),
+        }
+    }
+
+    fn ogret_komutu(&mut self, e: &Arc<Engine>, arg: String) -> String {
+        let (o, ui, e2) = (self.ogret.clone(), self.ui.clone(), e.clone());
+        let bildir: crate::ogret::Bildir = Arc::new(move |s: &str| ui.notify(s));
+        let ilk = fold(arg.split_whitespace().next().unwrap_or_default());
+        if matches!(ilk.as_str(), "yap" | "devam") {
+            if o.aktif_mi() {
+                return "Önce süren öğretmeyi bitir: `öğretme bitti, adı …` yaz.".into();
+            }
+            let _ = self.one_birak();
+            return self.uzun_is("ogret", move |stop, durum| o.komut(&arg, &e2, stop, bildir, durum));
+        }
+        if matches!(ilk.as_str(), "" | "basla") && self.mesgul.load(Ordering::SeqCst) {
+            return MESGUL.into();
+        }
+        o.komut(&arg, e, &self.stop, bildir, &|_| {}).unwrap_or_else(|x| x)
+    }
+
+    /// Girdi gonderen isi model gorevi gibi yurutur: yeni istek ya da "dur" onu keser.
+    fn uzun_is(&mut self, ad: &str, f: impl FnOnce(&StopToken, &dyn Fn(&str)) -> std::result::Result<String, String> + Send + 'static) -> String {
+        if self.stop.state() == GuardState::Stopped {
+            return DURDU.into();
+        }
+        if self.mesgul.swap(true, Ordering::SeqCst) {
+            return MESGUL.into();
+        }
+        let bitir = Birak(self.mesgul.clone());
+        self.gorev = self.stop.alt();
+        let (stop, ui) = (self.gorev.clone(), self.ui.clone());
+        match baslat(ad, move || {
+            let m = f(&stop, &|s| ui.say(s)).unwrap_or_else(|x| x);
+            ui.notify(&m);
+            drop(bitir);
+        }) {
+            Ok(()) => String::new(),
+            Err(x) => x.to_string(),
+        }
+    }
+
+    fn ders_komutu(&self, e: &Arc<Engine>, arg: &str) -> String {
+        let d = self.ders.clone();
+        match guvenlik::fold(arg).as_str() {
+            "bitir" | "bitti" | "dur" => {
+                self.ui.say("Ders dinleme bitiyor, not hazırlanıyor…");
+                self.sorarak(e, "ders-bitir", move |sor, iptal, durum| {
+                    durum("Kalan ses yazıya dökülüyor…");
+                    d.bitir(sor, iptal).unwrap_or_else(|x| x)
+                })
+            }
+            "iptal" => {
+                if !d.aktif_mi() {
+                    return "Süren ders dinleme yok.".into();
+                }
+                let ui = self.ui.clone();
+                let _ = baslat("ders-iptal", move || {
+                    d.iptal();
+                    ui.notify("Ders dinleme durduruldu; not çıkarılmadı.");
+                });
+                String::new()
+            }
+            "" if d.aktif_mi() => "Ders dinleniyor. Bitirip not çıkarmak için `/ders bitir`, vazgeçmek için `/ders iptal`.".into(),
+            _ => {
+                let kasa = crate::kasa::kasa_koku(Ayarlar::yukle().kasa_klasoru.as_deref()).ok();
+                let ui = self.ui.clone();
+                d.baslat(kasa, (!arg.is_empty()).then_some(arg), Arc::new(move |s: &str| ui.notify(s))).unwrap_or_else(|x| x)
+            }
+        }
+    }
+
+    /// Modele aracsiz soran isi arka planda yurutur; donen metin bildirilir.
+    fn sorarak(
+        &self,
+        e: &Arc<Engine>,
+        ad: &str,
+        f: impl FnOnce(Sor, &dyn Fn() -> bool, &dyn Fn(&str)) -> String + Send + 'static,
+    ) -> String {
+        if self.stop.state() == GuardState::Stopped {
+            return DURDU.into();
+        }
+        let (e, ui, stop) = (e.clone(), self.ui.clone(), self.stop.alt());
+        match baslat(ad, move || {
+            let m = f(&|i| model::duz_sor(&e, &stop, i), &|| stop.state() == GuardState::Stopped, &|s| ui.say(s));
+            ui.notify(&m);
+        }) {
+            Ok(()) => String::new(),
             Err(x) => x.to_string(),
         }
     }
@@ -669,9 +1009,9 @@ impl Cubuk {
         // Skydive benzeri aninda yonlendirme: calisan gorev varsa kesip yeni istege gecer.
         if self.mesgul.load(Ordering::SeqCst) {
             self.ui.say("Yeni yöne geçiliyor…");
-            self.havuz.kapat();
+            self.gorev.stop();
             let bas = Instant::now();
-            while self.mesgul.load(Ordering::SeqCst) && bas.elapsed() < Duration::from_millis(900) {
+            while self.mesgul.load(Ordering::SeqCst) && bas.elapsed() < Duration::from_secs(3) {
                 std::thread::sleep(Duration::from_millis(20));
             }
             if self.mesgul.load(Ordering::SeqCst) {
@@ -679,13 +1019,18 @@ impl Cubuk {
             }
         }
         if self.stop.state() == GuardState::Stopped {
-            return "Durduruldu. Devam etmek için tepsi menüsünü kullan.".into();
+            return DURDU.into();
         }
-        let onceki = kilit(&self.yarim)
-            .take()
-            .filter(|(s, t)| t.elapsed() < Duration::from_secs(25) && !s.contains(": "))
-            .map(|(s, _)| s);
-        let (istek, karar) = tamamla(onceki, metin);
+        let zamanli = self.zamanlanmis;
+        let (istek, karar) = if zamanli {
+            (metin.to_string(), sorusuz(karar_ver(metin)))
+        } else {
+            let onceki = kilit(&self.yarim)
+                .take()
+                .filter(|(s, t)| t.elapsed() < Duration::from_secs(25) && !s.contains(": "))
+                .map(|(s, _)| s);
+            tamamla(onceki, metin)
+        };
         if let Some(k) = veri_klasoru() {
             karar_yaz(&k.join("kararlar.jsonl"), &istek, &karar);
         }
@@ -701,25 +1046,48 @@ impl Cubuk {
                 let _ = self.one_birak();
                 self.mesgul.store(true, Ordering::SeqCst);
                 let bitir = Birak(self.mesgul.clone());
-                let (e, ui, stop, yarim) = (e.clone(), self.ui.clone(), self.stop.clone(), self.yarim.clone());
+                self.gorev = self.stop.alt();
+                let (e, ui, stop, yarim) = (e.clone(), self.ui.clone(), self.gorev.clone(), self.yarim.clone());
+                let genel = self.stop.clone();
+                let isler = self.isler.clone();
                 let havuz = self.havuz.clone();
                 let sohbet = self.sohbet.clone();
                 let gecmis = kilit(&sohbet).baglam_metni();
                 let is = baslat("gorev", move || {
-                    let _bitir = bitir;
-                    let g = Gorev { istek, gecmis, saglayici, seviye, ekran };
+                    let g = Gorev { istek, gecmis, saglayici, seviye, ekran, akan: true };
                     let bas = Instant::now();
                     let son = model::yurut_havuzla(&havuz, &e, &stop, &g, &|m| ui.say(m));
                     if let Some(k) = veri_klasoru() {
                         sonuc_yaz(&k.join("kararlar.jsonl"), &son, bas.elapsed());
                     }
+                    // Yeni istek yuzunden kesildi: eski isin iletisi yenisinin ustune yazilmasin.
+                    if son == Son::Durduruldu && genel.state() != GuardState::Stopped {
+                        crate::gecmis::kaydet("model", &g.istek, "Yeni isteğe geçildi.", bas.elapsed(), &[]);
+                        return;
+                    }
+                    if let Son::Komut { komut, aracli } = &son {
+                        let m = match ozellik_onayi(&ui, &stop, komut, &g.istek, *aracli) {
+                            Ok(()) => {
+                                kilit(&sohbet).ekle(&g.istek, &format!("Ajan özelliği başlatıldı: {komut}"));
+                                ui.say(&format!("Anladığım: `{komut}`"));
+                                // Komut sirada beklerken bu gorev suruyor gorunmesin.
+                                drop(bitir);
+                                let _ = isler.send((komut.clone(), false));
+                                return;
+                            }
+                            Err(m) => m,
+                        };
+                        ui.notify(m);
+                        return;
+                    }
                     let (metin, soru) = cevap(&e, son);
                     kilit(&sohbet).ekle(&g.istek, &metin);
                     crate::gecmis::kaydet("model", &g.istek, &metin, bas.elapsed(), &[]);
-                    if soru {
+                    if soru && !zamanli {
                         *kilit(&yarim) = Some((g.istek, Instant::now()));
                     }
                     ui.notify(&metin);
+                    drop(bitir);
                 });
                 match is {
                     Ok(()) => format!("{} modele verildi.", if seviye == Seviye::Kolay { "Hızlı" } else { "Güçlü" }),
@@ -754,7 +1122,7 @@ impl Cubuk {
         let sonuc = e.act_with(Some(id), a, &ActOptions { image: false, ..ActOptions::default() });
         let sorun = sonuc.steps.iter().find(|s| !matches!(s.status, StepStatus::Done));
         let ozet = sorun.map_or_else(|| "Tamam.".into(), |s| s.message.clone());
-        crate::gecmis::kaydet("aninda", &ozet, &ozet, bas.elapsed(), &yedek);
+        crate::gecmis::kaydet("aninda", &self.istek, &ozet, bas.elapsed(), &yedek);
         Ok(ozet)
     }
 
@@ -765,6 +1133,7 @@ impl Cubuk {
     }
 }
 
+const DURDU: &str = "Durduruldu. Devam etmek için tepsi menüsünü kullan.";
 const MESGUL: &str = "Önceki iş sürüyor. Durdurmak için iki kez Esc'ye bas.";
 
 struct Birak(Arc<AtomicBool>);
@@ -779,12 +1148,27 @@ fn kilit<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Kullaniciya gosterilecek metin ve bunun bir soru olup olmadigi.
+/// Modelin sectigi ozellik baslayabilir mi? Err: kullaniciya soylenecek neden.
+fn ozellik_onayi(ui: &Ui, stop: &StopToken, komut: &str, istek: &str, aracli: bool) -> std::result::Result<(), &'static str> {
+    use crate::dogal::Izin;
+    match crate::dogal::izin(komut, istek) {
+        Izin::Yok => Err("Bunu hangi özellikle yapacağımı anlayamadım; başka türlü söyler misin?"),
+        Izin::Dogrudan if !aracli => Ok(()),
+        // Ekrani ya da bir dosyayi gordukten sonra secilen komut oradaki yazidan gelmis olabilir.
+        _ => {
+            let r = ConfirmRequest { title: "Bunu mu istedin?".into(), detail: komut.into(), needs_click: false };
+            if ui.ask(&r, stop, Duration::from_secs(60)) { Ok(()) } else { Err("Tamam, başlatmadım.") }
+        }
+    }
+}
+
 fn cevap(e: &Engine, s: Son) -> (String, bool) {
     match s {
         Son::Tamam(m) if e.mode() == Mode::DryRun => (format!("Deneme modu, hiçbir şeye dokunulmadı. {m}"), false),
         Son::Tamam(m) | Son::Olmadi(m) => (m, false),
         Son::Soru(m) => (m, true),
-        Son::Durduruldu => ("Durduruldu. Devam etmek için tepsi menüsünü kullan.".into(), false),
+        Son::Komut { komut, .. } => (format!("Ajan özelliği: {komut}"), false),
+        Son::Durduruldu => (DURDU.into(), false),
     }
 }
 
@@ -795,7 +1179,7 @@ pub fn tek_gorev(c: &Cekirdek, metin: &str) -> String {
         Karar::Sor(s) => s.into(),
         Karar::Model { seviye, ekran, neden } => {
             println!("karar: {seviye:?}, {ekran:?} ({neden})");
-            let g = Gorev { istek: istek.into(), gecmis: String::new(), saglayici, seviye, ekran };
+            let g = Gorev { istek: istek.into(), gecmis: String::new(), saglayici, seviye, ekran, akan: false };
             cevap(&c.engine, model::yurut(&c.engine, &c.stop, &g, &|m| println!("{m}"))).0
         }
     }
@@ -805,13 +1189,16 @@ pub fn tek_gorev(c: &Cekirdek, metin: &str) -> String {
 fn tamamla(yarim: Option<String>, metin: &str) -> (String, Karar) {
     let Some(once) = yarim else { return (metin.into(), karar_ver(metin)) };
     let istek = format!("{once}: {metin}");
-    let karar = match karar_ver(&istek) {
-        Karar::Sor(_) => {
-            Karar::Model { seviye: Seviye::Zor, ekran: karar::Ekran::Liste, neden: "cevap da belirsiz" }
-        }
-        k => k,
-    };
+    let karar = sorusuz(karar_ver(&istek));
     (istek, karar)
+}
+
+/// Soru sorulamayacaksa belirsiz istekle guclu model ilgilenir.
+fn sorusuz(k: Karar) -> Karar {
+    match k {
+        Karar::Sor(_) => Karar::Model { seviye: Seviye::Zor, ekran: karar::Ekran::Liste, neden: "soru sorulamaz" },
+        k => k,
+    }
 }
 
 /// Kararin isabetini olcmek icin; istegin metni yazilmaz. Yazilamazsa is aksamaz.
@@ -839,6 +1226,7 @@ fn sonuc_yaz(yol: &Path, s: &Son, sure: Duration) {
     let tur = match s {
         Son::Tamam(_) => "tamam",
         Son::Soru(_) => "soru",
+        Son::Komut { .. } => "komut",
         Son::Durduruldu => "durduruldu",
         Son::Olmadi(_) => "olmadi",
     };
@@ -887,6 +1275,16 @@ fn adla_bul(ogeler: &[Element], ad: &str) -> Vec<u32> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn sinav_cevabi_komuttan_ayrilir() {
+        for m in ["müziği durdur", "chrome'u aç", "claude: hava nasıl"] {
+            assert!(komut_gibi(m), "{m}");
+        }
+        for m in ["90", "a", "c şıkkı", "kinetik enerji korunur", "2,5 m/s", "kütle merkezi sabit kalır"] {
+            assert!(!komut_gibi(m), "{m}");
+        }
+    }
+
     fn oge(no: u32, name: &str) -> Element {
         Element {
             no, role: "button".into(), name: name.into(), value: None,
@@ -897,6 +1295,7 @@ mod tests {
 
     #[test]
     fn bir_kez_sorulur_sonra_modele_gider() {
+        assert!(matches!(sorusuz(karar_ver("bunu sil")), Karar::Model { seviye: Seviye::Zor, .. }));
         let (i, k) = tamamla(None, "bunu sil");
         assert!(matches!(k, Karar::Sor(_)));
         let (i, k) = tamamla(Some(i), "eski rapor dosyasını");

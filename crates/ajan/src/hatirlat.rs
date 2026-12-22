@@ -35,7 +35,7 @@ impl Hatirlatici {
     /// Varsayılan `%LOCALAPPDATA%\Ajan\hatirlaticilar.json` dosyasıyla izlemeyi başlatır.
     pub fn baslat(bildir: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
         match dosya_yolu() {
-            Some(yol) => Self::baslat_yolla(yol, bildir),
+            Some(yol) => Self::baslat_kosulla(yol, bildir, crate::kilit::arka_plan_gorevlisi),
             None => Self { dur: Arc::new(AtomicBool::new(true)), _is: None },
         }
     }
@@ -43,6 +43,11 @@ impl Hatirlatici {
     /// Belirtilen JSON dosya yoluyla arka plan izleme iş parçacığını başlatır.
     #[allow(dead_code)]
     pub fn baslat_yolla(yol: PathBuf, bildir: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
+        Self::baslat_kosulla(yol, bildir, || true)
+    }
+
+    /// `gorevli` yanlissa hatirlatma alinmaz; onu masaustu ornegi gosterir.
+    fn baslat_kosulla(yol: PathBuf, bildir: Arc<dyn Fn(&str) + Send + Sync>, gorevli: fn() -> bool) -> Self {
         let dur = Arc::new(AtomicBool::new(false));
         let dur_is = dur.clone();
         let is = std::thread::Builder::new()
@@ -50,8 +55,13 @@ impl Hatirlatici {
             .spawn(move || {
                 let aktif_dilim = (KONTROL_ARALIGI_MS / UYKU_DILIMI_MS).max(1);
                 let bosta_dilim = (BOSTA_ARALIK_MS / UYKU_DILIMI_MS).max(1);
+                let mut calinan = Vec::new();
                 while !dur_is.load(Ordering::Relaxed) {
-                    let (tetiklenenler, etkin_var) = tetiklenenleri_al_durumla(&yol, simdi_unix());
+                    let (tetiklenenler, etkin_var) = if gorevli() {
+                        tetiklenenleri_al_durumla(&yol, simdi_unix(), &mut calinan)
+                    } else {
+                        (Vec::new(), false)
+                    };
                     for h in tetiklenenler {
                         bildir(&format!("⏰ Hatırlatma: {}", h.mesaj));
                     }
@@ -266,19 +276,13 @@ fn sure_coz_referansla(
     Err(format!("Geçersiz süre veya saat: `{t}`. {KULLANIM_ORNEK}"))
 }
 
-fn yukle_kilitsiz(yol: &Path) -> Vec<Hatirlatma> {
-    std::fs::read_to_string(yol)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+fn yukle_kilitsiz(yol: &Path) -> Result<Vec<Hatirlatma>, String> {
+    crate::dosya::json_liste(yol)
 }
 
 fn kaydet_kilitsiz(yol: &Path, liste: &[Hatirlatma]) -> Result<(), String> {
-    if let Some(ust) = yol.parent() {
-        let _ = std::fs::create_dir_all(ust);
-    }
     let veri = serde_json::to_string_pretty(liste).map_err(|e| e.to_string())?;
-    std::fs::write(yol, veri).map_err(|e| format!("Hatırlatıcılar kaydedilemedi: {e}"))
+    crate::dosya::atomik_yaz(yol, veri).map_err(|e| format!("Hatırlatıcılar kaydedilemedi: {e}"))
 }
 
 fn sirala(liste: &mut [Hatirlatma]) {
@@ -287,14 +291,15 @@ fn sirala(liste: &mut [Hatirlatma]) {
 
 fn listele_yoldan(yol: &Path) -> Vec<Hatirlatma> {
     let _k = DOSYA_KILIDI.lock().unwrap_or_else(|e| e.into_inner());
-    let mut liste = yukle_kilitsiz(yol);
+    let mut liste = yukle_kilitsiz(yol).unwrap_or_default();
     sirala(&mut liste);
     liste
 }
 
 fn ekle_yola(yol: &Path, tetik_unix: u64, mesaj: &str) -> Result<Hatirlatma, String> {
     let _k = DOSYA_KILIDI.lock().unwrap_or_else(|e| e.into_inner());
-    let mut liste = yukle_kilitsiz(yol);
+    let _s = crate::dosya::kilitle(yol);
+    let mut liste = yukle_kilitsiz(yol)?;
     let yeni_id = liste.iter().map(|h| h.id).max().unwrap_or(0) + 1;
     let kayit = Hatirlatma {
         id: yeni_id,
@@ -309,7 +314,8 @@ fn ekle_yola(yol: &Path, tetik_unix: u64, mesaj: &str) -> Result<Hatirlatma, Str
 
 fn sil_yoldan(yol: &Path, id: u64) -> Result<Hatirlatma, String> {
     let _k = DOSYA_KILIDI.lock().unwrap_or_else(|e| e.into_inner());
-    let mut liste = yukle_kilitsiz(yol);
+    let _s = crate::dosya::kilitle(yol);
+    let mut liste = yukle_kilitsiz(yol)?;
     let Some(pos) = liste.iter().position(|h| h.id == id) else {
         return Err(format!("#{id} numaralı hatırlatıcı bulunamadı."));
     };
@@ -320,7 +326,8 @@ fn sil_yoldan(yol: &Path, id: u64) -> Result<Hatirlatma, String> {
 
 fn temizle_yoldan(yol: &Path) -> Result<usize, String> {
     let _k = DOSYA_KILIDI.lock().unwrap_or_else(|e| e.into_inner());
-    let liste = yukle_kilitsiz(yol);
+    let _s = crate::dosya::kilitle(yol);
+    let liste = yukle_kilitsiz(yol)?;
     let adet = liste.len();
     if adet > 0 {
         kaydet_kilitsiz(yol, &[])?;
@@ -330,9 +337,18 @@ fn temizle_yoldan(yol: &Path) -> Result<usize, String> {
 
 /// Zamanı gelmiş (`tetik_unix <= simdi`) hatırlatıcıları diskten çıkarır ve
 /// kalan etkin hatırlatıcı olup olmadığını döner.
-fn tetiklenenleri_al_durumla(yol: &Path, simdi: u64) -> (Vec<Hatirlatma>, bool) {
+/// Diskten çıkarılamayanlar `calinan` listesinde tutulur ki bu süreçte yeniden çalmasın.
+fn tetiklenenleri_al_durumla(
+    yol: &Path,
+    simdi: u64,
+    calinan: &mut Vec<Hatirlatma>,
+) -> (Vec<Hatirlatma>, bool) {
     let _k = DOSYA_KILIDI.lock().unwrap_or_else(|e| e.into_inner());
-    let liste = yukle_kilitsiz(yol);
+    if !yol.exists() {
+        return (Vec::new(), false);
+    }
+    let _s = crate::dosya::kilitle(yol);
+    let Ok(liste) = yukle_kilitsiz(yol) else { return (Vec::new(), true) };
     if liste.is_empty() {
         return (Vec::new(), false);
     }
@@ -342,14 +358,24 @@ fn tetiklenenleri_al_durumla(yol: &Path, simdi: u64) -> (Vec<Hatirlatma>, bool) 
     if !tetiklenen.is_empty() {
         sirala(&mut tetiklenen);
         sirala(&mut kalan);
-        let _ = kaydet_kilitsiz(yol, &kalan);
+        let kaydedildi = kaydet_kilitsiz(yol, &kalan);
+        tetiklenen.retain(|h| !calinan.contains(h));
+        match kaydedildi {
+            Ok(()) => calinan.clear(),
+            Err(e) => {
+                if !tetiklenen.is_empty() {
+                    eprintln!("{e}");
+                }
+                calinan.extend(tetiklenen.iter().cloned());
+            }
+        }
     }
     (tetiklenen, etkin_var)
 }
 
 #[cfg(test)]
 fn tetiklenenleri_al(yol: &Path, simdi: u64) -> Vec<Hatirlatma> {
-    tetiklenenleri_al_durumla(yol, simdi).0
+    tetiklenenleri_al_durumla(yol, simdi, &mut Vec::new()).0
 }
 
 #[allow(dead_code)]
@@ -591,6 +617,34 @@ mod tests {
         assert_eq!(temizle_yoldan(&yol).unwrap(), 1);
         assert!(listele_yoldan(&yol).is_empty());
 
+        let _ = std::fs::remove_file(&yol);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn kaydedilemeyen_hatirlatma_bir_kez_calar() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let yol = gecici_yol("kilitli");
+        ekle_yola(&yol, 1000, "mola").unwrap();
+        ekle_yola(&yol, 1100, "ders").unwrap();
+        // Dosya okunur ama yerine yenisi konamaz.
+        let tutan = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&yol).unwrap();
+        let mut calinan = Vec::new();
+        let mut cal = |simdi| -> Vec<u64> {
+            tetiklenenleri_al_durumla(&yol, simdi, &mut calinan).0.iter().map(|h| h.id).collect()
+        };
+        assert_eq!(cal(1050), [1]);
+        assert!(cal(1052).is_empty(), "ayni hatirlatma yeniden caldi");
+        assert_eq!(cal(1100), [2]);
+        assert!(cal(1102).is_empty());
+        assert_eq!(listele_yoldan(&yol).len(), 2);
+        // Dosya acilinca calinanlar sessizce silinir, yenisi normal calar.
+        drop(tutan);
+        assert!(cal(1104).is_empty());
+        assert!(listele_yoldan(&yol).is_empty());
+        ekle_yola(&yol, 1200, "yeni").unwrap();
+        assert_eq!(cal(1200), [1]);
         let _ = std::fs::remove_file(&yol);
     }
 

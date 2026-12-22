@@ -3,7 +3,9 @@
 //! Sesli veya yazili kisa sistem komutlarini modele gondermeden yerel olarak
 //! siniflandirir ve Windows uzerinde dogrudan calistirir.
 
+use crate::pencere_duzen::{self, PencereIsi};
 use guvenlik::fold;
+use komut::{Parsed, Parser};
 
 /// Yerel olarak aninda calistirilabilen komut turleri.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,6 +14,8 @@ pub(crate) enum AnindaKomut {
     SesKis,
     SesSustur,
     MedyaOynatDuraklat,
+    MedyaDurdur,
+    MedyaBaslat,
     MedyaSonraki,
     MedyaOnceki,
     EkraniKilitle,
@@ -40,12 +44,9 @@ pub(crate) fn sinifla(metin: &str) -> Option<AnindaKomut> {
         }
         "sesi kis" | "sesi azalt" | "sesi dusur" | "ses kis" => Some(AnindaKomut::SesKis),
         "sesi kapat" | "sustur" | "sessize al" | "sesi kes" => Some(AnindaKomut::SesSustur),
-        "muzigi durdur"
-        | "sarkiyi durdur"
-        | "muzigi duraklat"
-        | "muzigi baslat"
-        | "sarkiyi baslat"
-        | "oynat duraklat" => Some(AnindaKomut::MedyaOynatDuraklat),
+        "muzigi durdur" | "sarkiyi durdur" | "muzigi duraklat" => Some(AnindaKomut::MedyaDurdur),
+        "muzigi baslat" | "sarkiyi baslat" => Some(AnindaKomut::MedyaBaslat),
+        "oynat duraklat" => Some(AnindaKomut::MedyaOynatDuraklat),
         "sonraki sarki" | "sarkiyi gec" | "siradaki sarki" | "sonraki parca" => {
             Some(AnindaKomut::MedyaSonraki)
         }
@@ -58,49 +59,275 @@ pub(crate) fn sinifla(metin: &str) -> Option<AnindaKomut> {
         "masaustunu goster" | "masaustune don" => Some(AnindaKomut::MasaustuGoster),
         "ekran goruntusu al" | "ss al" => Some(AnindaKomut::EkranGoruntusu),
 
-        // Uygulamalar
-        "whatsapp ac" | "whatsappi ac" | "whatsapp i ac" | "whatsapp'i ac" => {
-            Some(AnindaKomut::UygulamaAc("WhatsApp"))
-        }
-        "chrome ac" | "chromeu ac" | "chrome'u ac" | "google chrome ac" => {
-            Some(AnindaKomut::UygulamaAc("Chrome"))
-        }
-        "opera ac" | "operayi ac" | "opera'yi ac" => Some(AnindaKomut::UygulamaAc("Opera")),
-        "edge ac" => Some(AnindaKomut::UygulamaAc("Edge")),
-        "spotify ac" | "spotifyi ac" | "spotify'i ac" => Some(AnindaKomut::UygulamaAc("Spotify")),
-        "discord ac" | "discordu ac" | "discord'u ac" => Some(AnindaKomut::UygulamaAc("Discord")),
-        "steam ac" | "steami ac" | "steam'i ac" => Some(AnindaKomut::UygulamaAc("Steam")),
-        "lol ac"
-        | "lolu ac"
-        | "lol'u ac"
-        | "riot ac"
-        | "riot games ac"
-        | "league of legends ac" => Some(AnindaKomut::UygulamaAc("Riot Client")),
-        "not defteri ac" | "not defterini ac" | "notepad ac" => {
-            Some(AnindaKomut::UygulamaAc("Not Defteri"))
-        }
-        "hesap makinesi ac" | "hesap makinesini ac" | "calc ac" => {
-            Some(AnindaKomut::UygulamaAc("Hesap Makinesi"))
-        }
-        "vs code ac" | "visual studio code ac" => Some(AnindaKomut::UygulamaAc("VS Code")),
-
-        // Hizli URL'ler
-        "youtube ac" | "youtubeu ac" | "youtube'u ac" | "youtubeyi ac" | "youtube'yi ac" => {
-            Some(AnindaKomut::UrlAc("YouTube", "https://www.youtube.com"))
-        }
-        "gmail ac" => Some(AnindaKomut::UrlAc("Gmail", "https://mail.google.com")),
-        "github ac" => Some(AnindaKomut::UrlAc("GitHub", "https://github.com")),
-
-        _ => None,
+        _ => acma_coz(metin),
     }
 }
 
+/// Bundan uzun metin "X ac" gibi kisa bir komut degildir.
+const EN_UZUN: usize = 160;
+
+/// Bilinen uygulama ve siteler: katlanmis adlar ile ses tanimanin bozdugu yazimlar.
+/// Eslesme tamdir; listede olmayan ad ayristiriciya ya da modele kalir.
+const ACILANLAR: &[(AnindaKomut, &[&str])] = &[
+    (
+        AnindaKomut::UygulamaAc("WhatsApp"),
+        &["whatsapp", "whatsap", "whats app", "vatsap", "vatsapp", "vatsab", "batsap", "batsab"],
+    ),
+    (AnindaKomut::UygulamaAc("Chrome"), &["chrome", "google chrome"]),
+    (AnindaKomut::UygulamaAc("Opera"), &["opera"]),
+    (AnindaKomut::UygulamaAc("Edge"), &["edge", "microsoft edge"]),
+    (AnindaKomut::UygulamaAc("Spotify"), &["spotify"]),
+    (AnindaKomut::UygulamaAc("Discord"), &["discord", "diskord"]),
+    (AnindaKomut::UygulamaAc("Steam"), &["steam"]),
+    (
+        AnindaKomut::UygulamaAc("Riot Client"),
+        &["lol", "league of legends", "riot", "riot games", "riot client"],
+    ),
+    (AnindaKomut::UygulamaAc("Not Defteri"), &["not defteri", "notepad"]),
+    (AnindaKomut::UygulamaAc("Hesap Makinesi"), &["hesap makinesi", "calc"]),
+    (AnindaKomut::UygulamaAc("VS Code"), &["vs code", "vscode", "visual studio code"]),
+    (AnindaKomut::UygulamaAc("Claude"), &["claude", "claud", "klod"]),
+    (AnindaKomut::UygulamaAc("Antigravity"), &["antigravity", "anti gravity"]),
+    (
+        AnindaKomut::UrlAc("YouTube", "https://www.youtube.com"),
+        &["youtube", "you tube", "yutub", "yutup"],
+    ),
+    (AnindaKomut::UrlAc("Gmail", "https://mail.google.com"), &["gmail"]),
+    (AnindaKomut::UrlAc("GitHub", "https://github.com"), &["github", "git hub"]),
+];
+
+/// Uygulamanin bilinen yazimlari; pencere duzenleyici de ayni adlari tanir.
+pub(crate) fn takma_adlar(ad: &str) -> &'static [&'static str] {
+    ACILANLAR
+        .iter()
+        .find(|(k, _)| matches!(k, AnindaKomut::UygulamaAc(a) if *a == ad))
+        .map_or(&[], |(_, adlar)| *adlar)
+}
+
+/// Adin aldigi hal eki.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hal {
+    /// "Chrome'u"
+    Belirtme,
+    /// "Riot Games'e"
+    Yonelme,
+}
+
+/// `hedef` tam olarak `ad` ya da adin istenen haldeki bicimi mi? Ek bitisik, kesmeli
+/// ya da ses tanimanin yazdigi gibi ayri olabilir.
+pub(crate) fn ad_mi(hedef: &str, ad: &str, hal: Hal) -> bool {
+    let Some(kalan) = hedef.strip_prefix(ad) else { return false };
+    if kalan.is_empty() {
+        return true;
+    }
+    let ek = kalan.strip_prefix(' ').unwrap_or(kalan);
+    let ek = ek.strip_prefix('\'').unwrap_or(ek);
+    // "not defteri-ni", "hesap makinesi-ne", "dosya gezgini-ni"
+    let iyelik = ["defteri", "makinesi", "gezgini"].iter().any(|s| ad.ends_with(s));
+    match hal {
+        Hal::Belirtme => matches!(ek, "i" | "u" | "yi" | "yu") || (iyelik && ek == "ni"),
+        Hal::Yonelme => matches!(ek, "e" | "a" | "ye" | "ya") || (iyelik && ek == "ne"),
+    }
+}
+
+/// Katlar, sozcuklerin kenarindaki noktalamayi ve nezaket sozlerini atar.
+pub(crate) fn sadelestir(metin: &str) -> Option<String> {
+    if metin.chars().count() > EN_UZUN {
+        return None;
+    }
+    let katli = fold(metin).replace(['’', '‘', '`', '´'], "'");
+    let mut s: Vec<&str> = katli
+        .split(' ')
+        .map(|w| w.trim_matches(|c: char| ".,!?:;…\"“”".contains(c)))
+        .filter(|w| !w.is_empty())
+        .collect();
+    while matches!(s.first(), Some(&("lutfen" | "hadi" | "bi" | "bir"))) {
+        s.remove(0);
+    }
+    while s.last() == Some(&"lutfen") {
+        s.pop();
+    }
+    (!s.is_empty()).then(|| s.join(" "))
+}
+
+/// Cumle bu fiillerden biriyle bitiyorsa oncesini verir.
+pub(crate) fn fiil_ayir<'a>(cumle: &'a str, fiiller: &[&str]) -> Option<&'a str> {
+    fiiller.iter().find_map(|f| cumle.strip_suffix(f)?.strip_suffix(' '))
+}
+
+/// "X'i ac", "X'i acar misin", "X'e gir": X listede tam olarak varsa.
+fn acma_coz(metin: &str) -> Option<AnindaKomut> {
+    const AC: &[&str] = &[
+        "ac", "acsana", "acar misin", "acabilir misin", "baslat", "baslatsana", "baslatir misin",
+        "baslatabilir misin",
+    ];
+    const GIR: &[&str] = &["gir", "girsene", "girer misin", "girebilir misin"];
+    let s = sadelestir(metin)?;
+    let (hedef, hal) = fiil_ayir(&s, AC)
+        .map(|h| (h, Hal::Belirtme))
+        .or_else(|| fiil_ayir(&s, GIR).map(|h| (h, Hal::Yonelme)))?;
+    ACILANLAR.iter().find(|(_, adlar)| adlar.iter().any(|a| ad_mi(hedef, a, hal))).map(|(k, _)| *k)
+}
+
+fn duyuyor_mu(metin: &str) -> bool {
+    let Some(s) = sadelestir(metin) else { return false };
+    let s = s.strip_prefix("alo ").or_else(|| s.strip_prefix("merhaba ")).unwrap_or(&s);
+    matches!(
+        s,
+        "sesim geliyor mu"
+            | "sesim geliyormu"
+            | "sesim sana geliyor mu"
+            | "sesimi duyuyor musun"
+            | "sesimi duyabiliyor musun"
+            | "sesimi aliyor musun"
+            | "beni duyuyor musun"
+            | "beni duyabiliyor musun"
+            | "duyuyor musun"
+            | "duyuyor musun beni"
+    )
+}
+
+/// Tek basina yazilmis alan adi -> acilacak adres. Yol, port, kullanici adi ve IP kabul edilmez.
+fn alan_adi(metin: &str) -> Option<String> {
+    // Dosya uzantisiyla karismayan yaygin alanlar; gerisi "www." ya da "https://" ister.
+    const YAYGIN: &[&str] = &[
+        "com", "net", "org", "edu", "gov", "tr", "tv", "io", "dev", "gg", "co", "me", "info", "xyz", "online",
+        "site", "shop", "blog", "uk", "de", "fr", "nl", "eu", "us",
+    ];
+    // "www." ile bile dosya sayilanlar.
+    const DOSYA: &[&str] = &[
+        "exe", "bat", "cmd", "msi", "dll", "lnk", "scr", "pif", "vbs", "ps", "txt", "pdf", "doc", "docx", "xls",
+        "xlsx", "ppt", "pptx", "csv", "json", "xml", "zip", "rar", "png", "jpg", "jpeg", "gif", "mov", "py", "js",
+        "rs", "md", "html", "htm",
+    ];
+    // DOS'tan kalma .com programlari.
+    const DOS: &[&str] = &["command", "format", "more", "tree", "mode", "edit", "chcp", "diskcopy", "diskcomp"];
+
+    let t = metin.trim().trim_end_matches(['.', ',', '!', '?', ';', ':']);
+    if !t.is_ascii() || t.len() > 260 {
+        return None;
+    }
+    // ASCII oldugu icin kucuk harfe cevirmek adresi degistirmez.
+    let t = t.to_ascii_lowercase();
+    let (sema, kalan) = match t.split_once("://") {
+        Some((s @ ("http" | "https"), k)) => (Some(s), k),
+        Some(_) => return None,
+        None => (None, t.as_str()),
+    };
+    let host = kalan.strip_suffix('/').unwrap_or(kalan);
+    let etiketler: Vec<&str> = host.split('.').collect();
+    let gecerli = host.len() <= 253
+        && etiketler.len() >= 2
+        && etiketler.iter().all(|e| {
+            !e.is_empty()
+                && e.len() <= 63
+                && e.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !e.starts_with('-')
+                && !e.ends_with('-')
+                // Benzer harfli sahte adlar gizlenebilir.
+                && !e.starts_with("xn--")
+        });
+    let (son, ad) = (*etiketler.last()?, etiketler[0]);
+    if !gecerli || !(2..=24).contains(&son.len()) || !son.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    if DOSYA.contains(&son) {
+        return None;
+    }
+    let acikca = sema.is_some() || (ad == "www" && etiketler.len() >= 3);
+    if !acikca {
+        let com_dosyasi = son == "com" && etiketler.len() == 2 && (ad.len() == 1 || DOS.contains(&ad));
+        if com_dosyasi || !YAYGIN.contains(&son) {
+            return None;
+        }
+    }
+    Some(format!("{}://{host}", sema.unwrap_or("https")))
+}
+
+/// Cozumlenmis istek; calistirma ayridir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Istek {
+    Komut(AnindaKomut),
+    Duyuyorum,
+    /// Dogrulanmis http/https adresi.
+    Site(String),
+    Pencere(PencereIsi),
+}
+
+fn coz(metin: &str) -> Option<Istek> {
+    if let Some(k) = sinifla(metin) {
+        return Some(Istek::Komut(k));
+    }
+    if duyuyor_mu(metin) {
+        return Some(Istek::Duyuyorum);
+    }
+    // Ayristiricinin zaten bildigi komut ("pencereyi buyut") golgelenmez.
+    if Parser::new().parse(metin, 0) != Parsed::NotInstant {
+        return None;
+    }
+    alan_adi(metin).map(Istek::Site).or_else(|| pencere_duzen::coz(metin).map(Istek::Pencere))
+}
+
+fn engellenir(istek: &Istek) -> bool {
+    matches!(
+        istek,
+        Istek::Site(_) | Istek::Pencere(_) | Istek::Komut(AnindaKomut::UygulamaAc(_) | AnindaKomut::UrlAc(..))
+    )
+}
+
 /// Metin bir aninda komutla eslesiyorsa yerel olarak calistirir ve kisa Turkce
-/// onay mesaji dondurur. Eslesmezse `None` doner.
-pub fn dene_calistir(metin: &str) -> Option<String> {
-    let komut = sinifla(metin)?;
-    calistir(komut);
-    Some(onay_mesaji(komut))
+/// onay mesaji dondurur. Eslesmezse ya da uygulama burada acilamiyorsa `None` doner.
+/// `engel`: durdurulmusken ya da deneme kipinde uygulama, site ve pencere islerinin yerine
+/// verilecek cevap. Ses, medya ve benzeri sistem tuslari engellenmez.
+pub fn dene_calistir(metin: &str, engel: Option<&str>) -> Option<String> {
+    let istek = coz(metin)?;
+    if let Some(m) = engel.filter(|_| engellenir(&istek)) {
+        return Some(m.into());
+    }
+    match istek {
+        Istek::Komut(k @ (AnindaKomut::MedyaDurdur | AnindaKomut::MedyaBaslat)) => Some(medya_yap(k)),
+        Istek::Komut(k) if calistir(k) => Some(onay_mesaji(k)),
+        Istek::Komut(AnindaKomut::SesSustur) => Some("Ses kapatılamadı; ses aygıtına ulaşılamıyor.".into()),
+        Istek::Komut(_) => None,
+        // Soru yaziyla da gelebilir.
+        Istek::Duyuyorum => Some("Evet, buradayım; mesajın bana ulaşıyor.".into()),
+        Istek::Site(url) => {
+            adres_ac(&url);
+            Some(format!("{} açılıyor…", url.split_once("://").map_or(url.as_str(), |(_, h)| h)))
+        }
+        Istek::Pencere(p) => pencere_duzen::uygula(&p),
+    }
+}
+
+/// Duraklatma/baslatma yonludur: duran muzik "durdur" denince baslamaz.
+fn medya_yap(k: AnindaKomut) -> String {
+    let durdur = k == AnindaKomut::MedyaDurdur;
+    #[cfg(windows)]
+    let r = win::medya(durdur);
+    #[cfg(not(windows))]
+    let r: Option<bool> = None;
+    match r {
+        Some(true) => onay_mesaji(k),
+        Some(false) if durdur => "Çalan müzik yok.".into(),
+        Some(false) => "Başlatılacak müzik yok ya da zaten çalıyor.".into(),
+        // Windows'un medya denetimine ulasilamadi: tek secenek oynat/duraklat tusu.
+        None => {
+            calistir(AnindaKomut::MedyaOynatDuraklat);
+            onay_mesaji(AnindaKomut::MedyaOynatDuraklat)
+        }
+    }
+}
+
+/// Hangi oynaticilara dokunulacak: `calan[i]` caliyor mu, `etkin` Windows'un sectigi oynatici.
+#[cfg(any(windows, test))]
+fn medya_sec(durdur: bool, calan: &[bool], etkin: Option<usize>) -> Vec<usize> {
+    if durdur {
+        (0..calan.len()).filter(|&i| calan[i]).collect()
+    } else if calan.contains(&true) {
+        Vec::new()
+    } else {
+        etkin.or((!calan.is_empty()).then_some(0)).into_iter().collect()
+    }
 }
 
 fn onay_mesaji(komut: AnindaKomut) -> String {
@@ -109,6 +336,8 @@ fn onay_mesaji(komut: AnindaKomut) -> String {
         AnindaKomut::SesKis => "Ses kısıldı.".into(),
         AnindaKomut::SesSustur => "Sessize alındı.".into(),
         AnindaKomut::MedyaOynatDuraklat => "Müzik oynat/duraklat uygulandı.".into(),
+        AnindaKomut::MedyaDurdur => "Müzik durduruldu.".into(),
+        AnindaKomut::MedyaBaslat => "Müzik başlatıldı.".into(),
         AnindaKomut::MedyaSonraki => "Sonraki şarkıya geçildi.".into(),
         AnindaKomut::MedyaOnceki => "Önceki şarkıya geçildi.".into(),
         AnindaKomut::EkraniKilitle => "Ekran kilitlendi.".into(),
@@ -119,17 +348,45 @@ fn onay_mesaji(komut: AnindaKomut) -> String {
     }
 }
 
+/// Varsayilan ses cikisinin "sessiz" durumu; testte sahtesi verilir.
+#[cfg(any(windows, test))]
+trait Sessizlik {
+    fn sessiz_mi(&self) -> Option<bool>;
+    fn ayarla(&self, sessiz: bool) -> bool;
+}
+
+/// Ac-kapa tusu gibi tersine cevirmez: istenen durumdaysa dokunmaz.
+#[cfg(any(windows, test))]
+fn sessizligi_getir(ses: &dyn Sessizlik, sessiz: bool) -> bool {
+    ses.sessiz_mi() == Some(sessiz) || ses.ayarla(sessiz)
+}
+
+/// `false`: uygulama bu bilgisayarda bulunamadi, istek bilinen yoldan surmeli.
 #[cfg(windows)]
-fn calistir(komut: AnindaKomut) {
-    win::calistir(komut);
+fn calistir(komut: AnindaKomut) -> bool {
+    win::calistir(komut)
+}
+
+#[cfg(windows)]
+fn adres_ac(url: &str) {
+    win::kabuk_ac(url);
 }
 
 #[cfg(target_os = "macos")]
-fn calistir(komut: AnindaKomut) {
+fn adres_ac(url: &str) {
+    let _ = std::process::Command::new("open").arg(url).status();
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn adres_ac(_url: &str) {}
+
+#[cfg(target_os = "macos")]
+fn calistir(komut: AnindaKomut) -> bool {
     use std::process::Command;
     match komut {
         AnindaKomut::SesAc => {
             let _ = Command::new("osascript")
+                .args(["-e", "set volume output muted false"])
                 .args(["-e", "set volume output volume ((output volume of (get volume settings)) + 15)"])
                 .status();
         }
@@ -140,7 +397,7 @@ fn calistir(komut: AnindaKomut) {
         }
         AnindaKomut::SesSustur => {
             let _ = Command::new("osascript")
-                .args(["-e", "set volume output muted (not (output muted of (get volume settings)))"])
+                .args(["-e", "set volume output muted true"])
                 .status();
         }
         AnindaKomut::EkraniKilitle => {
@@ -161,22 +418,34 @@ fn calistir(komut: AnindaKomut) {
             let _ = Command::new("open").arg(url).status();
         }
         AnindaKomut::MedyaOynatDuraklat
+        | AnindaKomut::MedyaDurdur
+        | AnindaKomut::MedyaBaslat
         | AnindaKomut::MedyaSonraki
         | AnindaKomut::MedyaOnceki
         | AnindaKomut::MasaustuGoster
         | AnindaKomut::EkranGoruntusu => {}
     }
+    true
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn calistir(_komut: AnindaKomut) {}
+fn calistir(_komut: AnindaKomut) -> bool {
+    true
+}
 
 #[cfg(windows)]
 mod win {
-    use super::AnindaKomut;
+    use super::{medya_sec, sessizligi_getir, AnindaKomut, Sessizlik};
     use std::os::windows::process::CommandExt;
     use std::path::Path;
     use std::process::Command;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+        COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED,
+    };
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -186,7 +455,6 @@ mod win {
     const VK_D: u8 = 0x44;
     const VK_S: u8 = 0x53;
 
-    const VK_VOLUME_MUTE: u8 = 0xAD;
     const VK_VOLUME_DOWN: u8 = 0xAE;
     const VK_VOLUME_UP: u8 = 0xAF;
     const VK_MEDIA_NEXT_TRACK: u8 = 0xB0;
@@ -197,6 +465,69 @@ mod win {
     extern "system" {
         fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
         fn LockWorkStation() -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            islem: PCWSTR,
+            dosya: PCWSTR,
+            arguman: PCWSTR,
+            dizin: PCWSTR,
+            goster: i32,
+        ) -> isize;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            kok: isize,
+            anahtar: PCWSTR,
+            deger: PCWSTR,
+            bayrak: u32,
+            tur: *mut u32,
+            veri: *mut std::ffi::c_void,
+            boy: *mut u32,
+        ) -> i32;
+    }
+
+    fn genis(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+
+    /// Sabit ya da dogrulanmis adresi kabuk komut satiri kurmadan acar. Tarayicinin
+    /// acilmasi cubugu bekletmesin diye kendi parcaciginda calisir.
+    pub(super) fn kabuk_ac(hedef: &str) {
+        const SW_SHOWNORMAL: i32 = 1;
+        let hedef = genis(hedef);
+        let _ = std::thread::Builder::new().name("adres-ac".into()).spawn(move || unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+            let bos = PCWSTR::null();
+            ShellExecuteW(std::ptr::null_mut(), w!("open"), PCWSTR(hedef.as_ptr()), bos, bos, SW_SHOWNORMAL);
+            if com {
+                CoUninitialize();
+            }
+        });
+    }
+
+    /// Bu ad bir adres protokolu olarak kayitli mi? Kayitsizsa Windows magaza sorusu cikarir.
+    fn protokol_var(ad: &str) -> bool {
+        const HKEY_CLASSES_ROOT: isize = 0x8000_0000_u32 as i32 as isize;
+        const RRF_RT_REG_SZ: u32 = 2;
+        let ad = genis(ad);
+        let yok = std::ptr::null_mut();
+        unsafe {
+            RegGetValueW(
+                HKEY_CLASSES_ROOT,
+                PCWSTR(ad.as_ptr()),
+                w!("URL Protocol"),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                yok,
+                std::ptr::null_mut(),
+            ) == 0
+        }
     }
 
     fn tus_bas(vk: u8) {
@@ -217,6 +548,36 @@ mod win {
         }
     }
 
+    impl Sessizlik for IAudioEndpointVolume {
+        fn sessiz_mi(&self) -> Option<bool> {
+            unsafe { self.GetMute() }.ok().map(|b| b.as_bool())
+        }
+        fn ayarla(&self, sessiz: bool) -> bool {
+            unsafe { self.SetMute(sessiz, std::ptr::null()) }.is_ok()
+        }
+    }
+
+    /// Varsayilan ses cikisi uzerinde calisir; aygit yoksa `None`.
+    pub(super) fn ses_cikisi<T>(is: impl FnOnce(&IAudioEndpointVolume) -> T) -> Option<T> {
+        unsafe {
+            // Parcacik baska kipte acilmissa hata doner ama COM kullanilabilir.
+            let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let ses = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .and_then(|e| e.GetDefaultAudioEndpoint(eRender, eConsole))
+                .and_then(|a| a.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None));
+            // Arayuz, COM kapanmadan birakilir.
+            let sonuc = ses.ok().map(|s| is(&s));
+            if com {
+                CoUninitialize();
+            }
+            sonuc
+        }
+    }
+
+    fn sessiz_yap(sessiz: bool) -> bool {
+        ses_cikisi(|s| sessizligi_getir(s, sessiz)).unwrap_or(false)
+    }
+
     fn cmd_start(hedef: &str) {
         let _ = Command::new("cmd")
             .args(["/C", "start", "", hedef])
@@ -231,9 +592,46 @@ mod win {
             .spawn();
     }
 
-    pub(super) fn calistir(komut: AnindaKomut) {
+    /// `Some(true)`: istek oynaticiya ulasti; `Some(false)`: yapilacak bir sey yok; `None`: denetime ulasilamadi.
+    pub(super) fn medya(durdur: bool) -> Option<bool> {
+        use windows::Media::Control::{
+            GlobalSystemMediaTransportControlsSessionManager as Yonetici,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus as Durum,
+        };
+        let yap = move || -> windows::core::Result<bool> {
+            let y = Yonetici::RequestAsync()?.get()?;
+            let oturumlar: Vec<_> = y.GetSessions()?.into_iter().collect();
+            let calan: Vec<bool> = oturumlar
+                .iter()
+                .map(|o| o.GetPlaybackInfo().and_then(|b| b.PlaybackStatus()).is_ok_and(|d| d == Durum::Playing))
+                .collect();
+            let etkin = y.GetCurrentSession().ok().and_then(|e| oturumlar.iter().position(|o| *o == e));
+            let mut oldu = false;
+            for i in medya_sec(durdur, &calan, etkin) {
+                let is = if durdur { oturumlar[i].TryPauseAsync()? } else { oturumlar[i].TryPlayAsync()? };
+                oldu |= is.get()?;
+            }
+            Ok(oldu)
+        };
+        // Yanit vermeyen oynatici cubugu bekletmesin.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("medya".into())
+            .spawn(move || {
+                let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+                let _ = tx.send(yap().ok());
+                if com {
+                    unsafe { CoUninitialize() };
+                }
+            })
+            .ok()?;
+        rx.recv_timeout(std::time::Duration::from_secs(3)).ok().flatten()
+    }
+
+    pub(super) fn calistir(komut: AnindaKomut) -> bool {
         match komut {
             AnindaKomut::SesAc => {
+                let _ = sessiz_yap(false);
                 for _ in 0..3 {
                     tus_bas(VK_VOLUME_UP);
                 }
@@ -243,8 +641,9 @@ mod win {
                     tus_bas(VK_VOLUME_DOWN);
                 }
             }
-            AnindaKomut::SesSustur => tus_bas(VK_VOLUME_MUTE),
+            AnindaKomut::SesSustur => return sessiz_yap(true),
             AnindaKomut::MedyaOynatDuraklat => tus_bas(VK_MEDIA_PLAY_PAUSE),
+            AnindaKomut::MedyaDurdur | AnindaKomut::MedyaBaslat => return medya(komut == AnindaKomut::MedyaDurdur) == Some(true),
             AnindaKomut::MedyaSonraki => tus_bas(VK_MEDIA_NEXT_TRACK),
             AnindaKomut::MedyaOnceki => tus_bas(VK_MEDIA_PREV_TRACK),
             AnindaKomut::EkraniKilitle => unsafe {
@@ -252,12 +651,13 @@ mod win {
             },
             AnindaKomut::MasaustuGoster => kisayol_bas(&[VK_LWIN, VK_D]),
             AnindaKomut::EkranGoruntusu => kisayol_bas(&[VK_LWIN, VK_LSHIFT, VK_S]),
-            AnindaKomut::UygulamaAc(ad) => uygulama_ac(ad),
-            AnindaKomut::UrlAc(_, url) => cmd_start(url),
+            AnindaKomut::UygulamaAc(ad) => return uygulama_ac(ad),
+            AnindaKomut::UrlAc(_, url) => kabuk_ac(url),
         }
+        true
     }
 
-    fn uygulama_ac(ad: &str) {
+    fn uygulama_ac(ad: &str) -> bool {
         match ad {
             "WhatsApp" => cmd_start("whatsapp:"),
             "Chrome" => cmd_start("chrome"),
@@ -272,7 +672,7 @@ mod win {
                             .args(["--processStart", "Discord.exe"])
                             .creation_flags(CREATE_NO_WINDOW)
                             .spawn();
-                        return;
+                        return true;
                     }
                 }
                 cmd_start("discord:");
@@ -289,8 +689,20 @@ mod win {
             "Not Defteri" => exe_baslat("notepad.exe", &[]),
             "Hesap Makinesi" => exe_baslat("calc.exe", &[]),
             "VS Code" => cmd_start("code"),
-            _ => {}
+            "Claude" => {
+                if !protokol_var("claude") {
+                    return false;
+                }
+                kabuk_ac("claude:");
+            }
+            "Antigravity" => {
+                let Some(yerel) = std::env::var_os("LOCALAPPDATA") else { return false };
+                let exe = Path::new(&yerel).join(r"Programs\antigravity\Antigravity.exe");
+                return exe.is_file() && Command::new(exe).spawn().is_ok();
+            }
+            _ => return false,
         }
+        true
     }
 }
 
@@ -309,22 +721,70 @@ mod tests {
         for s in ["sesi kapat", "Sustur!", "sessize al.", "Sesi kes:"] {
             assert_eq!(sinifla(s), Some(AnindaKomut::SesSustur), "input: {s}");
         }
-        for s in [
-            "müziği durdur",
-            "Şarkıyı durdur.",
-            "MÜZİĞİ DURAKLAT!",
-            "müziği başlat",
-            "şarkıyı başlat?",
-            "oynat duraklat",
-        ] {
-            assert_eq!(sinifla(s), Some(AnindaKomut::MedyaOynatDuraklat), "input: {s}");
+        for s in ["müziği durdur", "Şarkıyı durdur.", "MÜZİĞİ DURAKLAT!"] {
+            assert_eq!(sinifla(s), Some(AnindaKomut::MedyaDurdur), "input: {s}");
         }
+        for s in ["müziği başlat", "şarkıyı başlat?"] {
+            assert_eq!(sinifla(s), Some(AnindaKomut::MedyaBaslat), "input: {s}");
+        }
+        assert_eq!(sinifla("oynat duraklat"), Some(AnindaKomut::MedyaOynatDuraklat));
         for s in ["sonraki şarkı", "Şarkıyı geç!", "sıradaki şarkı.", "Sonraki parça"] {
             assert_eq!(sinifla(s), Some(AnindaKomut::MedyaSonraki), "input: {s}");
         }
         for s in ["önceki şarkı", "Önceki parça!"] {
             assert_eq!(sinifla(s), Some(AnindaKomut::MedyaOnceki), "input: {s}");
         }
+    }
+
+    #[test]
+    fn duran_muzik_durdur_denince_baslamaz() {
+        assert!(medya_sec(true, &[false, false], Some(0)).is_empty());
+        assert_eq!(medya_sec(true, &[true, false, true], Some(1)), [0, 2]);
+        assert!(medya_sec(false, &[false, true], Some(0)).is_empty());
+        assert_eq!(medya_sec(false, &[false, false], Some(1)), [1]);
+        assert_eq!(medya_sec(false, &[false], None), [0]);
+        assert!(medya_sec(false, &[], None).is_empty());
+    }
+
+    /// Yalniz okur: hicbir oynaticiya dokunmaz.
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn canli_medya_denetimi_okunur() {
+        let y = windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager::RequestAsync().unwrap().get().unwrap();
+        println!("oynatici: {}", y.GetSessions().unwrap().Size().unwrap());
+    }
+
+    /// Gercek ses aygitina dokunmaz.
+    struct SahteSes(std::cell::Cell<bool>, std::cell::Cell<u32>);
+    impl Sessizlik for SahteSes {
+        fn sessiz_mi(&self) -> Option<bool> {
+            Some(self.0.get())
+        }
+        fn ayarla(&self, sessiz: bool) -> bool {
+            self.0.set(sessiz);
+            self.1.set(self.1.get() + 1);
+            true
+        }
+    }
+
+    #[test]
+    fn sesi_kapat_ac_kapa_gibi_davranmaz() {
+        for once in [false, true] {
+            for istenen in [false, true] {
+                let s = SahteSes(once.into(), 0.into());
+                assert!(sessizligi_getir(&s, istenen) && sessizligi_getir(&s, istenen));
+                assert_eq!((s.0.get(), s.1.get()), (istenen, u32::from(once != istenen)));
+            }
+        }
+    }
+
+    /// Yalniz okur; ses durumunu degistirmez.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "gercek ses aygiti ister"]
+    fn canli_sessizlik_okunur() {
+        assert!(win::ses_cikisi(|s| s.sessiz_mi()).flatten().is_some());
     }
 
     #[test]
@@ -406,6 +866,142 @@ mod tests {
             "ekranı kilitlemeden önce kaydet",
         ] {
             assert_eq!(sinifla(s), None, "eslesmemeliydi: {s}");
+        }
+    }
+
+    #[test]
+    fn kayitlardaki_istekler_modele_gitmez() {
+        use AnindaKomut::{UrlAc, UygulamaAc};
+        let youtube = UrlAc("YouTube", "https://www.youtube.com");
+        for (s, k) in [
+            ("claudeyi aç", UygulamaAc("Claude")),
+            ("Claude'u açar mısın?", UygulamaAc("Claude")),
+            ("YouTube'u açsana.", youtube),
+            ("lütfen YouTube’u açabilir misin", youtube),
+            ("YouTube'a gir", youtube),
+            ("whatsapı aç", UygulamaAc("WhatsApp")),
+            ("Vatsabı aç!", UygulamaAc("WhatsApp")),
+            ("Batsabı aç!", UygulamaAc("WhatsApp")),
+            ("WhatsApp, Aç,", UygulamaAc("WhatsApp")),
+            ("WhatsApp'a gir.", UygulamaAc("WhatsApp")),
+            ("lolü aç", UygulamaAc("Riot Client")),
+            ("League of Legends'ı aç", UygulamaAc("Riot Client")),
+            ("Riot Games'e gir", UygulamaAc("Riot Client")),
+            ("riot games e girsene", UygulamaAc("Riot Client")),
+            ("Steam'i başlat", UygulamaAc("Steam")),
+            ("VS Code'u aç", UygulamaAc("VS Code")),
+            ("not defterini başlatır mısın", UygulamaAc("Not Defteri")),
+            ("Antigravity'yi aç", UygulamaAc("Antigravity")),
+        ] {
+            assert_eq!(coz(s), Some(Istek::Komut(k)), "input: {s}");
+        }
+        assert_eq!(coz("www.feyyaz.tv"), Some(Istek::Site("https://www.feyyaz.tv".into())));
+        for s in ["sesim geliyor mu?", "Alo, sesim geliyor mu", "Beni duyuyor musun?", "sesimi duyuyor musun"] {
+            assert_eq!(coz(s), Some(Istek::Duyuyorum), "input: {s}");
+        }
+    }
+
+    #[test]
+    fn engel_varken_hicbir_sey_acilmaz_ve_tasinmaz() {
+        for s in ["Edge'i aç", "YouTube'u aç", "www.feyyaz.tv", "Chrome'u sola yasla", "pencereleri yan yana diz"] {
+            assert_eq!(dene_calistir(s, Some("engel")).as_deref(), Some("engel"), "input: {s}");
+        }
+        assert!(!engellenir(&coz("sesi kıs").unwrap()));
+        assert_ne!(dene_calistir("sesim geliyor mu", Some("engel")).as_deref(), Some("engel"));
+        assert_eq!(dene_calistir("youtube'u açma", Some("engel")), None);
+    }
+
+    #[test]
+    fn olumsuz_fiilsiz_ve_cok_isli_cumleler_calismaz() {
+        for s in [
+            "youtube'u açma",
+            "YouTube'u açma!",
+            "whatsapp'ı sakın açma",
+            "youtube'u açmasana",
+            "youtube'u açmaz mısın",
+            "WhatsApp'a girme",
+            "youtube",
+            "WhatsApp",
+            "claude",
+            "aç",
+            "gir",
+            "açar mısın",
+            "YouTube'u aç ve kedi videosu ara",
+            "WhatsApp'ı aç, anneme yaz",
+            "youtube'u aç github'ı aç",
+            "chrome ve spotify aç",
+            "Chrome'u kapat, YouTube'u aç",
+            "YouTube'u aç deme",
+            "neden youtube'u açar mısın",
+            "youtube'u kim açtı",
+            "youtube'dan aç",
+            "youtube'da aç",
+            "youtube'a aç",
+            "chrome'u gir",
+            "whatsapptaki dosyayı aç",
+            "watsonu aç",
+            "claudette'i aç",
+            "loliyi aç",
+            "sesim geliyor mu acaba yoksa mikrofon bozuk mu",
+            "sesim gelmiyor mu",
+            "müziğin sesi geliyor mu",
+            "onu duyuyor musun",
+        ] {
+            assert_eq!(coz(s), None, "eslesmemeliydi: {s}");
+        }
+        assert_eq!(coz(&format!("{} youtube aç", "lütfen ".repeat(100))), None);
+    }
+
+    #[test]
+    fn ayristiricinin_acmalari_golgelenmez() {
+        for s in ["Notion aç", "ayarları aç", "terminal aç", "github.com aç", "open spotify", "Paint'i aç"] {
+            assert_eq!(coz(s), None, "input: {s}");
+            assert_ne!(Parser::new().parse(s, 0), Parsed::NotInstant, "input: {s}");
+        }
+    }
+
+    #[test]
+    fn alan_adi_adrese_cevrilir() {
+        for (s, u) in [
+            ("www.feyyaz.tv", "https://www.feyyaz.tv"),
+            ("github.com", "https://github.com"),
+            (" GitHub.com. ", "https://github.com"),
+            ("https://github.com/", "https://github.com"),
+            ("http://ornek.com.tr", "http://ornek.com.tr"),
+            ("e-devlet.gov.tr", "https://e-devlet.gov.tr"),
+            ("www.x.com", "https://www.x.com"),
+            ("https://claude.ai", "https://claude.ai"),
+            ("www.ornek.app", "https://www.ornek.app"),
+        ] {
+            assert_eq!(alan_adi(s).as_deref(), Some(u), "input: {s}");
+        }
+    }
+
+    #[test]
+    fn dosya_ve_supheli_adresler_acilmaz() {
+        for s in [
+            "", ".", "com", "www", "rapor.md", "a.exe", "x.py", "not.txt", "y.zip", "z.com", "command.com", "logo.ai",
+            "Safari.app", "node.js", "main.rs", "yedek.sh", "www.a.exe", "https://a.exe", "https://a.bat/",
+            "file://github.com", "ftp://github.com", "javascript:alert.com", "ms-settings://a.com", "192.168.1.1",
+            "github.com:8080", "ali@github.com", "https://ali@github.com", "github.com/a/b", "github.com?x=1",
+            "github.com&calc.com", "github.com|calc.com", "\"github.com", "^github.com", "%PATH%.com",
+            "\\\\sunucu.com", "a..com", ".github.com", "-a.com", "a-.com", "a_b.com", "xn--gthub-n4a.com",
+            "şeker.com", "gіthub.com", "github.com aç kapat", "github.com bak", "github.com\ncalc.com", "3.14",
+            "v1.2", "saat 12.30", "https://", "https:///github.com", "localhost",
+        ] {
+            assert_eq!(alan_adi(s), None, "acilmamaliydi: {s}");
+        }
+        let uzun = format!("{}.com", "a".repeat(64));
+        assert_eq!(alan_adi(&uzun), None);
+    }
+
+    #[test]
+    fn her_kayitli_ad_kendisini_acar() {
+        for (k, adlar) in ACILANLAR {
+            for a in *adlar {
+                assert_eq!(*a, fold(a), "katlanmis yazilmali: {a}");
+                assert_eq!(sinifla(&format!("{a} aç")), Some(*k), "{a}");
+            }
         }
     }
 

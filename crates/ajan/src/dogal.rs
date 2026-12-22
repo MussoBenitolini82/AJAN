@@ -1,0 +1,483 @@
+//! `/` yazmadan kullanim. Net cumleler burada dogrudan komuta cevrilir; taninmayan cumlede ayni
+//! ozellikleri model secer (`KOMUT: /...`) ve secimi `izin` denetler.
+use guvenlik::fold;
+
+/// Modelin sectigi komut nasil baslar?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Izin {
+    Dogrudan,
+    /// Kullanici once kendi ekraninda onaylar.
+    Onay,
+    /// Modelin baslatamayacagi ya da bilinmeyen komut.
+    Yok,
+}
+
+/// Isteme eklenir. Yalniz istek metnine gore secilir; ekran ve arac ciktisi komut baslatamaz.
+pub const MODEL_LISTESI: &str = "\
+AJAN ÖZELLİKLERİ: <istek> aşağıdakilerden biriyle tam karşılanıyorsa araç çağırma, ekrana bakma; cevabın yalnız tek satır olsun: KOMUT: /ad değer
+/kasa <soru>: kullanıcının kendi notları, sınav tarihleri, projeleri ve kararları hakkında soru
+/sabah: bugünün özeti (sınavlar, hatırlatıcılar, yarım işler)
+/calis <ders adı> <soru sayısı>: ders dosyasını bulup sınav gibi soru sorar; /calis tekrar: eski yanlışlar
+/ders: bilgisayarda çalan dersi/videoyu dinleyip yazıya döker; /ders bitir: bitirip not çıkarır
+/bekle indirme bitince haber ver | /bekle <program> kapanınca uyut | /bekle render bitince kapat (eylem: haber ver, uyut, kapat)
+/hatirlat <25 dk | 2 saat | 18:30> <mesaj>; /hatirlat: listeler; /hatirlat sil <no>
+/not <metin>: not dosyasına ekler
+/ciz <ölçülü parça tarifi>: SolidWorks'te parça çizer
+/ara <konu>: bilgisayardaki dosya ve notlarda arar; /ac <no>: bulunan dosyayı açar
+/oku: ekrandaki yazıyı metne çevirir
+/cevir, /ozetle, /acikla: yalnız SEÇİLİ metin için
+/sayfa <adres>, /youtube <adres>: istekte adresi yazan sayfayı ya da videoyu özetler
+/rutin <ad>: kayıtlı rutini başlatır; /panolar: kopyalama geçmişi
+/ayarlar: Ajan'ın kendi ayarları (Windows ayarları değil); /gecmis: Ajan'a daha önce yazılanlar; /tema koyu | /tema acik: yalnız Ajan'ın kendi rengi istenirse (pencere, Windows ya da başka program için değil)
+/duzenle sor <indirilenler | masaüstü | belgeler | resimler | tam yol>: klasördeki dosyaları türüne göre alt klasörlere ayırır
+/gorsel png <dosya>, /gorsel jpg <dosya>, /gorsel kucult <dosya> <genişlik>: görsel dosyasını dönüştürür ya da küçültür
+/duzelt <yönerge>: SEÇİLİ yazıyı yönergeye göre yeniden yazıp yerine koyar (kibar, resmi, kısa, hatasız...)
+/zamanla <her gün 9:00 | her cuma 18:00 | hafta içi 8:30 | yarın 9:00 | her 2 saatte bir> <iş>: işi o zamanda yapar; /zamanla: listeler
+/ogret: kullanıcının yaptığı işi izleyip öğrenir; /ogret liste; /ogret yap <ad>: öğrenilen işi tekrarlar
+/toplu pdf <klasör | secili>: PDF birleştirir; /toplu ad tarih <klasör>: tarihe göre adlandırır; /toplu tasi <pdf|zip|resim> <klasör> -> <klasör>; /toplu resim kucult 1280 <klasör>; /toplu geri
+/tablo: ekrandaki tabloyu, listeyi ya da faturayı Excel dosyasına aktarır; /tablo kirp: ekrandan seçilen bölgeyi
+/bakim (değer yazma): bilgisayar neden yavaş; /bakim disk C: : diski ne dolduruyor; /bakim temizle: eski geçici dosyalar
+/sekmeler: tarayıcıda açık sekmeleri listeler
+/sistem: ısınma, sıcaklık, işlemci, bellek, pil; /vram: ekran kartı belleği; /vram bosalt: boşaltır
+Biri tam uymuyorsa bu listeyi yok say, işi her zamanki gibi yap.
+";
+
+pub fn izin(komut: &str, istek: &str) -> Izin {
+    let (ad, arg) = komut.split_once(char::is_whitespace).map_or((komut, ""), |(a, b)| (a, b.trim()));
+    let f = fold(arg);
+    let ilk = f.split(' ').next().unwrap_or_default();
+    match ad {
+        "/kasa" | "/ara" | "/not" | "/ciz" if f.is_empty() => Izin::Yok,
+        // `/ciz` cizmeden once kendisi sorar.
+        "/kasa" | "/ara" | "/not" | "/ciz" | "/sabah" | "/sistem" | "/oku" | "/cevir" | "/ozetle" | "/acikla" => Izin::Dogrudan,
+        "/ayarlar" | "/gecmis" | "/tema" | "/sekmeler" => Izin::Dogrudan,
+        // Tasimadan once planini gosterip kendisi sorar.
+        "/duzenle" if ilk == "sor" => Izin::Dogrudan,
+        // Hepsi dokunmadan once planini gosterip kendisi sorar.
+        "/toplu" if f.is_empty() => Izin::Yok,
+        "/toplu" | "/duzelt" | "/tablo" | "/bakim" => Izin::Dogrudan,
+        "/zamanla" if f.is_empty() => Izin::Dogrudan,
+        "/ogret" if ilk == "liste" => Izin::Dogrudan,
+        "/zamanla" | "/ogret" => Izin::Onay,
+        "/gorsel" if f.is_empty() => Izin::Yok,
+        "/gorsel" => Izin::Onay,
+        "/calis" if ilk == "sil" => Izin::Onay,
+        "/calis" => Izin::Dogrudan,
+        "/hatirlat" if matches!(ilk, "sil" | "iptal" | "temizle") => Izin::Onay,
+        "/hatirlat" => Izin::Dogrudan,
+        "/vram" | "/panolar" if f.is_empty() => Izin::Dogrudan,
+        "/bekle" if ["uyut", "uyku", "kapat"].iter().any(|e| f.split(' ').any(|k| k.starts_with(e))) => Izin::Onay,
+        "/bekle" => Izin::Dogrudan,
+        // Adresi kullanici yazmadiysa baska yerden gelmistir.
+        "/sayfa" | "/youtube" if f.is_empty() => Izin::Yok,
+        "/sayfa" | "/youtube" if istek.contains(arg) => Izin::Dogrudan,
+        "/sayfa" | "/youtube" | "/ders" | "/vram" | "/rutin" | "/ac" | "/panolar" => Izin::Onay,
+        _ => Izin::Yok,
+    }
+}
+
+/// Sozcugun ozgun yazimi ve sade hali.
+struct Soz<'a> {
+    ham: &'a str,
+    sade: String,
+}
+
+fn ayir(metin: &str) -> Vec<Soz<'_>> {
+    let mut v: Vec<Soz> = metin.split_whitespace().map(|h| {
+        let ham = h.trim_end_matches(['.', ',', '!', '?', ';', '…']);
+        Soz { ham, sade: fold(ham).replace('’', "'") }
+    }).filter(|s| !s.ham.is_empty()).collect();
+    let bos = |s: &Soz| matches!(s.sade.as_str(), "lutfen" | "ajan" | "hadi" | "haydi" | "bana" | "simdi" | "hey");
+    while v.first().is_some_and(bos) {
+        v.remove(0);
+    }
+    while v.last().is_some_and(|s| bos(s) || matches!(s.sade.as_str(), "misin" | "musun")) {
+        v.pop();
+    }
+    // "çevirir misin" -> "çevir"
+    if let Some(s) = v.last_mut() {
+        for (uzun, kisa) in [
+            ("hatirlatir", "hatirlat"), ("cevirir", "cevir"), ("cizer", "ciz"), ("ozetler", "ozetle"), ("aciklar", "acikla"),
+            ("bulur", "bul"), ("alir", "al"), ("dinler", "dinle"), ("verir", "ver"), ("gosterir", "goster"), ("okur", "oku"),
+            ("duzenler", "duzenle"), ("toparlar", "toparla"), ("kucultur", "kucult"), ("yapar", "yap"), ("acar", "ac"),
+        ] {
+            if s.sade == uzun {
+                s.sade = kisa.into();
+            }
+        }
+    }
+    v
+}
+
+fn ham(v: &[Soz]) -> String {
+    v.iter().map(|s| s.ham).collect::<Vec<_>>().join(" ")
+}
+
+/// Cumle net bir ozellik istegiyse karsiligi olan komut.
+pub fn komut(metin: &str) -> Option<String> {
+    let metin = metin.trim();
+    if metin.starts_with('/') || metin.contains('\n') || metin.chars().count() > 300 {
+        return None;
+    }
+    if let Some(k) = not_al(metin) {
+        return Some(k);
+    }
+    let v = ayir(metin);
+    let s: Vec<&str> = v.iter().map(|x| x.sade.as_str()).collect();
+    if let Some(k) = sabit(&s.join(" ")) {
+        return Some(k.into());
+    }
+    hatirlat(&v, &s).or_else(|| bekle(&s)).or_else(|| kasa(&v, &s, metin)).or_else(|| ciz(&v, &s)).or_else(|| ara(&v, &s)).or_else(|| duzenle(&v, &s)).or_else(|| gorsel(metin))
+        .or_else(|| crate::ogret::cumle(metin)).or_else(|| crate::yazi_duzelt::cumle(metin)).or_else(|| crate::toplu::cumle(metin))
+        .or_else(|| crate::tablo::cumle(metin)).or_else(|| crate::bakim::cumle(metin)).or_else(|| {
+        match s[..] {
+            [_, .., "baslat"] if v.len() == 3 && matches!(s[1], "rutinini" | "rutini") => Some(format!("/rutin {}", v[0].ham)),
+            _ => None,
+        }
+    })
+}
+
+fn sabit(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "bugun ne var" | "bugun neler var" | "bugun ne yapacagim" | "bugun ne yapmam lazim" | "bugun ne yapmaliyim" | "gunun ozeti"
+        | "sabah ozeti" | "sabah ozetini goster" | "sabah ozetini ver" | "sabah ozetini oku" | "gunluk ozet" | "gunun ozetini ver" => "/sabah",
+        "bu dersi dinle" | "dersi dinle" | "bu dersi dinle not cikar" | "bu dersi dinle not al" | "bu dersi dinle ve not cikar"
+        | "bu dersi dinle ve not al" | "dersi dinle not cikar" | "dersi dinle ve not cikar" | "dersi dinle ve not al" | "dersi dinle not al"
+        | "ders dinlemeyi baslat" | "ders dinlemeye basla" | "bu dersi yaziya dok" | "dersi yaziya dok" | "bu videoyu dinle not cikar"
+        | "bu videoyu dinle ve not cikar" | "bu videoyu yaziya dok" => "/ders",
+        "ders bitti" | "dersi bitir" | "ders dinlemeyi bitir" | "ders bitti not cikar" | "ders bitti notu cikar" => "/ders bitir",
+        "ders dinlemeyi iptal et" | "dersi iptal et" => "/ders iptal",
+        "sunu cevir" | "bunu cevir" | "secili metni cevir" | "seciliyi cevir" | "sectigimi cevir" | "secili yaziyi cevir" => "/cevir",
+        "secili metni ozetle" | "seciliyi ozetle" | "sectigimi ozetle" | "secili yaziyi ozetle" => "/ozetle",
+        "secili metni acikla" | "seciliyi acikla" | "sectigimi acikla" | "secili yaziyi acikla" => "/acikla",
+        "ekrandaki yaziyi oku" | "ekrandaki metni oku" | "ekrani oku" | "ekrandaki yazilari oku" => "/oku",
+        "bilgisayarin durumu" | "bilgisayarin durumu nasil" | "bilgisayarimin durumu nasil" | "sistem durumu" | "bilgisayar isindi mi"
+        | "sistem durumunu goster" | "bilgisayar kac derece" => "/sistem",
+        "ekran kartinin durumu" | "ekran karti durumu" | "ekran karti bellegi ne kadar dolu" => "/vram",
+        "ekran kartini bosalt" | "ekran karti bellegini bosalt" | "vrami bosalt" | "vram bosalt" => "/vram bosalt",
+        "sesli not al" | "sesli not kaydet" => "/sesnot",
+        "pano gecmisi" | "pano gecmisini goster" | "pano gecmisini ac" | "kopyalama gecmisi" | "kopyalama gecmisini goster"
+        | "son kopyaladiklarim" | "son kopyaladiklarimi goster" => "/panolar",
+        "hatirlaticilarim" | "hatirlaticilarimi goster" | "hatirlaticilari goster" | "hatirlaticilarim neler" => "/hatirlat",
+        "son notlarim" | "son notlarimi goster" => "/not",
+        "ayarlarini ac" | "ayarlarini goster" | "ajanin ayarlarini ac" | "ajanin ayarlarini goster" | "ajan ayarlarini ac" => "/ayarlar",
+        "gecmisi ac" | "gecmisi goster" | "gecmisimi goster" | "gecmisini ac" | "gecmisini goster" | "komut gecmisi" | "komut gecmisini goster"
+        | "daha once ne yazdim" | "onceden ne yazdim" => "/gecmis",
+        "temayi degistir" | "temani degistir" => "/tema",
+        "koyu tema" | "koyu temaya gec" | "koyu tema yap" | "temani koyu yap" | "karanlik temaya gec" | "karanlik tema" => "/tema koyu",
+        "acik tema" | "acik temaya gec" | "acik tema yap" | "temani acik yap" | "aydinlik temaya gec" | "aydinlik tema" => "/tema acik",
+        "sohbet modunu ac" | "sohbet modunu kapat" | "sesli sohbeti baslat" | "sesli sohbet baslat" => "/sohbet",
+        "sohbeti temizle" | "yeni sohbet" | "yeni sohbet baslat" | "konusmayi temizle" => "/yenisohbet",
+        "kopyaladigimi ozetle" | "panoyu ozetle" | "panodaki metni ozetle" => "/pano",
+        "goster moduna gec" | "gosterme moduna gec" => "/goster",
+        "yap moduna gec" | "yapma moduna gec" => "/yap",
+        "acik sekmelerim" | "acik sekmeleri goster" | "acik sekmelerimi goster" | "sekmeleri listele" | "sekmelerimi listele" => "/sekmeler",
+        "neler yaptin" | "son yaptiklarin" | "son yaptiklarini goster" | "bugun neler yaptin" => "/zaman",
+        "son duzenlemeyi geri al" | "klasor duzenlemeyi geri al" | "klasor duzenlemesini geri al" => "/geri",
+        "dosyalarimi indeksle" | "dosyalari indeksle" | "arama kaydini yenile" => "/indeksle",
+        "ekrandan bolge sec" | "ekrandan bir bolge sec" | "ekrandan yer sec" => "/kirp",
+        "becerilerim" | "becerilerini goster" | "becerilerimi goster" => "/beceri",
+        "hizini olc" => "/hiz",
+        "neyi bekliyorsun" | "beklemeleri goster" => "/bekle",
+        _ => return None,
+    })
+}
+
+/// "not al: sütü unutma", "şunu not et sütü unutma"
+fn not_al(metin: &str) -> Option<String> {
+    let mut kalan = metin;
+    let mut al = || {
+        let k = kalan.trim_start();
+        let (a, b) = k.split_once(char::is_whitespace).unwrap_or((k, ""));
+        let iki_nokta = a.ends_with([':', ',']);
+        kalan = b;
+        (fold(a.trim_end_matches([':', ','])), iki_nokta)
+    };
+    let mut ilk = al();
+    if matches!(ilk.0.as_str(), "ajan" | "sunu" | "bunu") {
+        ilk = al();
+    }
+    let fiil = al();
+    if ilk.0 != "not" || ilk.1 || !matches!(fiil.0.as_str(), "al" | "et" | "ekle") {
+        return None;
+    }
+    let icerik = kalan.trim();
+    // "not al ve kaydet", "not al sonra kapat": icerik degil, ikinci is.
+    let ilk_soz = fold(icerik.split_whitespace().next()?);
+    (!matches!(ilk_soz.as_str(), "ve" | "sonra" | "defteri" | "defterine")).then(|| format!("/not {icerik}"))
+}
+
+fn sayi(s: &str) -> Option<u64> {
+    const YAZI: [&str; 10] = ["bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on"];
+    s.parse().ok().filter(|n| *n > 0).or_else(|| YAZI.iter().position(|y| *y == s).map(|i| i as u64 + 1)).or(match s {
+        "onbes" => Some(15),
+        "yirmi" => Some(20),
+        "otuz" => Some(30),
+        "kirk" => Some(40),
+        "elli" => Some(50),
+        _ => None,
+    })
+}
+
+/// "18:30'da", "18.30", "9:05'te" -> "18:30"
+fn saat(s: &str) -> Option<String> {
+    let s = s.split('\'').next()?;
+    let (a, b) = s.split_once([':', '.'])?;
+    let (sa, dk) = (a.parse::<u32>().ok()?, b.parse::<u32>().ok()?);
+    (b.len() == 2 && sa < 24 && dk < 60).then(|| format!("{sa}:{dk:02}"))
+}
+
+/// Yalniz suresi kesin olan cumle; "yarın", "akşam" gibi zamanlar modele kalir.
+fn hatirlat(v: &[Soz], s: &[&str]) -> Option<String> {
+    let n = s.len();
+    if n < 3 || s[n - 1] != "hatirlat" || s.iter().any(|x| {
+        ["yarin", "aksam", "sabah", "gece", "ogle", "hafta", "gun", "her", "pazar", "sali", "cars", "persembe", "cuma"].iter().any(|g| x.starts_with(g))
+    }) {
+        return None;
+    }
+    let birim = |x: &str| match x {
+        "saniye" | "sn" => Some("sn"),
+        "dakika" | "dk" => Some("dk"),
+        "saat" => Some("saat"),
+        _ => None,
+    };
+    let (zaman, bas, son) = (0..n - 1).find_map(|i| {
+        if s[i] == "yarim" && s.get(i + 1) == Some(&"saat") && s.get(i + 2) == Some(&"sonra") {
+            return Some(("30 dk".to_string(), i, i + 3));
+        }
+        if let (Some(k), Some(b), Some(&"sonra")) = (sayi(s[i]), s.get(i + 1).and_then(|b| birim(b)), s.get(i + 2)) {
+            return Some((format!("{k} {b}"), i, i + 3));
+        }
+        let t = saat(s[i])?;
+        // "18.30 da" ayri yazilabilir.
+        let ekli = |x: &str| matches!(x, "da" | "de" | "ta" | "te");
+        let ayri = s.get(i + 1).is_some_and(|x| ekli(x));
+        // "12.50 lira", "3.15 surumu" saat degildir: noktali yazim saat oldugunu ayrica belli etmeli.
+        if !s[i].contains(':') && !ayri && !(i > 0 && s[i - 1] == "saat") && !s[i].split_once('\'').is_some_and(|(_, x)| ekli(x)) {
+            return None;
+        }
+        let son = i + 1 + ayri as usize;
+        Some((t, i - (i > 0 && s[i - 1] == "saat") as usize, son))
+    })?;
+    // Iki ayri zaman ya da "1 saat 20 dakika sonra" belirsizdir.
+    if s[..bas].iter().chain(&s[son..]).any(|x| birim(x).is_some() || saat(x).is_some()) {
+        return None;
+    }
+    let mesaj: Vec<&str> = v[..bas].iter().chain(&v[son..n - 1]).filter(|x| x.sade != "bana").map(|x| x.ham).collect();
+    Some(format!("/hatirlat {zaman} {}", mesaj.join(" ")).trim_end().to_string())
+}
+
+fn bekle(s: &[&str]) -> Option<String> {
+    let (son, bas) = s.split_last()?;
+    let sade = match *son {
+        "soyle" | "bildir" => format!("{} haber ver", bas.join(" ")),
+        "ver" | "uyut" | "kapat" => s.join(" "),
+        _ => return None,
+    };
+    crate::bekle::net_mi(&sade).then(|| format!("/bekle {sade}"))
+}
+
+fn kasa(v: &[Soz], s: &[&str], metin: &str) -> Option<String> {
+    const IS: [&str; 9] = ["ekle", "yaz", "kaydet", "ac", "sil", "tasi", "gonder", "kopyala", "yapistir"];
+    if s.len() < 3 || s.iter().any(|x| IS.contains(x)) {
+        return None;
+    }
+    let notlarda = s.iter().any(|x| matches!(*x, "notlarimda" | "notlarimdan" | "notlarima" | "kasamda" | "kasama" | "kasamdan"));
+    let sinav = s.windows(2).any(|w| w == ["ne", "zaman"])
+        && s.iter().any(|x| ["final", "vize", "sinav", "butunleme"].iter().any(|g| x.starts_with(g)));
+    if !notlarda && !sinav {
+        return None;
+    }
+    // Soru isareti ve ozgun yazim korunur.
+    let soru = if ham(v).len() == metin.len() { ham(v) } else { metin.to_string() };
+    Some(format!("/kasa {soru}"))
+}
+
+fn ciz(v: &[Soz], s: &[&str]) -> Option<String> {
+    const SEKIL: [&str; 13] =
+        ["plaka", "silindir", "mil", "boru", "flans", "kutu", "blok", "delik", "parca", "disk", "pul", "braket", "levha"];
+    let (son, bas) = s.split_last()?;
+    let rakam = bas.iter().any(|x| x.contains(|c: char| c.is_ascii_digit()));
+    let sekil = bas.iter().any(|x| x.starts_with("solidworks") || SEKIL.iter().any(|k| x.starts_with(k)));
+    let baska = bas.iter().any(|x| ["paint", "ekran", "kagit", "autocad", "fusion"].iter().any(|k| x.starts_with(k)));
+    (*son == "ciz" && rakam && sekil && !baska).then(|| format!("/ciz {}", ham(&v[..v.len() - 1])))
+}
+
+/// "lineer özet dosyasını bul", "bütçe dosyası nerede"
+fn ara(v: &[Soz], s: &[&str]) -> Option<String> {
+    let n = s.len();
+    if !(3..=8).contains(&n) || !matches!(s[n - 1], "bul" | "ara" | "nerede") {
+        return None;
+    }
+    let dosya = matches!(s[n - 2], "dosyasini" | "dosyasi" | "dosyami" | "dosyam" | "pdfini" | "pdf'ini" | "belgesini" | "belgesi");
+    let baska = s.iter().any(|x| ["google", "internet", "web", "chrome", "edge", "opera", "youtube", "bu", "su", "ve"].iter().any(|k| {
+        x == k || k.len() > 3 && x.starts_with(k)
+    }));
+    (dosya && !baska).then(|| format!("/ara {}", ham(&v[..n - 2])))
+}
+
+/// "indirilenleri düzenle", "masaüstünü toparla", "C:\Dersler klasörünü düzenle"
+fn duzenle(v: &[Soz], s: &[&str]) -> Option<String> {
+    let (fiil, mut bas) = s.split_last()?;
+    if !matches!(*fiil, "duzenle" | "toparla" | "topla") {
+        return None;
+    }
+    let klasorlu = matches!(bas.last(), Some(&"klasorunu" | &"klasorumu"));
+    if klasorlu {
+        bas = &bas[..bas.len() - 1];
+    }
+    let ad = match bas {
+        [bir] => match *bir {
+            "indirilenler" | "indirilenleri" | "indirilenlerimi" => "indirilenler",
+            "masaustu" | "masaustunu" | "masaustumu" => "masaüstü",
+            "belgeler" | "belgeleri" | "belgelerimi" if klasorlu || *bir != "belgeler" => "belgeler",
+            "resimler" | "resimleri" | "resimlerimi" if klasorlu => "resimler",
+            _ if klasorlu && tam_yol(v[0].ham) => v[0].ham,
+            _ => return None,
+        },
+        [_, _, ..] if klasorlu && tam_yol(v[0].ham) => return Some(format!("/duzenle sor {}", ham(&v[..bas.len()]))),
+        _ => return None,
+    };
+    Some(format!("/duzenle sor {ad}"))
+}
+
+fn tam_yol(s: &str) -> bool {
+    let b = s.trim_start_matches('"').as_bytes();
+    b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
+
+/// "tatil.png'yi jpg yap", "C:\a b\x.png dosyasını jpg'ye çevir", "logo.png'yi küçült"
+fn gorsel(metin: &str) -> Option<String> {
+    let v = ayir(metin);
+    let s: Vec<&str> = v.iter().map(|x| x.sade.as_str()).collect();
+    // Dosya adi ilk uzantida biter; ad boslukluysa tirnakla ya da tam yolla yazilir.
+    const UZANTI: [&str; 7] = [".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".tiff"];
+    let i = v.iter().position(|x| {
+        let ad = x.ham.split(['\'', '’', '"']).filter(|p| !p.is_empty()).next().unwrap_or_default().to_ascii_lowercase();
+        UZANTI.iter().any(|u| ad.ends_with(u) && ad.len() > u.len())
+    })?;
+    let tirnakli = v[0].ham.starts_with('"');
+    if i > 0 && !tirnakli && !tam_yol(v[0].ham) {
+        return None;
+    }
+    let son = v[i].ham.trim_start_matches('"');
+    let son = son.split(['\'', '’', '"']).next()?;
+    let mut ad: Vec<&str> = v[..i].iter().map(|x| x.ham.trim_start_matches('"')).collect();
+    ad.push(son);
+    let ad = ad.join(" ");
+    let mut k = &s[i + 1..];
+    if matches!(k.first(), Some(&"dosyasini" | &"resmini" | &"gorselini" | &"fotografini")) {
+        k = &k[1..];
+    }
+    let sayi = |x: &str| x.parse::<u32>().ok().filter(|n| (16..=10_000).contains(n));
+    match k {
+        [t, "yap" | "cevir" | "donustur"] => {
+            let t = t.trim_start_matches('.').split('\'').next()?;
+            match t {
+                "png" | "pngye" => Some(format!("/gorsel png {ad}")),
+                "jpg" | "jpeg" | "jpgye" | "jpge" => Some(format!("/gorsel jpg {ad}")),
+                _ => None,
+            }
+        }
+        ["kucult"] => Some(format!("/gorsel kucult \"{ad}\"")),
+        [n, "piksele" | "piksel" | "pikselle", "kucult"] => sayi(n).map(|n| format!("/gorsel kucult \"{ad}\" {n}")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn net_cumleler_komuta_cevrilir() {
+        for (m, k) in [
+            ("Bugün ne var?", "/sabah"),
+            ("bu dersi dinle, not çıkar", "/ders"),
+            ("Ders bitti.", "/ders bitir"),
+            ("şunu çevir", "/cevir"),
+            ("Seçili metni özetler misin?", "/ozetle"),
+            ("ekrandaki yazıyı oku", "/oku"),
+            ("ekran kartını boşalt", "/vram bosalt"),
+            ("sesli not al", "/sesnot"),
+            ("not al: Sütü unutma", "/not Sütü unutma"),
+            ("Şunu not et yarın kargo gelecek", "/not yarın kargo gelecek"),
+            ("25 dakika sonra mola hatırlat", "/hatirlat 25 dk mola"),
+            ("Bana 18:30'da İlaç almayı hatırlat", "/hatirlat 18:30 İlaç almayı"),
+            ("saat 9.05 te dersi hatırlatır mısın", "/hatirlat 9:05 dersi"),
+            ("yarım saat sonra çayı hatırlat", "/hatirlat 30 dk çayı"),
+            ("18.30'da çayı hatırlat", "/hatirlat 18:30 çayı"),
+            ("iki saat sonra çamaşırı hatırlat lütfen", "/hatirlat 2 saat çamaşırı"),
+            ("indirme bitince bilgisayarı uyut", "/bekle indirme bitince bilgisayari uyut"),
+            ("render bitince haber ver", "/bekle render bitince haber ver"),
+            ("indirme bitince bana söyle", "/bekle indirme bitince bana haber ver"),
+            ("chrome kapanınca haber verir misin", "/bekle chrome kapaninca haber ver"),
+            ("Lineer finalim ne zaman?", "/kasa Lineer finalim ne zaman?"),
+            ("notlarımda kavurma makinesi hakkında ne var", "/kasa notlarımda kavurma makinesi hakkında ne var"),
+            ("100x60x10 plaka çiz", "/ciz 100x60x10 plaka"),
+            ("100'e 60, 10 kalınlıkta plaka çizer misin?", "/ciz 100'e 60 10 kalınlıkta plaka"),
+            ("bütçe dosyasını bul", "/ara bütçe"),
+            ("staj raporu dosyam nerede", "/ara staj raporu"),
+            ("çalışma rutinini başlat", "/rutin çalışma"),
+            ("sana bir iş öğreteceğim", "/ogret"),
+            ("seçili yazıyı daha kibar yaz", "/duzelt daha kibar yaz"),
+            ("indirilenlerdeki pdf'leri birleştir", "/toplu pdf indirilenler"),
+            ("ekrandaki tabloyu excel'e aktar", "/tablo"),
+            ("bilgisayarım neden yavaş?", "/bakim"),
+            ("ajan ayarlarını aç", "/ayarlar"),
+            ("geçmişi göster", "/gecmis"),
+            ("Koyu temaya geç", "/tema koyu"),
+            ("açık tema yap", "/tema acik"),
+            ("yeni sohbet", "/yenisohbet"),
+            ("indirilenleri düzenle", "/duzenle sor indirilenler"),
+            ("İndirilenler klasörünü düzenler misin?", "/duzenle sor indirilenler"),
+            ("masaüstünü toparla", "/duzenle sor masaüstü"),
+            (r"C:\Ders Notları\Fizik klasörünü düzenle", r"/duzenle sor C:\Ders Notları\Fizik"),
+            ("son düzenlemeyi geri al", "/geri"),
+            ("tatil.png'yi jpg yap", "/gorsel jpg tatil.png"),
+            ("tatil.jpg'yi png'ye çevir", "/gorsel png tatil.jpg"),
+            (r"C:\a b\Logo Son.png dosyasını jpg'ye çevir", r"/gorsel jpg C:\a b\Logo Son.png"),
+            ("\"yaz tatili.png\" dosyasını jpg yap", "/gorsel jpg yaz tatili.png"),
+            ("logo.png'yi 800 piksele küçült", "/gorsel kucult \"logo.png\" 800"),
+            ("logo.png'yi küçült", "/gorsel kucult \"logo.png\""),
+        ] {
+            assert_eq!(komut(m).as_deref(), Some(k), "{m}");
+        }
+    }
+
+    #[test]
+    fn baska_isler_modele_ya_da_aninda_komuta_kalir() {
+        for m in ["Ahmet'e 12.50 lira borcu hatırlat", "3.15 sürümünü hatırlat",
+            "chrome'u aç", "müziği durdur", "not defterini aç", "notlarımı aç", "notlarıma şunu ekle süt", "bunu özetle", "bu sayfayı özetle",
+            "yarın dersi hatırlat", "akşam 18:30'da ilacı hatırlat", "1 saat 20 dakika sonra çayı hatırlat", "0 dk sonra mola hatırlat",
+            "bana bunu hatırlat", "şarkı bitince kapat", "bilgisayarı kapat", "bilgisayarı uyut", "pencereyi kapat", "ekrana ok çiz",
+            "paint'te 2 kutu çiz", "kedi çiz", "google'da lineer özet dosyasını ara", "bu dosyayı bul", "kargom ne zaman gelecek", "sınav",
+            "ayarları aç", "Windows ayarlarını aç", "chrome geçmişini aç", "tarayıcı geçmişini aç", "belgeyi düzenle", "resmi düzenle",
+            "bu metni düzenle", "windows'u koyu temaya geçir", "resmi jpg yap", "bu resim.png'yi jpg yap", "a.png'yi sil", "paint'i küçült",
+            "masaüstünü göster", "belgeler klasörünü aç",
+            "not al", "not al ve kaydet", "/kasa x", "ahmet'e yaz: not al sütü", "sesi 30 yap", "saat kaç", "ders programını aç", "",
+        ] {
+            assert_eq!(komut(m), None, "{m}");
+        }
+    }
+
+    #[test]
+    fn modelin_sectigi_komut_denetlenir() {
+        use Izin::*;
+        for (k, b) in [
+            ("/kasa lineer finali", Dogrudan), ("/kasa", Yok), ("/hatirlat 25 dk mola", Dogrudan), ("/hatirlat temizle", Onay),
+            ("/bekle indirme bitince haber ver", Dogrudan), ("/bekle indirme bitince uyut", Onay), ("/bekle x kapanınca bilgisayarı KAPAT", Onay),
+            ("/ders", Onay), ("/vram", Dogrudan), ("/vram bosalt", Onay), ("/calis sil lineer", Onay), ("/calis lineer 5", Dogrudan),
+            ("/sayfa https://a.com/x", Dogrudan), ("/sayfa https://kotu.com/?q=gizli", Onay), ("/sayfa", Yok), ("/baslangic ac", Yok),
+            ("/makro x", Yok), ("/duzenle C:\\x", Yok), ("/duzenle geri-al", Yok), ("/duzenle sor indirilenler", Dogrudan), ("/ayarlar", Dogrudan), ("/gorsel png a.jpg", Onay), ("/yap", Yok), ("/beceri ekle x", Yok), ("/yok", Yok), ("rm -rf", Yok), ("", Yok),
+        ] {
+            assert_eq!(izin(k, "https://a.com/x sayfasını özetle"), b, "{k}");
+        }
+        // Listedeki her komut taninir.
+        for s in MODEL_LISTESI.lines().filter(|s| s.starts_with('/')) {
+            let ad = s.split([' ', ':', ',', ';']).next().unwrap();
+            let arg = if ad == "/duzenle" { "sor deger" } else { "deger" };
+            assert_ne!(izin(&format!("{ad} {arg}"), "deger"), Yok, "{s}");
+        }
+    }
+}

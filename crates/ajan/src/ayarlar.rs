@@ -54,6 +54,10 @@ pub struct Ayarlar {
     pub gemini_api_model: String,
     /// Istege bagli Gemini API anahtari (bos ise GEMINI_API_KEY ortam degiskenine bakilir).
     pub gemini_api_anahtar: Option<String>,
+    /// Notlarin (Obsidian kasasi) klasoru. Bos ise AJAN_NOT_KLASORU ortam degiskenine bakilir.
+    pub kasa_klasoru: Option<String>,
+    /// Sabah ilk acilista kisa ozet (yaklasan sinavlar, hatirlaticilar, yarim isler) gosterilsin mi.
+    pub sabah_ozeti: bool,
 }
 
 impl Default for Ayarlar {
@@ -83,6 +87,8 @@ impl Default for Ayarlar {
             api_anahtar: None,
             gemini_api_model: "gemini-2.5-flash".into(),
             gemini_api_anahtar: None,
+            kasa_klasoru: None,
+            sabah_ozeti: true,
         }
     }
 }
@@ -100,21 +106,38 @@ impl Ayarlar {
         let Ok(metin) = std::fs::read_to_string(yol) else {
             return Self::default();
         };
-        match serde_json::from_str::<Self>(&metin) {
+        match Self::coz(&metin) {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("ayarlar.json okunamadi, varsayilan kullaniliyor: {e}");
+                let _ = crate::dosya::bozugu_sakla(yol);
                 Self::default()
             }
         }
     }
 
+    /// Not Defteri dosyanin basina BOM koyabilir.
+    fn coz(metin: &str) -> serde_json::Result<Self> {
+        serde_json::from_str(metin.trim_start_matches('\u{feff}'))
+    }
+
+    /// Ayar dosyasi varsayilana donulmesine yol aciyorsa kullaniciya gosterilecek neden.
+    pub fn sorun() -> Option<String> {
+        Self::yol().and_then(|p| Self::yol_sorunu(&p))
+    }
+
+    fn yol_sorunu(yol: &Path) -> Option<String> {
+        let neden = match std::fs::read_to_string(yol) {
+            Ok(m) => format!("bozuk, satır {}", Self::coz(&m).err()?.line()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => format!("okunamadı ({e})"),
+        };
+        Some(format!("Ayar dosyan {neden}; varsayılan ayarlar kullanılıyor. `/ayarlar` ile düzelt: `{}`", yol.display()))
+    }
+
     pub fn yola_kaydet(&self, yol: &Path) -> std::io::Result<()> {
-        if let Some(ust) = yol.parent() {
-            std::fs::create_dir_all(ust)?;
-        }
         let metin = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(yol, metin)
+        crate::dosya::atomik_yaz(yol, metin)
     }
 
     /// Dosya yoksa varsayilanlarla olusturur ve yolunu doner.
@@ -167,5 +190,19 @@ mod tests {
         let okunan = Ayarlar::yoldan_yukle(&yol);
         let _ = std::fs::remove_file(&yol);
         assert_eq!(okunan, a);
+    }
+
+    #[test]
+    fn bozuk_ayar_soylenir_bom_kabul_edilir() {
+        let yol = std::env::temp_dir().join(format!("ajan-ayar-sorun-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&yol);
+        assert_eq!(Ayarlar::yol_sorunu(&yol), None);
+        std::fs::write(&yol, "\u{feff}{\"piper_kullan\": false}").unwrap();
+        assert_eq!(Ayarlar::yol_sorunu(&yol), None);
+        assert!(!Ayarlar::yoldan_yukle(&yol).piper_kullan);
+        std::fs::write(&yol, "{\n\"piper_kullan\": false,,\n}").unwrap();
+        assert!(Ayarlar::yol_sorunu(&yol).unwrap().contains("bozuk, satır 2"));
+        let _ = std::fs::remove_file(&yol);
+        let _ = std::fs::remove_file(yol.with_extension("json.bozuk"));
     }
 }

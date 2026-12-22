@@ -685,7 +685,7 @@ pub fn kirp_ve_sor(ayar: &Ayarlar, soru: &str) -> Result<String, String> {
 
 /// Ekran bolgesi yakalar (Windows: saf Win32 katmanli secici + RAM ici WinRT JPEG, macOS: `screencapture -i`).
 /// Iptal veya cok kucuk secimde `Ok(None)` doner.
-fn bolge_kirp() -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn bolge_kirp() -> Result<Option<Vec<u8>>, String> {
     #[cfg(windows)]
     {
         win_kirp::bolge_kirp()

@@ -31,7 +31,7 @@ pub fn sade(s: &str) -> String {
 
 /// Modelin yazdigi ad yalniz bir addir: yol, adres, degisken ya da komut satiri olamaz.
 pub fn ad_denetle(ad: &str) -> Result<String> {
-    let yasak = |c: char| c.is_control() || "\\/:*?\"<>|%^&;$`=,@'".contains(c);
+    let yasak = |c: char| c.is_control() || "\\/:*?\"<>|%^&;$`=@".contains(c);
     if ad.contains(yasak) || ad.contains("..") {
         return Err(Error::Blocked("yalniz uygulama adi verilebilir; yol, adres veya komut degil".into()));
     }
@@ -227,6 +227,7 @@ mod tests {
         assert_eq!(ad_denetle("Not Defteri uygulaması").unwrap(), "not defteri");
         assert_eq!(ad_denetle("NOTEPAD.EXE").unwrap(), "notepad");
         assert_eq!(ad_denetle("ğ").unwrap(), "g");
+        assert_eq!(ad_denetle("Baldur's Gate 3").unwrap(), sade("Baldur's Gate 3"));
         for k in [
             "C:\\a.exe",
             "..\\x",

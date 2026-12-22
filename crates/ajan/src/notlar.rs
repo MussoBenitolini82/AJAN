@@ -218,11 +218,9 @@ pub fn rutin_dosyasi() -> Option<PathBuf> {
     crate::veri_klasoru_yolu().map(|d| d.join("Ajan").join("rutinler.json"))
 }
 
-pub fn rutinleri_yukle_yoldan(yol: &Path) -> Vec<Rutin> {
-    std::fs::read_to_string(yol)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+/// Dosya yoksa bos liste; var ama okunamiyorsa hata.
+pub fn rutinleri_yukle_yoldan(yol: &Path) -> Result<Vec<Rutin>, String> {
+    crate::dosya::json_liste(yol)
 }
 
 pub fn rutinleri_kaydet_yola(yol: &Path, liste: &[Rutin]) -> Result<(), String> {
@@ -231,11 +229,11 @@ pub fn rutinleri_kaydet_yola(yol: &Path, liste: &[Rutin]) -> Result<(), String> 
             .map_err(|e| format!("Rutin klasörü oluşturulamadı: {e}"))?;
     }
     let veri = serde_json::to_string_pretty(liste).map_err(|e| e.to_string())?;
-    std::fs::write(yol, veri).map_err(|e| format!("Rutinler kaydedilemedi: {e}"))
+    crate::dosya::atomik_yaz(yol, veri).map_err(|e| format!("Rutinler kaydedilemedi: {e}"))
 }
 
-pub fn rutinleri_listele() -> Vec<Rutin> {
-    rutin_dosyasi().map_or_else(Vec::new, |p| rutinleri_yukle_yoldan(&p))
+pub fn rutinleri_listele() -> Result<Vec<Rutin>, String> {
+    rutin_dosyasi().map_or_else(|| Ok(Vec::new()), |p| rutinleri_yukle_yoldan(&p))
 }
 
 /// `<ad> : <hedef1>, <hedef2>, ...` bicimini ayristirir.
@@ -280,7 +278,8 @@ pub fn rutin_ekle_yola(yol: &Path, ad: &str, hedefler: Vec<String>) -> Result<St
             "Örnek: `/rutin ekle calisma : chrome, https://example.com, notepad`".into(),
         );
     }
-    let mut liste = rutinleri_yukle_yoldan(yol);
+    let _k = crate::dosya::kilitle(yol);
+    let mut liste = rutinleri_yukle_yoldan(yol)?;
     let anahtar = fold(ad);
     let guncellendi = if let Some(r) = liste.iter_mut().find(|x| fold(&x.ad) == anahtar) {
         r.ad = ad.to_string();
@@ -312,7 +311,8 @@ pub fn rutin_sil_yola(yol: &Path, ad: &str) -> Result<String, String> {
     if ad.is_empty() {
         return Err("Örnek: `/rutin sil ders`".into());
     }
-    let mut liste = rutinleri_yukle_yoldan(yol);
+    let _k = crate::dosya::kilitle(yol);
+    let mut liste = rutinleri_yukle_yoldan(yol)?;
     let anahtar = fold(ad);
     let once = liste.len();
     liste.retain(|x| fold(&x.ad) != anahtar);
@@ -407,7 +407,7 @@ pub fn hedef_baslat(hedef: &str) -> Result<(), String> {
 }
 
 pub fn rutin_calistir_yoldan(yol: &Path, ad: &str) -> Result<String, String> {
-    let liste = rutinleri_yukle_yoldan(yol);
+    let liste = rutinleri_yukle_yoldan(yol)?;
     let Some(rutin) = rutin_bul_listeden(&liste, ad) else {
         return Err(format!(
             "\"{}\" adında rutin yok. Kayıtlı rutinler için `/rutin` yaz.",
@@ -461,7 +461,10 @@ fn ilk_kelime_ayir(s: &str) -> (&str, &str) {
 pub fn rutin_komut_isle(arg: &str) -> String {
     let t = arg.trim();
     if t.is_empty() || t.eq_ignore_ascii_case("listele") {
-        let l = rutinleri_listele();
+        let l = match rutinleri_listele() {
+            Ok(l) => l,
+            Err(e) => return e,
+        };
         if l.is_empty() {
             return "Henüz kayıtlı rutin yok. Eklemek için: `/rutin ekle calisma : chrome, https://example.com, notepad`".into();
         }
@@ -607,7 +610,7 @@ mod tests {
         .unwrap();
         assert!(m1.contains("kaydedildi"));
 
-        let liste = rutinleri_yukle_yoldan(&dosya);
+        let liste = rutinleri_yukle_yoldan(&dosya).unwrap();
         assert_eq!(liste.len(), 1);
         assert_eq!(liste[0].ad, "Çalışma");
 
@@ -620,18 +623,52 @@ mod tests {
         )
         .unwrap();
         assert!(m2.contains("güncellendi"));
-        let liste2 = rutinleri_yukle_yoldan(&dosya);
+        let liste2 = rutinleri_yukle_yoldan(&dosya).unwrap();
         assert_eq!(liste2.len(), 1);
         assert_eq!(liste2[0].hedefler, vec!["code", r"C:\Notlar"]);
 
         // Sil
         let m3 = rutin_sil_yola(&dosya, "ÇALIŞMA").unwrap();
         assert!(m3.contains("silindi"));
-        assert!(rutinleri_yukle_yoldan(&dosya).is_empty());
+        assert!(rutinleri_yukle_yoldan(&dosya).unwrap().is_empty());
 
         // Olmayan rutini silme hatasi
         assert!(rutin_sil_yola(&dosya, "yok").is_err());
 
+        let _ = std::fs::remove_dir_all(&kok);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn okunamayan_rutin_dosyasinin_ustune_yazilmaz() {
+        let kok = gecici_klasor("rutin-kilitli");
+        let dosya = kok.join("rutinler.json");
+        rutin_ekle_yola(&dosya, "ders", vec!["notepad".into()]).unwrap();
+        let once = std::fs::read(&dosya).unwrap();
+        let tutan = crate::dosya::testler::okunamaz_yap(&dosya);
+        assert!(rutin_ekle_yola(&dosya, "oyun", vec!["steam".into()]).unwrap_err().contains("okunamadı"));
+        assert!(rutin_sil_yola(&dosya, "ders").unwrap_err().contains("okunamadı"));
+        assert!(rutin_calistir_yoldan(&dosya, "ders").unwrap_err().contains("okunamadı"));
+        drop(tutan);
+        assert_eq!(std::fs::read(&dosya).unwrap(), once);
+        let _ = std::fs::remove_dir_all(&kok);
+    }
+
+    #[test]
+    fn es_zamanli_rutin_eklemeleri_kaybolmaz() {
+        let kok = gecici_klasor("rutin-yaris");
+        let dosya = kok.join("rutinler.json");
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let dosya = &dosya;
+                s.spawn(move || {
+                    for j in 0..5 {
+                        rutin_ekle_yola(dosya, &format!("r{i}-{j}"), vec!["notepad".into()]).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(rutinleri_yukle_yoldan(&dosya).unwrap().len(), 40);
         let _ = std::fs::remove_dir_all(&kok);
     }
 

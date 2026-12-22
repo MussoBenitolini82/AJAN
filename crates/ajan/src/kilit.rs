@@ -21,8 +21,23 @@ mod imp {
             b_initial_owner: i32,
             lp_name: *const u16,
         ) -> *mut c_void;
+        fn OpenMutexW(erisim: u32, devral: i32, ad: *const u16) -> *mut c_void;
         fn GetLastError() -> u32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    /// Bu adla acik bir ornek var mi.
+    pub fn sahipli_mi(ad: &str) -> bool {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let genis: Vec<u16> = ad.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let h = OpenMutexW(SYNCHRONIZE, 0, genis.as_ptr());
+            if h.is_null() {
+                return false;
+            }
+            let _ = CloseHandle(h);
+            true
+        }
     }
 
     pub struct TekOrnek {
@@ -73,16 +88,32 @@ mod imp {
         yol: PathBuf,
     }
 
+    fn kilit_yolu(ad: &str) -> PathBuf {
+        let temiz: String =
+            ad.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+        std::env::temp_dir().join(format!("{temiz}.lock"))
+    }
+
+    fn sahibi_canli(yol: &std::path::Path) -> bool {
+        let Some(pid) = fs::read_to_string(yol).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return false };
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// Bu adla acik bir ornek var mi.
+    pub fn sahipli_mi(ad: &str) -> bool {
+        sahibi_canli(&kilit_yolu(ad))
+    }
+
     impl TekOrnek {
         pub fn al(ad: &str) -> Option<Self> {
             if ad.trim().is_empty() || ad.contains('\0') {
                 return None;
             }
-            let temiz: String = ad
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-                .collect();
-            let yol = std::env::temp_dir().join(format!("{temiz}.lock"));
+            let yol = kilit_yolu(ad);
             for _ in 0..2 {
                 match OpenOptions::new().write(true).create_new(true).open(&yol) {
                     Ok(mut f) => {
@@ -90,16 +121,8 @@ mod imp {
                         return Some(Self { yol });
                     }
                     Err(_) => {
-                        if let Ok(icerik) = fs::read_to_string(&yol) {
-                            if let Ok(pid) = icerik.trim().parse::<u32>() {
-                                let canli = std::process::Command::new("kill")
-                                    .args(["-0", &pid.to_string()])
-                                    .status()
-                                    .is_ok_and(|s| s.success());
-                                if canli {
-                                    return None;
-                                }
-                            }
+                        if sahibi_canli(&yol) {
+                            return None;
                         }
                         let _ = fs::remove_file(&yol);
                     }
@@ -118,6 +141,24 @@ mod imp {
 
 pub use imp::TekOrnek;
 
+static ANA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Masaustu ornegi bu surec mi; `TekOrnek` alininca `ana_ol` ile isaretlenir.
+pub fn ana_ol() {
+    ANA.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Hatirlatma, pano gecmisi ve dosya izleme tek surecte yurur: masaustu ornegi aciksa onda,
+/// degilse calisan surecte.
+pub fn arka_plan_gorevlisi() -> bool {
+    ANA.load(std::sync::atomic::Ordering::SeqCst) || !imp::sahipli_mi(VARSAYILAN_AD)
+}
+
+/// Acik duran masaustu ornegi bu surec mi?
+pub fn masaustu_mu() -> bool {
+    ANA.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,9 +168,11 @@ mod tests {
         let ad = format!(r"Local\AjanTekOrnekTest_{}", std::process::id());
         let ilk = TekOrnek::al(&ad);
         assert!(ilk.is_some(), "ilk kilit alimi basarili olmali");
+        assert!(imp::sahipli_mi(&ad));
         let ikinci = TekOrnek::al(&ad);
         assert!(ikinci.is_none(), "ikinci eszamanli alim None donmeli");
         drop(ilk);
+        assert!(!imp::sahipli_mi(&ad));
         let ucuncu = TekOrnek::al(&ad);
         assert!(ucuncu.is_some(), "Drop sonrasi kilit tekrar alinabilmeli");
     }

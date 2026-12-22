@@ -1,6 +1,7 @@
 //! MCP: satir basina bir JSON-RPC 2.0 iletisi. stdout'a yalniz protokol yazilir.
 //! Hicbir arac onay veremez, Esc-Esc'ten sonra devam ettiremez, kipi yukseltemez.
 use crate::metin::{escape, line};
+use crate::terminal::{ag_yolu, hassas_yol_mu};
 use crate::*;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
@@ -97,14 +98,14 @@ pub fn tool_list() -> Value {
 }
 
 /// Dogrudan API donguleri icin tek bir araci motor uzerinden calistirir.
-pub fn call_direct(engine: &Engine, name: &str, args: Map<String, Value>) -> Value {
+pub fn call_direct(engine: &Engine, name: &str, args: Map<String, Value>, cancel: &Cancel) -> Value {
     if !TOOLS.contains(&name) {
         return text_result(format!("Bilinmeyen araç: {name}"), true);
     }
     if name == "durum" {
         return text_result(status_text(&engine.status()), false);
     }
-    call(engine, name, args, &Cancel::default()).unwrap_or_else(|| text_result("İptal edildi.".into(), true))
+    call(engine, name, args, cancel).unwrap_or_else(|| text_result("İptal edildi.".into(), true))
 }
 
 /// stdin kapanana dek calisir. Okuma hicbir eylemi beklemez; eylemler sirayla tek iscide yurur.
@@ -456,7 +457,7 @@ fn call(engine: &Engine, name: &str, args: Map<String, Value>, cancel: &Cancel) 
         }
         "cizimi_temizle" => Err(Error::Unsupported("cizimi_temizle parametre almaz".into())),
         "dosya_oku" => read_file_tool(args),
-        "komut_calistir" => run_shell_tool(engine, args),
+        "komut_calistir" => crate::terminal::calistir(engine, &args, cancel).map(|(m, hata)| text_result(m, hata)),
         _ => run_steps(engine, name, args, cancel),
     };
     (!cancel.is_cancelled()).then(|| r.unwrap_or_else(|e| text_result(format!("HATA: {}", line(&e.to_string())), true)))
@@ -493,19 +494,24 @@ fn draw_tool(engine: &Engine, args: Map<String, Value>) -> Result<Value> {
     if let Some(arr) = args.get("kutu").and_then(Value::as_array).filter(|a| a.len() == 4) {
         let v: Vec<i32> = arr.iter().filter_map(|x| x.as_i64().map(|n| n as i32)).collect();
         if v.len() == 4 {
-            shapes.push(OverlayShape::Box { rect: Rect { x: v[0], y: v[1], w: v[2], h: v[3] }, tone });
+            shapes.push(OverlayShape::Box { rect: engine.shown_to_screen(Rect { x: v[0], y: v[1], w: v[2], h: v[3] }), tone });
         }
     }
     if let Some(arr) = args.get("daire").and_then(Value::as_array).filter(|a| a.len() == 3) {
         let v: Vec<i32> = arr.iter().filter_map(|x| x.as_i64().map(|n| n as i32)).collect();
         if v.len() == 3 {
-            shapes.push(OverlayShape::Circle { x: v[0], y: v[1], r: v[2], tone });
+            let r = engine.shown_to_screen(Rect { x: v[0], y: v[1], w: v[2], h: v[2] });
+            shapes.push(OverlayShape::Circle { x: r.x, y: r.y, r: r.w, tone });
         }
     }
     if let Some(arr) = args.get("ok").and_then(Value::as_array).filter(|a| a.len() == 4) {
         let v: Vec<i32> = arr.iter().filter_map(|x| x.as_i64().map(|n| n as i32)).collect();
         if v.len() == 4 {
-            shapes.push(OverlayShape::Arrow { from: (v[0], v[1]), to: (v[2], v[3]), tone });
+            let uc = |x, y| {
+                let r = engine.shown_to_screen(Rect { x, y, w: 0, h: 0 });
+                (r.x, r.y)
+            };
+            shapes.push(OverlayShape::Arrow { from: uc(v[0], v[1]), to: uc(v[2], v[3]), tone });
         }
     }
     if shapes.is_empty() {
@@ -519,16 +525,37 @@ fn draw_tool(engine: &Engine, args: Map<String, Value>) -> Result<Value> {
     Ok(text_result("Ekranda gösterildi.".into(), false))
 }
 
-/// NOCA korumali dosya okuma araci (salt okunur, hassas kimlik dosyalarini engeller).
-fn hassas_yol_mu(yol: &str) -> bool {
-    let low = yol.to_ascii_lowercase().replace('/', "\\");
-    const ENGEL: &[&str] = &[
-        "\\.env", ".ssh\\", "id_rsa", "id_ed25519", "credentials", "secrets", "login data",
-        "cookies", "web data", "sam", "ntds.dit", ".pem", ".pfx", ".key", "wallet",
-    ];
-    ENGEL.iter().any(|k| low.contains(k))
+/// Dosyanin en cok ilk 4 MB'i; dev dosya bellegi doldurmaz.
+fn bas_oku(p: &std::path::Path) -> io::Result<String> {
+    const SINIR: u64 = 4 << 20;
+    let mut b = Vec::new();
+    let f = std::fs::File::open(p)?;
+    f.take(SINIR).read_to_end(&mut b)?;
+    if b.len() as u64 == SINIR {
+        // Sinirda ikiye bolunen karakter atilir.
+        if let Err(e) = std::str::from_utf8(&b) {
+            if e.error_len().is_none() {
+                b.truncate(e.valid_up_to());
+            }
+        }
+    }
+    String::from_utf8(b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
+/// Bakmak bile sunucuya baglanir: dosya sistemine dokunmadan once sorulur.
+fn yerel_degil(yol: &str) -> bool {
+    ag_yolu(yol) || yol.trim_start().get(..5).is_some_and(|b| b.eq_ignore_ascii_case("file:"))
+}
+
+/// `canonicalize` sonucu aga mi cikiyor? Windows yerel yola da `\\?\` ekler (`\\?\C:\`).
+fn asil_agda(asil: &str) -> bool {
+    match asil.strip_prefix("\\\\?\\") {
+        Some(k) => k.get(..4).is_some_and(|b| b.eq_ignore_ascii_case("UNC\\")),
+        None => ag_yolu(asil),
+    }
+}
+
+/// NOCA korumali dosya okuma araci (salt okunur, hassas kimlik dosyalarini engeller).
 fn read_file_tool(args: Map<String, Value>) -> Result<Value> {
     for k in args.keys() {
         if !matches!(k.as_str(), "yol" | "satir_siniri") {
@@ -541,7 +568,16 @@ fn read_file_tool(args: Map<String, Value>) -> Result<Value> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Error::Unsupported("dosya_oku: yol gerekli".into()))?;
-    if hassas_yol_mu(yol) {
+    let agda = || Error::Blocked("Güvenlik: ağ ve aygıt yolları okunamaz, yerel bir dosya yolu ver.".into());
+    if yerel_degil(yol) {
+        return Err(agda());
+    }
+    // Kisa ad ve baglanti (or. `SSH~1`) asil yola cevrilip yeniden bakilir.
+    let asil = std::fs::canonicalize(yol).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    if asil_agda(&asil) {
+        return Err(agda());
+    }
+    if hassas_yol_mu(yol) || hassas_yol_mu(&asil) {
         return Err(Error::Blocked("Güvenlik: hassas kimlik/anahtar dosyaları okunamaz.".into()));
     }
     let satir_siniri = args
@@ -554,7 +590,7 @@ fn read_file_tool(args: Map<String, Value>) -> Result<Value> {
     if !meta.is_file() {
         return Err(Error::Unsupported("Belirtilen yol bir dosya değil.".into()));
     }
-    let icerik = std::fs::read_to_string(p).map_err(|e| Error::Os(format!("Dosya okunamadı: {e}")))?;
+    let icerik = bas_oku(p).map_err(|e| Error::Os(format!("Dosya okunamadı: {e}")))?;
     let mut cikti = String::new();
     for (i, satir) in icerik.lines().take(satir_siniri).enumerate() {
         cikti.push_str(&format!("{}: {}\n", i + 1, satir));
@@ -564,97 +600,6 @@ fn read_file_tool(args: Map<String, Value>) -> Result<Value> {
         }
     }
     Ok(text_result(cikti, false))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KomutRisk {
-    SaltOkunur,
-    OnayGerekli,
-    Yasak,
-}
-
-fn komut_sinifla(komut: &str) -> KomutRisk {
-    let t = komut.trim();
-    if t.is_empty() {
-        return KomutRisk::Yasak;
-    }
-    let low = t.to_ascii_lowercase();
-    const YASAK: &[&str] = &[
-        "format c:", "format d:", "format e:", "rm -rf /", "rd /s /q c:\\", "del /f /s /q c:\\",
-        "diskpart", "bcdedit", "cipher /w", "reg delete hklm", "shutdown /", "stop-computer",
-    ];
-    if YASAK.iter().any(|y| low.contains(y)) {
-        return KomutRisk::Yasak;
-    }
-    // Zincirleme, yonlendirme veya alt-komut varsa her zaman kullanici onayi iste.
-    if [';', '|', '>', '<', '`', '&'].iter().any(|c| t.contains(*c)) || t.contains("$(") {
-        return KomutRisk::OnayGerekli;
-    }
-    const SALT_OKUNUR: &[&str] = &[
-        "dir", "ls", "get-childitem", "get-content", "type ", "cat ", "get-process",
-        "git status", "git diff", "git log", "git branch", "where", "nvidia-smi",
-        "whoami", "pwd", "get-location", "hostname", "echo ", "python --version",
-        "cargo --version", "rustc --version", "ollama list", "ollama ps",
-    ];
-    if SALT_OKUNUR.iter().any(|p| low == p.trim() || low.starts_with(p)) {
-        KomutRisk::SaltOkunur
-    } else {
-        KomutRisk::OnayGerekli
-    }
-}
-
-/// NOCA korumali PowerShell terminal denetleyicisi: salt okunur komutlar hizli, degistirici komutlar onayli.
-fn run_shell_tool(engine: &Engine, args: Map<String, Value>) -> Result<Value> {
-    for k in args.keys() {
-        if !matches!(k.as_str(), "komut" | "dizin") {
-            return Err(Error::Unsupported(format!("komut_calistir: bilinmeyen alan {k}")));
-        }
-    }
-    let komut = args
-        .get("komut")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Unsupported("komut_calistir: komut gerekli".into()))?;
-    let risk = komut_sinifla(komut);
-    if risk == KomutRisk::Yasak {
-        return Err(Error::Blocked("Güvenlik: bu sistem komutu engellendi.".into()));
-    }
-    engine.confirm_shell(
-        "Terminal komutu çalıştırılsın mı?",
-        &format!("PowerShell komutu:\n{komut}"),
-        risk == KomutRisk::OnayGerekli,
-    )?;
-
-    let mut cmd = std::process::Command::new("powershell.exe");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        &format!("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {komut}"),
-    ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    if let Some(dizin) = args.get("dizin").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.current_dir(dizin);
-    }
-    let out = cmd.output().map_err(|e| Error::Os(format!("PowerShell başlatılamadı: {e}")))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let mut metin = format!("çıkış: {}\n", out.status.code().unwrap_or(-1));
-    if !stdout.trim().is_empty() {
-        metin.push_str(&stdout.chars().take(7000).collect::<String>());
-    }
-    if !stderr.trim().is_empty() {
-        metin.push_str("\nhata:\n");
-        metin.push_str(&stderr.chars().take(1500).collect::<String>());
-    }
-    Ok(text_result(metin, !out.status.success()))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
@@ -830,7 +775,7 @@ fn tools() -> Value {
     let tuslar = || json!({"type":"string","minLength":1,"maxLength":64,"description":"ör. ctrl+s, enter, alt+f4"});
     let ad = || json!({"type":"string","minLength":1,"maxLength":260});
     let adres = || json!({"type":"string","minLength":1,"maxLength":MAX_URL,"description":"http/https"});
-    let ms = || json!({"type":"integer","minimum":0,"maximum":MAX_WAIT_MS});
+    let ms = || json!({"type":"integer","minimum":0,"maximum":MAX_WAIT_MS,"description":"en uzun bekleme (upper limit)"});
     let dx = || delta("çark adımı, + sağa");
     let dy = || delta("çark adımı, + aşağı");
     let id = || int("ekranın kimliği (screen id); verilmezse sana gösterilen son ekran");
@@ -876,7 +821,8 @@ fn tools() -> Value {
                     "dx":dx(),"dy":dy(),"x1":px(),"y1":px(),"x2":px(),"y2":px(),
                     "ad":ad(),"adres":adres(),"pencere":hwnd(),"ms":ms()}}}}),
             &["adimlar"], false),
-        tool("bekle", "Bekler, sonra yeni ekranı döndürür. (Wait, then look.)",
+        tool("bekle", "En çok ms kadar bekler, sonra yeni ekranı döndürür; ekran değişip durulursa erken döner. \
+            (Wait up to ms, returns early once the screen changes and settles.)",
             json!({"ms":ms(),"goruntu":goruntu()}), &["ms"], true),
         tool("durum", "Kip, durma durumu ve son ekran_id; eylem sürerken de cevap verir. (Status.)", json!({}), &[], true),
         tool("ekrana_ciz", "Ekrana etkileşimli kutu, ok, daire veya not çizer; Rehber/Göster modunda kullanıcıya düğme göstermek için kullan. (Draw visual guide.)",
@@ -900,4 +846,41 @@ fn tools() -> Value {
                 "dizin": {"type": "string", "maxLength": 400, "description": "İsteğe bağlı çalışma klasörü"}
             }), &["komut"], false),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ag_ve_aygit_yolu_dokunulmadan_reddedilir() {
+        for y in [
+            "\\\\sunucu\\pay\\a.txt", "//sunucu/pay/a.txt", "\\/sunucu/pay", "/\\sunucu\\pay", "\\\\?\\UNC\\sunucu\\pay\\a", "//?/unc/s/p",
+            "\\\\.\\pipe\\x", "\\\\?\\C:\\a.txt", "\\??\\UNC\\s\\p", "file://sunucu/pay", "FILE:\\\\s\\p", " \\\\sunucu\\pay",
+        ] {
+            assert!(yerel_degil(y), "{y}");
+            let mut a = Map::new();
+            a.insert("yol".into(), json!(y));
+            let t = Instant::now();
+            assert!(matches!(read_file_tool(a), Err(Error::Blocked(_))), "{y}");
+            assert!(t.elapsed() < Duration::from_millis(200), "{y}: dosya sistemine dokunuldu");
+        }
+        for y in ["C:\\a.txt", "C:/a/b.txt", "a.txt", "..\\a.txt", "\\a.txt", "dosyalar.txt", "file.txt"] {
+            assert!(!yerel_degil(y), "{y}");
+        }
+    }
+
+    #[test]
+    fn asil_yolun_yerel_oneki_ag_sayilmaz() {
+        assert!(!asil_agda("\\\\?\\C:\\a.txt") && !asil_agda("\\\\?\\Volume{1}\\a") && !asil_agda("/tmp/a") && !asil_agda(""));
+        assert!(asil_agda("\\\\?\\UNC\\sunucu\\pay\\a") && asil_agda("\\\\sunucu\\pay\\a"));
+        // Gercek yerel dosya okunmaya devam eder.
+        let p = std::env::temp_dir().join(format!("ajan-oku-{}.txt", std::process::id()));
+        std::fs::write(&p, format!("ilk\n{}\n", "x".repeat(1500))).unwrap();
+        let mut a = Map::new();
+        a.insert("yol".into(), json!(p.to_str().unwrap()));
+        let r = read_file_tool(a).unwrap().to_string();
+        let _ = std::fs::remove_file(&p);
+        assert!(r.contains("1: ilk") && r.contains("[satır kesildi]"), "{r}");
+    }
 }

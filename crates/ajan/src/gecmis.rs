@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const EN_COK_KAYIT: usize = 200;
+pub const GIZLI: &str = "[gizlendi]";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Kayit {
@@ -16,6 +17,33 @@ pub struct Kayit {
     pub sure_ms: u64,
     #[serde(default)]
     pub eylemler: Vec<Action>,
+}
+
+impl Kayit {
+    /// Adimlar oldugu gibi yeniden oynatilabilir mi. Oge numarasi yalniz o anki bakista gecerlidir.
+    pub fn tekrarlanabilir(&self) -> bool {
+        !self.eylemler.is_empty() && !self.numarali()
+    }
+
+    fn numarali(&self) -> bool {
+        self.eylemler.iter().any(|a| matches!(a, Action::ClickElement { .. } | Action::SetText { .. }))
+    }
+
+    /// Kayit neden tekrarlanamaz; `None` ise tekrarlanabilir. Eski surumun kayitlari icin de gecerlidir.
+    pub fn tekrar_engeli(&self) -> Option<&'static str> {
+        if self.numarali() {
+            Some("ekrandaki öğe numarasına bağlı; ekran değişince numaralar kayar. İsteği yeniden yaz")
+        } else if self.eylemler.is_empty() && self.istek == GIZLI {
+            Some("gizlendi")
+        } else {
+            None
+        }
+    }
+
+    /// Istek metni tek basina anlamli mi: "5'e tıkla" degil, "Kaydet'e tıkla" evet.
+    pub fn metni_yeterli(&self) -> bool {
+        !self.numarali() || matches!(komut::Parser::new().parse(&self.istek, 0), komut::Parsed::ClickNamed(_))
+    }
 }
 
 pub fn yol() -> Option<PathBuf> {
@@ -32,19 +60,23 @@ pub fn kaydet_yola(yol: &Path, tur: &str, istek: &str, sonuc: &str, sure: Durati
     let k = Kayit {
         t,
         tur: tur.to_string(),
-        istek: temizle(istek, 200),
+        istek: if eylemler.iter().any(gizli_metin) { GIZLI.into() } else { temizle(istek, 200) },
         sonuc: temizle(sonuc, 200),
         sure_ms: sure.as_millis() as u64,
-        eylemler: eylemler.to_vec(),
+        // Gizlenen kaydin adimlari da metni tasir.
+        eylemler: if eylemler.iter().any(gizli_metin) || gizli_mi(istek) { Vec::new() } else { eylemler.to_vec() },
     };
-    let mut hepsi = yoldan_oku(yol);
+    let _k = crate::dosya::kilitle(yol);
+    // Okunamayan dosyanin ustune yazilmaz.
+    let mut hepsi = match std::fs::read_to_string(yol) {
+        Ok(m) => coz(&m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return,
+    };
     hepsi.push(k);
     if hepsi.len() > EN_COK_KAYIT {
         let at = hepsi.len() - EN_COK_KAYIT;
         hepsi.drain(..at);
-    }
-    if let Some(ust) = yol.parent() {
-        let _ = std::fs::create_dir_all(ust);
     }
     let mut cikti = String::new();
     for x in &hepsi {
@@ -53,7 +85,7 @@ pub fn kaydet_yola(yol: &Path, tur: &str, istek: &str, sonuc: &str, sure: Durati
             cikti.push('\n');
         }
     }
-    let _ = std::fs::write(yol, cikti);
+    let _ = crate::dosya::atomik_yaz(yol, cikti);
 }
 
 /// En yeni kayit bastan gelecek sekilde en cok `adet` kayit doner.
@@ -79,18 +111,32 @@ pub fn sec(no: usize) -> Option<Kayit> {
 
 fn yoldan_oku(yol: &Path) -> Vec<Kayit> {
     let Ok(metin) = std::fs::read_to_string(yol) else { return Vec::new() };
+    coz(&metin)
+}
+
+fn coz(metin: &str) -> Vec<Kayit> {
     metin.lines().filter_map(|l| serde_json::from_str::<Kayit>(l).ok()).collect()
 }
 
-fn temizle(s: &str, sinir: usize) -> String {
-    let tek = s.replace(['\r', '\n'], " ");
-    let kucuk = tek.to_lowercase();
-    if ["şifre", "sifre", "parola", "password", "api_key", "apikey", "sk-ant-", "aiza"]
-        .iter()
-        .any(|k| kucuk.contains(k))
-    {
-        return "[gizlendi]".into();
+/// Yazdirilan metin parola ya da anahtar gibi mi.
+fn gizli_metin(a: &Action) -> bool {
+    match a {
+        Action::Type { text } | Action::SetText { text, .. } => gizli_mi(text) || crate::panolar::sifre_benzeri_mi(text),
+        _ => false,
     }
+}
+
+fn gizli_mi(s: &str) -> bool {
+    let kucuk = s.to_lowercase();
+    ["şifre", "sifre", "parola", "password", "api_key", "apikey", "sk-ant-", "aiza"].iter().any(|k| kucuk.contains(k))
+        || s.split_whitespace().any(crate::panolar::sifre_benzeri_mi)
+}
+
+fn temizle(s: &str, sinir: usize) -> String {
+    if gizli_mi(s) {
+        return GIZLI.into();
+    }
+    let tek = s.replace(['\r', '\n'], " ");
     let mut out: String = tek.trim().chars().take(sinir).collect();
     if tek.trim().chars().count() > sinir {
         out.push('…');
@@ -114,5 +160,46 @@ mod tests {
         assert_eq!(l[0].istek, "[gizlendi]");
         assert_eq!(l[1].istek, "aşağı kaydır");
         assert_eq!(l[1].sure_ms, 45);
+    }
+
+    #[test]
+    fn numaraya_bagli_kayit_tekrarlanmaz() {
+        // Diskteki eski kayit bicimi.
+        let oku = |istek: &str, eylemler: &str| -> Kayit {
+            serde_json::from_str(&format!(
+                r#"{{"t":1,"tur":"aninda","istek":"{istek}","sonuc":"Tamam.","sure_ms":5,"eylemler":{eylemler}}}"#
+            ))
+            .unwrap()
+        };
+        let adim = |a: Action| serde_json::to_string(&[Action::Wait { ms: 1 }, a]).unwrap();
+        let tikla = adim(Action::ClickElement { no: 5, button: ortak::Button::Left, count: 1 });
+        let yaz = adim(Action::SetText { no: 3, text: "a".into() });
+        for (istek, a, metin) in [("5'e tıkla", &tikla, false), ("Kaydet'e tıkla", &tikla, true), ("3'e a yaz", &yaz, false)] {
+            let k = oku(istek, a);
+            assert!(!k.tekrarlanabilir(), "{istek}");
+            assert!(k.tekrar_engeli().unwrap().contains("numara"), "{istek}");
+            assert_eq!(k.metni_yeterli(), metin, "{istek}");
+        }
+        let k = oku("aşağı kaydır", &adim(Action::Scroll { dx: 0, dy: 3, at: None }));
+        assert!(k.tekrarlanabilir() && k.tekrar_engeli().is_none() && k.metni_yeterli());
+        // Adimsiz kayit istek metniyle yeniden yurutulur.
+        let k = oku("hava nasıl", "[]");
+        assert!(!k.tekrarlanabilir() && k.tekrar_engeli().is_none() && k.metni_yeterli());
+        assert_eq!(oku(GIZLI, "[]").tekrar_engeli(), Some("gizlendi"));
+    }
+
+    #[test]
+    fn yazdirilan_parola_adimlarda_da_kalmaz() {
+        let p = std::env::temp_dir().join(format!("ajan-gecmis-gizli-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let yaz = |m: &str| vec![Action::Type { text: m.into() }];
+        kaydet_yola(&p, "aninda", "P@ssw0rd!2026 yaz", "Tamam.", Duration::ZERO, &yaz("P@ssw0rd!2026"));
+        kaydet_yola(&p, "aninda", "merhaba yaz", "Tamam.", Duration::ZERO, &yaz("merhaba"));
+        let ham = std::fs::read_to_string(&p).unwrap();
+        let l = yoldan_listele(&p, 10);
+        let _ = std::fs::remove_file(&p);
+        assert!(!ham.contains("P@ssw0rd"), "{ham}");
+        assert_eq!((l[1].istek.as_str(), l[1].eylemler.len()), (GIZLI, 0));
+        assert_eq!((l[0].istek.as_str(), l[0].eylemler.len()), ("merhaba yaz", 1));
     }
 }

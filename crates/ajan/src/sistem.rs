@@ -4,7 +4,7 @@
 #[cfg(windows)]
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 #[cfg(windows)]
 #[cfg(windows)]
@@ -33,10 +33,10 @@ struct RamBilgi {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct DiskBilgi {
-    id: String,
-    bos_gb: f64,
-    toplam_gb: f64,
+pub(crate) struct DiskBilgi {
+    pub id: String,
+    pub bos_gb: f64,
+    pub toplam_gb: f64,
 }
 
 #[cfg(windows)]
@@ -240,7 +240,7 @@ fn ram_sorgula() -> Option<RamBilgi> {
 }
 
 #[cfg(windows)]
-fn pil_sorgula() -> Option<String> {
+pub(crate) fn pil_sorgula() -> Option<String> {
     let mut status = SystemPowerStatus {
         ac_line_status: 255,
         battery_flag: 255,
@@ -261,19 +261,19 @@ fn pil_sorgula() -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn pil_sorgula() -> Option<String> {
+pub(crate) fn pil_sorgula() -> Option<String> {
     let out = Command::new("pmset").args(["-g", "batt"]).output().ok()?;
     let txt = String::from_utf8_lossy(&out.stdout);
     txt.lines().nth(1).map(|l| l.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn pil_sorgula() -> Option<String> {
+pub(crate) fn pil_sorgula() -> Option<String> {
     None
 }
 
 #[cfg(windows)]
-fn diskler_sorgula() -> Vec<DiskBilgi> {
+pub(crate) fn diskler_sorgula() -> Vec<DiskBilgi> {
     let mut diskler = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
     for i in 0..26u8 {
@@ -301,7 +301,7 @@ fn diskler_sorgula() -> Vec<DiskBilgi> {
 }
 
 #[cfg(target_os = "macos")]
-fn diskler_sorgula() -> Vec<DiskBilgi> {
+pub(crate) fn diskler_sorgula() -> Vec<DiskBilgi> {
     let Ok(out) = Command::new("df").args(["-k", "/"]).output() else {
         return Vec::new();
     };
@@ -326,7 +326,7 @@ fn diskler_sorgula() -> Vec<DiskBilgi> {
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn diskler_sorgula() -> Vec<DiskBilgi> {
+pub(crate) fn diskler_sorgula() -> Vec<DiskBilgi> {
     Vec::new()
 }
 
@@ -382,20 +382,15 @@ fn cpu_sorgula() -> Option<u32> {
     None
 }
 
-fn gpu_sorgula() -> Option<GpuBilgi> {
+pub(crate) fn gpu_sorgula() -> Option<GpuBilgi> {
     let mut cmd = Command::new("nvidia-smi");
     cmd.args([
         "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total",
         "--format=csv,noheader,nounits",
-    ])
-    .stdin(Stdio::null());
+    ]);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_gpu_csv(&String::from_utf8_lossy(&out.stdout))
+    parse_gpu_csv(&crate::gpu::sureli_cikti(cmd, crate::gpu::SORGU_SURESI)?)
 }
 
 fn parse_gpu_csv(csv: &str) -> Option<GpuBilgi> {
@@ -413,7 +408,7 @@ fn parse_gpu_csv(csv: &str) -> Option<GpuBilgi> {
     })
 }
 
-fn vram_yuzde(g: &GpuBilgi) -> u64 {
+pub(crate) fn vram_yuzde(g: &GpuBilgi) -> u64 {
     if g.vram_toplam_mb > 0 {
         (g.vram_kullanilan_mb * 100 / g.vram_toplam_mb).min(100)
     } else {
