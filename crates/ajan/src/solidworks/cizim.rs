@@ -5,13 +5,13 @@
 
 use super::com::Arg::{self, Bos, Cikis, CikisT, Yok, M, S, T, Y};
 use super::com::{Com, Nesne};
-use super::parca::{Delik, Govde, Hangi, KenarTip, Kenar, Parca, Yer};
-use super::{Sonuc, IPTAL};
+use super::parca::{beklenen, Delik, Govde, Hangi, KenarTip, Kenar, Parca, Yer};
+use super::{farklar, Kimlik, Sonuc, Surucu, IPTAL};
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const PROGID: &str = "SldWorks.Application";
@@ -29,7 +29,7 @@ const YAKIN: f64 = 1e-3;
 
 enum Haber {
     Durum(String),
-    Bitti(Result<Sonuc, String>),
+    Bitti,
 }
 
 /// Ayni anda tek cizim: ikincisi secimi ve etkin belgeyi karistirir. Geride kalan parcacik da kilidi tutar.
@@ -52,17 +52,44 @@ impl Drop for Kilit {
     }
 }
 
-pub(super) fn cizdir(p: &Parca, iptal: &dyn Fn() -> bool, durum: &dyn Fn(&str)) -> Result<Sonuc, String> {
+pub(super) struct SolidWorks;
+
+impl Surucu for SolidWorks {
+    fn cizdir(&self, p: &Parca, eski: Option<&Kimlik>, iptal: &dyn Fn() -> bool, durum: &dyn Fn(&str)) -> Result<Sonuc, String> {
+        let (p, eski) = (p.clone(), eski.cloned());
+        yurut(iptal, durum, move |dur, gonder| calis(&p, eski.as_ref(), dur, gonder))
+    }
+
+    fn kapat(&self, k: &Kimlik, iptal: &dyn Fn() -> bool) -> Result<bool, String> {
+        let k = k.clone();
+        yurut(iptal, &|_| {}, move |_, _| Ok(Nesne::etkin(PROGID)?.is_some_and(|app| dokunulmamisi_kapat(&app, &k))))
+    }
+
+    fn kaydet(&self, k: &Kimlik, yol: &Path, iptal: &dyn Fn() -> bool) -> Result<Kimlik, String> {
+        let (k, yol) = (k.clone(), yol.to_path_buf());
+        yurut(iptal, &|_| {}, move |_, _| disa_yaz(&k, &yol))
+    }
+}
+
+/// `is`i COM'lu ayri is parcaciginda kosar.
+fn yurut<T: Send + 'static>(
+    iptal: &dyn Fn() -> bool,
+    durum: &dyn Fn(&str),
+    is: impl FnOnce(&AtomicBool, &Sender<Haber>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let kilit = Kilit::al()?;
     let (gonder, al) = channel();
     let dur = Arc::new(AtomicBool::new(false));
-    let (p, d) = (p.clone(), dur.clone());
+    let d = dur.clone();
+    let sonuc = Arc::new(Mutex::new(None));
+    let yaz = sonuc.clone();
     std::thread::Builder::new()
         .name("solidworks".into())
         .spawn(move || {
-            let r = Com::ac().and_then(|_com| calis(&p, &d, &gonder));
+            let r = Com::ac().and_then(|_com| is(&d, &gonder));
             drop(kilit);
-            let _ = gonder.send(Haber::Bitti(r));
+            *yaz.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
+            let _ = gonder.send(Haber::Bitti);
         })
         .map_err(|e| format!("Çizim başlatılamadı: {e}"))?;
     let mut son = Instant::now();
@@ -73,8 +100,10 @@ pub(super) fn cizdir(p: &Parca, iptal: &dyn Fn() -> bool, durum: &dyn Fn(&str)) 
                 son = Instant::now();
                 durum(&m);
             }
-            Ok(Haber::Bitti(r)) => return r,
-            Err(RecvTimeoutError::Disconnected) => return Err("Çizim beklenmedik biçimde durdu.".into()),
+            Ok(Haber::Bitti) | Err(RecvTimeoutError::Disconnected) => {
+                let r = sonuc.lock().unwrap_or_else(|x| x.into_inner()).take();
+                return r.unwrap_or_else(|| Err("Çizim beklenmedik biçimde durdu.".into()));
+            }
             Err(RecvTimeoutError::Timeout) => {}
         }
         if iptal_ani.is_none() && iptal() {
@@ -100,13 +129,23 @@ fn dur_mu(dur: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
-fn calis(p: &Parca, dur: &AtomicBool, gonder: &Sender<Haber>) -> Result<Sonuc, String> {
+fn calis(p: &Parca, eski: Option<&Kimlik>, dur: &AtomicBool, gonder: &Sender<Haber>) -> Result<Sonuc, String> {
     let app = baglan(dur, gonder)?;
     let _ayar = OlcuSorma::kapat(&app)?;
     let belge = Belge::yeni(&app)?;
     let c = Cizici { belge: &belge, dur, gonder, m: Moduller::al(&belge.doc)?, gevsek: Default::default() };
-    match c.ciz(p) {
-        Ok(s) => Ok(s),
+    let hizli = Hizli::ac(&app, &belge.doc);
+    let cizilen = c.ciz(p);
+    drop(hizli);
+    match cizilen {
+        Ok(mut s) => {
+            s.kimlik = kimlik(&app, &belge.doc);
+            // Tutmayan cizimde eski parca kullaniciya kalsin.
+            if farklar(&beklenen(p), &s).is_empty() {
+                s.eski_kapandi = eski.map(|k| dokunulmamisi_kapat(&app, k));
+            }
+            Ok(s)
+        }
         // Iptal ya da hata: yarim kalan yalniz bizim belgemiz, kapatilir.
         Err(e) => match belge.kapat() {
             Ok(()) if e == IPTAL => Err(e),
@@ -114,6 +153,88 @@ fn calis(p: &Parca, dur: &AtomicBool, gonder: &Sender<Haber>) -> Result<Sonuc, S
             Err(_) => Err(format!("{e} Yarım kalan \"{}\" kapatılamadı; kaydedilmedi.", belge.baslik)),
         },
     }
+}
+
+/// Belgenin icerik izi: kullanici bir sey degistirdiyse tutmaz. Okunamayan alan hatadir; iz yoksa belge kapatilmaz.
+fn imza(doc: &Nesne) -> Result<String, String> {
+    let uzanti = doc.nesne("Extension", vec![])?;
+    let mut o = format!(
+        "{}|{}|{}|{}|{:?}|{}",
+        doc.sayi("GetUpdateStamp", vec![])?,
+        uzanti.sayi("NeedsRebuild2", vec![])?,
+        uzanti.nesne("CustomPropertyManager", vec![Y("")])?.sayi("Count", vec![])?,
+        doc.metin("MaterialIdName", vec![])?,
+        doc.sayilar("MaterialPropertyValues", vec![])?,
+        doc.nesne("SketchManager", vec![])?.nesne_varsa("ActiveSketch", vec![])?.is_some(),
+    );
+    let mut f = doc.nesne_varsa("FirstFeature", vec![])?;
+    while let Some(n) = f {
+        o.push_str(&format!("|{}:{}", n.metin("GetTypeName2", vec![])?, n.metin("Name", vec![])?));
+        f = n.nesne_varsa("GetNextFeature", vec![])?;
+    }
+    Ok(o)
+}
+
+/// Okunamayan alan bos kalir; boyle bir kimlik hicbir belgeye uymaz.
+fn kimlik(app: &Nesne, doc: &Nesne) -> Kimlik {
+    Kimlik {
+        surec: app.sayi("GetProcessID", vec![]).map_or(0, |s| s as i64),
+        baslik: doc.metin("GetTitle", vec![]).unwrap_or_default(),
+        yol: doc.metin("GetPathName", vec![]).unwrap_or_default(),
+        imza: imza(doc).ok(),
+    }
+}
+
+fn bul(app: &Nesne, k: &Kimlik) -> Result<Option<Nesne>, String> {
+    if k.surec == 0 || k.baslik.is_empty() || app.sayi("GetProcessID", vec![])? as i64 != k.surec {
+        return Ok(None);
+    }
+    for d in app.nesneler("GetDocuments", vec![])? {
+        if d.metin("GetTitle", vec![])? == k.baslik && d.metin("GetPathName", vec![])? == k.yol {
+            return Ok(Some(d));
+        }
+    }
+    Ok(None)
+}
+
+/// Bizim cizdigimiz, kaydedilmemis ve o gunden beri degismemis belgeyi kapatir; en kucuk kuskuda dokunmaz.
+fn dokunulmamisi_kapat(app: &Nesne, k: &Kimlik) -> bool {
+    let dene = || -> Result<bool, String> {
+        let (Some(iz), true) = (&k.imza, k.yol.is_empty()) else { return Ok(false) };
+        let Some(doc) = bul(app, k)? else { return Ok(false) };
+        // Montaj ya da teknik resim kaydedilmemis parcayi kullaniyor olabilir (1: parca).
+        for d in app.nesneler("GetDocuments", vec![])? {
+            if d.sayi("GetType", vec![])? != 1.0 {
+                return Ok(false);
+            }
+        }
+        if imza(&doc)? != *iz {
+            return Ok(false);
+        }
+        app.cagir("CloseDoc", vec![Y(&k.baslik)])?;
+        Ok(bul(app, k)?.is_none())
+    };
+    dene().unwrap_or(false)
+}
+
+/// Bicimi uzanti belirler. `yol` cagiranca var olmayan bir addir.
+fn disa_yaz(k: &Kimlik, yol: &Path) -> Result<Kimlik, String> {
+    const YOK: &str = "Son çizdiğim parça SolidWorks'te artık açık değil ya da adı değişmiş; kaydetmedim.";
+    let app = Nesne::etkin(PROGID)?.ok_or(YOK)?;
+    let belge = Belge { doc: bul(&app, k)?.ok_or(YOK)?, app: &app, baslik: k.baslik.clone() };
+    belge.one_al()?;
+    // Secim varsa yalniz o disa aktarilir.
+    belge.doc.cagir("ClearSelection2", vec![M(true)])?;
+    let (mut hata, mut uyari) = (0, 0);
+    // 1: sessiz.
+    let ad = yol.to_string_lossy();
+    let v = vec![Y(&ad), T(0), T(1), Yok, CikisT(&mut hata), CikisT(&mut uyari)];
+    let oldu = belge.doc.nesne("Extension", vec![])?.mantik("SaveAs", v)?;
+    if !oldu || !yol.metadata().is_ok_and(|m| m.len() > 0) {
+        return Err(format!("SolidWorks dosyayı kaydedemedi (hata {hata})."));
+    }
+    let (baslik, yol) = (belge.doc.metin("GetTitle", vec![])?, belge.doc.metin("GetPathName", vec![])?);
+    Ok(Kimlik { baslik, yol, ..k.clone() })
 }
 
 /// Acik SolidWorks'e baglanir, yoksa baslatip hazir olmasini bekler.
@@ -137,13 +258,53 @@ fn baglan(dur: &AtomicBool, gonder: &Sender<Haber>) -> Result<Nesne, String> {
                         ona bakıp yeniden dene."
                 .into());
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(100));
     }
     dur_mu(dur)?;
     Ok(app)
 }
 
 /// Olcu eklerken deger penceresi acilmasin; eski ayar Drop'ta (hata ve panikte de) geri yuklenir.
+/// Cizim surerken ekran ve agac her adimda yenilenmez. Yalniz hiz icindir: hatalar yok sayilir,
+/// her cikista eski haline doner.
+struct Hizli<'a> {
+    app: &'a Nesne,
+    doc: &'a Nesne,
+    gorunum: Option<Nesne>,
+    agac: Option<Nesne>,
+}
+
+impl<'a> Hizli<'a> {
+    fn ac(app: &'a Nesne, doc: &'a Nesne) -> Self {
+        let h = Self {
+            app,
+            doc,
+            gorunum: doc.nesne_varsa("ActiveView", vec![]).ok().flatten(),
+            agac: doc.nesne_varsa("FeatureManager", vec![]).ok().flatten(),
+        };
+        h.yaz(false);
+        h
+    }
+
+    fn yaz(&self, acik: bool) {
+        let _ = self.app.ata("CommandInProgress", M(!acik));
+        if let Some(a) = &self.agac {
+            let _ = a.ata("EnableFeatureTree", M(acik));
+        }
+        if let Some(g) = &self.gorunum {
+            let _ = g.ata("EnableGraphicsUpdate", M(acik));
+        }
+    }
+}
+
+impl Drop for Hizli<'_> {
+    fn drop(&mut self) {
+        self.yaz(true);
+        let _ = self.doc.cagir("ViewZoomtofit2", vec![]);
+        let _ = self.doc.cagir("GraphicsRedraw2", vec![]);
+    }
+}
+
 struct OlcuSorma<'a>(&'a Nesne, bool);
 
 impl<'a> OlcuSorma<'a> {
@@ -785,6 +946,8 @@ impl Cizici<'_> {
             ust,
             merkez: [k[0] * 1000.0, k[1] * 1000.0],
             gevsek: self.gevsek.take(),
+            kimlik: Kimlik::default(),
+            eski_kapandi: None,
         })
     }
 }
@@ -799,9 +962,13 @@ enum Uc {
 
 #[cfg(test)]
 mod testler {
-    use super::super::parca::{beklenen, dogrula, json_oku, ozet, s};
-    use super::super::{farklar, rapor, tarif};
+    use super::super::parca::{dogrula, json_oku, ozet, s};
+    use super::super::{ciz_ile, kaydet, kilit, rapor, tarif, Hafiza, Tur};
     use super::*;
+
+    fn cizdir(p: &Parca, iptal: &dyn Fn() -> bool, durum: &dyn Fn(&str)) -> Result<Sonuc, String> {
+        SolidWorks.cizdir(p, None, iptal, durum)
+    }
 
     const PARCALAR: &[&str] = &[
         "100x60x10 plaka, köşelerde 4 tane 8 mm delik, kenardan 10 mm, köşeler R5",
@@ -882,6 +1049,67 @@ mod testler {
             }
         }
         assert!(hatali.is_empty(), "tutmayanlar: {hatali:?}");
+    }
+
+    /// Duzenle, geri al, kaydet: dokunulmamis eski belge kapanir, kullanicinin degistirdigi acik kalir.
+    /// Acik montaj ya da teknik resim olmamali.
+    #[test]
+    #[ignore = "SolidWorks acar ve yeni belgelerde cizer"]
+    fn gercek_duzenle_geri_al_kaydet() {
+        let _com = Com::ac().unwrap();
+        let bizim = Nesne::etkin(PROGID).unwrap().is_none();
+        let app = baglan(&AtomicBool::new(false), &channel().0).unwrap();
+        let adet = || app.sayi("GetDocumentCount", vec![]).unwrap();
+        let ilk = adet();
+        let h = Mutex::new(Hafiza::bos());
+        let de = |t: &str| {
+            let bas = Instant::now();
+            let r = ciz_ile(&h, &SolidWorks, t, &|_| panic!("model"), &|_| panic!("onay"), &|| false, &|_| {});
+            println!("{t} -> {r:?} | {:.1} sn", bas.elapsed().as_secs_f32());
+            r.unwrap()
+        };
+        de("100'e 60, 10 kalınlıkta plaka");
+        // Hangi alan okunamiyorsa burada gorunur.
+        println!("imza {:?}", imza(&app.nesne("ActiveDoc", vec![]).unwrap()).unwrap());
+        assert!(kilit(&h).belge.surec != 0 && kilit(&h).belge.imza.is_some());
+        for t in ["ortasına 8'lik delik aç", "köşelere 6 mm delik, kenardan 10", "üst kenarlara 1 pah", "delikleri 7 yap", "geri al"] {
+            assert!(!de(t).contains("açık bıraktım"), "{t}");
+            assert_eq!(adet(), ilk + 1.0, "{t}");
+        }
+
+        let klasor = std::env::temp_dir().join(format!("ajan-cizim-{}", std::process::id()));
+        let yaz = |tur| {
+            let p = kilit(&h).adimlar.last().unwrap().clone();
+            let b = kilit(&h).belge.clone();
+            println!("{}", kaydet(&h, &SolidWorks, &p, &b, tur, &klasor, &|| false).unwrap());
+        };
+        yaz(Tur::Stl);
+        yaz(Tur::Stl);
+        yaz(Tur::Step);
+        assert_eq!(std::fs::read_dir(&klasor).unwrap().count(), 3);
+
+        // Disa aktarma belgeyi degistirmez; kullanicinin ekledigi ozellik degistirir.
+        assert!(!de("kalınlığını 12 yap").contains("açık bıraktım"));
+        let doc = app.nesne("ActiveDoc", vec![]).unwrap();
+        doc.nesne("SketchManager", vec![]).unwrap().cagir("Insert3DSketch", vec![M(true)]).unwrap();
+        let degisen = Belge { app: &app, baslik: kilit(&h).belge.baslik.clone(), doc };
+        assert!(de("kalınlığını 14 yap").contains("açık bıraktım"));
+        assert_eq!(adet(), ilk + 2.0);
+        degisen.kapat().unwrap();
+
+        // Kaydedilen parca duzenlenince acik kalir.
+        yaz(Tur::Parca);
+        let kayitli = kilit(&h).belge.clone();
+        assert!(!kayitli.yol.is_empty());
+        assert!(de("kalınlığını 16 yap").contains("açık bıraktım"));
+        app.cagir("CloseDoc", vec![Y(&kayitli.baslik)]).unwrap();
+        let son = kilit(&h).belge.clone();
+        assert!(dokunulmamisi_kapat(&app, &son));
+        assert_eq!(adet(), ilk);
+        std::fs::remove_dir_all(&klasor).unwrap();
+        if bizim {
+            app.cagir("ExitApp", vec![]).unwrap();
+        }
     }
 
     /// Acik baska belge varken iptal: yalniz bizim yarim belge kapanir, ayar geri gelir.

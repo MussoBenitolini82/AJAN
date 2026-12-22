@@ -592,6 +592,7 @@ impl Cubuk {
             // Uretilen komut `/` ile baslar; ikinci kez buraya girmez.
             return self.isle(e, &k, zamanli, sesli);
         }
+        crate::solidworks::is_basladi();
         if let Some(k) = crate::ogret::is_cumlesi(trim, &self.ogret.adlar()) {
             return self.isle(e, &k, zamanli, sesli);
         }
@@ -679,6 +680,9 @@ impl Cubuk {
         }
         if matches!(kok.as_str(), "/ciz" | "/solidworks") {
             let tarif = trim.split_once(char::is_whitespace).map_or("", |(_, s)| s).to_string();
+            if e.mode() == Mode::DryRun {
+                return "Deneme modu, hiçbir şey çizilmedi.".into();
+            }
             self.ui.say("Çizim hazırlanıyor…");
             let (ui, stop) = (self.ui.clone(), self.stop.alt());
             return self.sorarak(e, "ciz", move |sor, iptal, durum| {
