@@ -3,6 +3,7 @@ use crate::fren::{Biten, Gecit, Gonderim};
 use crate::gunluk::{reason, Reason};
 use crate::metin::escape;
 use crate::*;
+use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 const CHUNK: usize = 500;
@@ -21,6 +22,8 @@ const RENEW_WAIT: Duration = Duration::from_millis(100);
 const WAIT_STEP: Duration = Duration::from_millis(150);
 /// Degisen ekran bu kadar sabit kalinca durulmus sayilir (imlec ~530 ms'de bir yanip soner).
 const WAIT_CALM: Duration = Duration::from_millis(700);
+/// Imlecin tam bir yanip sonmesi bu sureye sigar.
+const WAIT_BLINK: Duration = Duration::from_millis(1200);
 /// Yakalama yavassa iki ornek yetmez: aradaki degisim kacmis olabilir.
 const WAIT_SAMPLES: u32 = 3;
 
@@ -57,35 +60,55 @@ type Look = (isize, u64);
 
 /// Bekleme sirasinda ekran degisip duruldu mu?
 struct Calm {
-    /// Ilk ornek bekleme basindaki ekrandir.
-    seen: Vec<Look>,
+    /// Modelin gordugu ekran ve ondan gidip gelen halleri (yanip sonen imlec): bunlar ilerleme sayilmaz.
+    old: Vec<Look>,
+    /// Yeni ekrandan son ornekler.
+    recent: VecDeque<(Instant, Look)>,
     last: Option<Look>,
-    /// Son ekran bu beklemede ilk kez goruldu. Eskiye donus (yanip sonme) ilerleme sayilmaz.
-    fresh: bool,
-    since: Instant,
+    /// Son ekranin art arda kac ornekte goruldugu.
     count: u32,
 }
 impl Calm {
-    fn new() -> Self {
-        Calm { seen: vec![], last: None, fresh: false, since: Instant::now(), count: 0 }
+    /// `before`: modelin son gordugu ekran; yoksa ilk ornek onun yerine gecer.
+    fn new(before: Option<Look>) -> Self {
+        Calm { old: before.into_iter().collect(), recent: VecDeque::new(), last: None, count: 0 }
     }
     /// Yeni ornek; `None` yakalanamadi demektir ve sabit kalma suresini sifirlar.
     fn add(&mut self, look: Option<Look>) -> bool {
+        self.add_at(look, Instant::now())
+    }
+    fn add_at(&mut self, look: Option<Look>, now: Instant) -> bool {
         let Some(k) = look else {
             self.count = 0;
+            self.recent.clear();
             return false;
         };
-        if self.last != Some(k) {
-            self.fresh = !self.seen.is_empty() && !self.seen.contains(&k);
-            self.seen.push(k);
-            self.last = Some(k);
-            self.count = 0;
+        self.count = if self.last == Some(k) { self.count + 1 } else { 1 };
+        self.last = Some(k);
+        if self.old.is_empty() {
+            self.old.push(k);
         }
-        if self.count == 0 {
-            self.since = Instant::now();
+        if self.old.contains(&k) {
+            for (_, x) in self.recent.drain(..) {
+                if !self.old.contains(&x) {
+                    self.old.push(x);
+                }
+            }
+            return false;
         }
-        self.count += 1;
-        self.fresh && self.count >= WAIT_SAMPLES && self.since.elapsed() >= WAIT_CALM
+        self.recent.push_back((now, k));
+        while self.recent.get(1).is_some_and(|(t, _)| now - *t >= WAIT_BLINK) {
+            self.recent.pop_front();
+        }
+        let same = self.recent.iter().rev().take_while(|(_, x)| *x == k).last();
+        if self.count >= WAIT_SAMPLES && same.is_some_and(|(t, _)| now - *t >= WAIT_CALM) {
+            return true;
+        }
+        // Yalniz iki hal arasinda gidip geliyorsa imlectir, ekran durulmustur.
+        let looks = || self.recent.iter().map(|(_, x)| *x);
+        let other = looks().find(|x| *x != k);
+        let turns = looks().zip(looks().skip(1)).filter(|(a, b)| a != b).count();
+        now - self.recent[0].0 >= WAIT_BLINK && turns >= 2 && looks().all(|x| x == k || Some(x) == other)
     }
 }
 
@@ -95,6 +118,10 @@ struct Run<'a> {
     cancel: &'a Cancel,
     /// Masaustune bir sey gonderildi (ya da gonderilmis olabilir).
     sent: bool,
+    /// Yurutulen adim partinin sonuncusu.
+    last: bool,
+    /// Sondaki bekleme ekrani izledi: hala oynuyor mu? Yeniden durulma beklenmez.
+    izlendi: Option<bool>,
     note: Option<String>,
     /// Model son bakisa degil oncekine dayaniyor.
     older: bool,
@@ -408,6 +435,8 @@ impl Engine {
             base: self.parts.stop.epoch(),
             cancel: &opts.cancel,
             sent: false,
+            last: false,
+            izlendi: None,
             note: None,
             older,
             strict: older,
@@ -459,8 +488,9 @@ impl Engine {
             self.log.step(&steps[i], false);
         } else {
             let mut acting = self.sends().then(|| Acting::new(self));
-            for (a, out) in actions.iter().zip(steps.iter_mut()) {
+            for (i, (a, out)) in actions.iter().zip(steps.iter_mut()).enumerate() {
                 let t = Instant::now();
+                run.last = i + 1 == actions.len();
                 run.note = None;
                 run.renewed = false;
                 let r = self.step(&mut run, a);
@@ -495,7 +525,9 @@ impl Engine {
             let snap = run.snap.as_deref();
             let hwnd = snap.and_then(|s| s.window.as_ref()).map(|w| w.hwnd);
             let pick = || self.next_pick(snap);
-            if run.sent {
+            if let Some(oynuyor) = run.izlendi {
+                hareketli = oynuyor;
+            } else if run.sent {
                 let t = Instant::now();
                 hareketli = !self.settle(&pick(), hwnd.zip(snap.and_then(|s| s.hash)), &|| self.guard(&run).is_ok());
                 settle_ms = t.elapsed().as_millis() as u64;
@@ -663,11 +695,18 @@ impl Engine {
     }
 
     /// En cok `max` bekler. Ekran beklerken degisip durulursa gecen sureyi dondurur, yoksa `None`.
-    fn wait(&self, run: &Run, max: Duration) -> Result<Option<Duration>> {
+    fn wait(&self, run: &mut Run, max: Duration) -> Result<Option<Duration>> {
         let start = Instant::now();
         let watch = (max > WAIT_MIN).then(|| self.watcher());
         let pick = self.next_pick(run.snap.as_deref());
-        let mut calm = Calm::new();
+        // Sondaki beklemede olcu modelin son gordugu ekrandir: yukleme model dusunurken bitmis olabilir.
+        let seen = match &run.snap {
+            _ if !run.last => None,
+            None if !run.sent => self.son_bakis(),
+            s => s.clone(),
+        };
+        let before = seen.as_deref().and_then(|s| s.window.as_ref().map(|w| w.hwnd).zip(s.hash));
+        let mut calm = Calm::new(before);
         // Yakalamasi suren pencere ve sonraki bakis ani.
         let mut asked: Option<isize> = None;
         let mut next = start;
@@ -677,6 +716,7 @@ impl Engine {
                     if let Ok(hash) = got.try_recv() {
                         asked = None;
                         if calm.add(hash.map(|h| (hwnd, h))) && start.elapsed() >= WAIT_MIN {
+                            run.izlendi = run.last.then_some(false);
                             return Ok(Some(start.elapsed()));
                         }
                     }
@@ -695,6 +735,10 @@ impl Engine {
             }
             std::thread::sleep(left.min(TICK * 2));
             self.guard(run)?;
+        }
+        // Hic ornek alinamadiysa oynadigi soylenemez; o zaman olagan durulma beklenir.
+        if run.last && watch.is_some() && calm.last.is_some() {
+            run.izlendi = Some(calm.count < 2);
         }
         Ok(None)
     }
@@ -1280,6 +1324,8 @@ impl Engine {
             base: self.parts.stop.epoch(),
             cancel,
             sent: false,
+            last: false,
+            izlendi: None,
             note: None,
             older: false,
             strict: false,

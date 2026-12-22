@@ -87,3 +87,20 @@ fn takilan_is_devredilir() {
     assert!(Gidis { adim: 16, ..g }.devret().is_some());
     assert_eq!(Gidis { adim: 15, hata: 2 }.devret(), None);
 }
+
+#[test]
+fn kisa_taninmayan_is_once_hizli_modele() {
+    for m in ["spotify çalma listesi karışık", "sonraki şarkı lütfen hadi müzik", "hesap makinesi doksan altı"] {
+        assert!(matches!(karar_ver(m), Karar::Model { seviye: Seviye::Kolay, neden: "kısa iş", .. }), "{m}: {:?}", karar_ver(m));
+    }
+    // Geri dönüşü zor, uzun ya da görüntü isteyen iş güçlü modelde kalır.
+    for m in [
+        "masaüstünü komple temizle hemen",
+        "bütün diski formatla şimdi",
+        "aboneliği iptal et hemen",
+        "ekrandaki kırmızı simge yanındaki",
+        "proje klasöründeki dosyalarla ilgili geçen haftaki toplantı notları",
+    ] {
+        assert!(matches!(karar_ver(m), Karar::Model { seviye: Seviye::Zor, .. }), "{m}: {:?}", karar_ver(m));
+    }
+}

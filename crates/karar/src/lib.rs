@@ -35,6 +35,10 @@ pub enum Karar {
 
 /// Bundan cok gunluk adim iceren cumle artik basit bir zincir degildir.
 const EN_COK_ADIM: usize = 4;
+/// Fiili taninmayan istek bu kadar anlamli sozcuge dek kisa sayilir.
+const KISA_IS: usize = 4;
+/// Kisa da olsa geri donusu zor isler guclu modelde kalir.
+const AGIR: &[&str] = &["temizle", "format", "bicimlendir", "sifirla", "iptal", "bosalt", "sonlandir", "kaldir", "yok", "imha", "gerial"];
 
 /// Gunluk masaustu fiilleri (duzlestirilmis kokler).
 const KOLAY_FIIL: &[&str] = &[
@@ -307,6 +311,11 @@ pub fn karar_ver(metin: &str) -> Karar {
         return zor("karşılaştırma");
     }
     if fiiller == 0 {
+        // Kisa istek once hizli modelde denenir; yapamazsa guclu modele devreder.
+        let agir = t.iter().any(|x| AGIR.iter().any(|a| x.starts_with(a)));
+        if anlamli.len() <= KISA_IS && ekran != Ekran::Goruntu && !agir {
+            return Karar::Model { seviye: Seviye::Kolay, ekran, neden: "kısa iş" };
+        }
         return zor("tanınmayan iş");
     }
     Karar::Model { seviye: Seviye::Kolay, ekran, neden: if fiiller > 1 { "günlük zincir" } else { "tek açık adım" } }

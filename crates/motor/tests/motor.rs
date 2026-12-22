@@ -876,6 +876,26 @@ fn bekleme_en_erken_alt_sinirda_biter() {
 }
 
 #[test]
+fn beklemeden_once_degisen_ekran_sonuna_kadar_beklenmez() {
+    // Adim ekrani aninda degistirir; bekleme boyunca ekran sabittir.
+    let go = |son: &[Action], degis: bool| {
+        let k = kit(Mode::Drive);
+        // Sahte ekran her girdide degisir; ozet burada elle belirlenir.
+        k.fake.with(|w| w.on_capture = Some(Box::new(move |w| w.hash = if degis && !w.sent.is_empty() { 77 } else { 5 })));
+        let id = Some(k.look().id);
+        let mut a = vec![typed("x"), Action::Wait { ms: 4000 }];
+        a.extend_from_slice(son);
+        k.engine.act(id, a)
+    };
+    let o = go(&[], true);
+    assert!(o.ok() && (1500..3000).contains(&o.steps[1].ms), "{o:?}");
+    assert_eq!(o.settle_ms, 0, "bekleme durulmayi zaten gordu");
+    // Hic degismediyse ya da ardindan is varsa tam sure beklenir.
+    assert!(go(&[], false).steps[1].ms >= 4000);
+    assert!(go(&[Action::Wait { ms: 0 }], true).steps[1].ms >= 4000);
+}
+
+#[test]
 fn degismeyen_ve_hep_degisen_ekran_sonuna_kadar_beklenir() {
     let still = kit(Mode::Drive);
     let video = kit(Mode::Drive);
@@ -899,6 +919,34 @@ fn degismeyen_ve_hep_degisen_ekran_sonuna_kadar_beklenir() {
             });
         }
     });
+}
+
+#[test]
+fn model_dusunurken_biten_yukleme_beklenmez() {
+    let go = |sonra: u64| {
+        let k = kit(Mode::Drive);
+        k.fake.with(|w| w.hash = 5);
+        k.look();
+        // Bakis ile bekleme arasinda degisir, bekleme boyunca sabittir.
+        k.fake.with(|w| w.hash = sonra);
+        wait(&k, 4000)
+    };
+    let o = go(6);
+    assert!(early(&o) && (1500..3000).contains(&o.steps[0].ms), "{o:?}");
+    assert!(!early(&go(5)), "degismeyen ekran sonuna kadar beklenir");
+}
+
+#[test]
+fn yeni_ekranda_yanip_sonen_imlec_beklemeyi_uzatmaz() {
+    let k = kit(Mode::Drive);
+    // 600 ms'de yuklenir; yeni ekranin yazi kutusunda imlec yanip soner.
+    screen_by_time(&k, |t| if t < 600 { 1 } else { 2 + (t / 500 % 2) as u64 });
+    let o = wait(&k, 8000);
+    assert!(early(&o) && (1700..3500).contains(&o.steps[0].ms), "{o:?}");
+    // Uc ve daha cok hal arasinda donen ekran (yukleme animasyonu) durulmus sayilmaz.
+    let k = kit(Mode::Drive);
+    screen_by_time(&k, |t| if t < 300 { 1 } else { 2 + (t / 400 % 3) as u64 });
+    assert!(!early(&wait(&k, 4000)));
 }
 
 #[test]
