@@ -73,15 +73,16 @@ fn fiil<'a, 'b>(v: &'a [Soz<'b>], fiiller: &[&str]) -> Option<&'a [Soz<'b>]> {
 fn sorgu(v: &[Soz], arayuz: bool) -> Option<String> {
     const BAGLAC: &[&str] = &[
         "sonra", "ardindan", "acip", "arayip", "bulup", "girip", "yazip", "tiklayip", "secip", "kapat", "gonder", "indir", "kaydet",
-        "nasil", "neden", "nicin", "eger", "bana", "bunu", "sunu", "onu", "buradaki", "ekrandaki", "yeni", "sekmede", "sekme", "gizli",
+        "nasil", "neden", "nicin", "eger", "bana", "bunu", "sunu", "onu", "buradaki", "ekrandaki", "sekmede", "sekme", "gizli",
+        "bu", "su", "drive'da", "drive'dan", "haritalar'da", "haritalarda", "gmail'de",
     ];
     const ARAYUZ: &[&str] = &[
         "oturum", "oturumu", "hesap", "hesabi", "hesabimi", "hesabim", "bildirim", "bildirimler", "bildirimleri", "altyazi", "altyaziyi", "ses",
         "sesi", "sesini", "ekran", "ekrani", "gecmis", "gecmisi", "gecmisimi", "izledigim", "izledigimi", "abone", "abonelikler", "aboneliklerimi",
         "abonelikleri", "olduklarimi", "begendigim", "begendiklerimi", "listemi", "listelerimi", "listesi", "listesini", "kanalimi", "kanalini",
         "ayarlar", "ayarlari", "ayarlarini", "yorumlari", "aciklamayi", "acik", "olan", "son", "ilk", "ikinci", "ucuncu", "siradaki", "sonraki",
-        "onceki", "videoyu", "sarkiyi", "muzigi", "video", "videosunu", "muzik", "sarki", "bir", "sey", "seyler", "reklami", "canli", "yayini",
-        "moda", "modu", "modunu", "tam", "kucuk", "tarayici", "harita", "haritayi", "haritalar", "haritalari", "takvim", "takvimi", "drive", "drive'i",
+        "onceki", "videoyu", "sarkiyi", "muzigi", "videosunu", "bir", "sey", "seyler", "reklami", "canli", "yayini",
+        "moda", "modu", "modunu", "tam", "indirdigim", "kaydettigim", "otomatik", "oynatmayi", "tarayici", "harita", "haritayi", "haritalar", "haritalari", "takvim", "takvimi", "drive", "drive'i",
         "ceviri", "ceviriyi", "belgeler", "fotograflar", "fotograflari", "hizi", "hizini", "kalite", "kaliteyi", "kalitesini", "anasayfayi", "anasayfa",
     ];
     if v.is_empty() || v.len() > 12 {
@@ -93,9 +94,10 @@ fn sorgu(v: &[Soz], arayuz: bool) -> Option<String> {
     });
     // Arayuz sozcugu sorgunun icinde gecebilir ("tam ekran" degil "ekran kartı incelemesi"); acma isteginde hic gecmesin.
     let arayuzlu = arayuz && v.iter().any(|s| ARAYUZ.contains(&s.sade.as_str()));
-    // "lofi ac ve sesi kis": baglactan sonrasi baska is olabilir.
-    let ikili = v.iter().any(|s| s.sade == "ve") && v.iter().any(|s| AC.contains(&s.sade.as_str()) || ARA.contains(&s.sade.as_str()));
-    (!kotu && !arayuzlu && !ikili).then(|| ham(v)).filter(|s| !s.is_empty())
+    // "lofi aç, Spotify aç": iki is.
+    let ikili = v.iter().any(|s| AC.contains(&s.sade.as_str()) || ARA.contains(&s.sade.as_str()));
+    let genel = v.iter().all(|s| ["muzik", "sarki", "video", "film"].contains(&s.sade.as_str()));
+    (!kotu && !genel && !arayuzlu && !ikili).then(|| ham(v)).filter(|s| !s.is_empty())
 }
 
 /// "Ankara'yı" -> "Ankara"; yalniz tek sozcukte ve kesmeliyse.
@@ -169,8 +171,18 @@ fn youtube(v: &[Soz]) -> Option<Is> {
 }
 
 fn arama(v: &[Soz]) -> Option<Is> {
-    let n = yerde(v, &["google", "internet"]).or_else(|| (v[0].sade == "internetten").then_some(1))?;
-    let q = fiil(&v[n..], ARA)?;
+    const GOOGLE: &[&str] = &["google", "internet"];
+    let ic = fiil(v, ARA)?;
+    let q = match yerde(ic, GOOGLE) {
+        // "internetten annemi ara" telefon istegi olabilir.
+        Some(1) if ic[0].sade == "internetten" => return None,
+        Some(n) => &ic[n..],
+        // "hava durumunu Google'da ara"
+        None => {
+            let i = (1..=2).filter_map(|n| ic.len().checked_sub(n).filter(|i| yerde(&ic[*i..], GOOGLE) == Some(n))).next()?;
+            &ic[..i]
+        }
+    };
     sorgu(q, false).map(eksiz).map(Is::GoogleAra)
 }
 
@@ -178,7 +190,8 @@ fn vikipedi(v: &[Soz]) -> Option<Is> {
     let n = yerde(v, &["vikipedi", "vikipedia", "wikipedia", "vikipediya"])?;
     let q = fiil(&v[n..], &["ac", "acsana", "acar misin", "ara", "arat", "bul", "goster"])?;
     let q = match q.last().map(|s| s.sade.as_str()) {
-        Some("maddesini" | "sayfasini") => &q[..q.len() - 1],
+        Some("maddesini" | "sayfasini") if q.len() > 1 && !["ingilizce", "turkce", "almanca", "ana"].contains(&q[0].sade.as_str()) => &q[..q.len() - 1],
+        Some("maddesini" | "sayfasini") => return None,
         _ => q,
     };
     sorgu(q, true).map(eksiz).map(Is::VikipediAc)
@@ -245,13 +258,24 @@ fn klasor(v: &[Soz]) -> Option<Is> {
     }
     // "<ad> diye|adinda|adli|isimli [bir|yeni] klasor"
     let ic = &acik[1..];
+    // "Masaüstüne Ödev klasörü oluştur"
+    if s.last() == Some(&"klasoru") && v.last().is_some_and(|x| x.sade == "olustur") && ic.len() > 1 {
+        let ad = ham(&ic[..ic.len() - 1]);
+        let sade = !ic.iter().any(|x| ["diye", "adinda", "adli", "isimli", "isminde", "bir", "yeni", "dosya"].contains(&x.sade.as_str()));
+        return (sade && !icice(&ad) && klasor_adi(&ad)).then_some(Is::KlasorYeni(k, ad));
+    }
     let i = ic.iter().position(|x| ["diye", "adinda", "adli", "isimli", "isminde"].contains(&x.sade.as_str()))?;
-    let kalan: Vec<&str> = ic[i + 1..].iter().map(|x| x.sade.as_str()).filter(|x| !["bir", "yeni", "bi"].contains(x)).collect();
-    if !matches!(kalan[..], ["klasor" | "dosya klasoru"]) {
+    let kalan: Vec<&str> = ic[i + 1..].iter().map(|x| x.sade.as_str()).filter(|x| !["bir", "yeni", "bi", "dosya"].contains(x)).collect();
+    if !matches!(kalan[..], ["klasor" | "klasoru"]) {
         return None;
     }
     let ad = ham(&ic[..i]);
-    klasor_adi(&ad).then_some(Is::KlasorYeni(k, ad))
+    (!icice(&ad) && klasor_adi(&ad)).then_some(Is::KlasorYeni(k, ad))
+}
+
+/// "Ödev klasörünün içine Rapor": baska bir klasorun ici istenmis.
+fn icice(ad: &str) -> bool {
+    fold(ad).split(' ').any(|w| w.starts_with("klasor") || w.starts_with("icin"))
 }
 
 fn ac_mi(v: &[Soz]) -> bool {
@@ -274,7 +298,12 @@ fn islem(v: &[Soz]) -> Option<(String, String, f64)> {
     let mut sayilar: Vec<(f64, String)> = vec![];
     let mut isler: Vec<char> = vec![];
     for s in v {
-        let ayrik = s.sade.replace('*', " * ").replace('×', " * ").replace('+', " + ").replace('/', " / ").replace('÷', " / ");
+        // "100-45" cikarma; "2026-12-23" tarih olabilir.
+        let tire = s.sade.matches('-').count();
+        if tire > 1 {
+            return None;
+        }
+        let ayrik = s.sade.replace('-', " - ").replace('*', " * ").replace('×', " * ").replace('+', " + ").replace('/', " / ").replace('÷', " / ");
         for w in ayrik.split(' ').filter(|w| !w.is_empty()) {
             let is = match w {
                 "carpi" | "kere" | "x" | "*" => Some('*'),
@@ -334,10 +363,20 @@ fn hesap(v: &[Soz]) -> Option<Is> {
     let son = ["kac", "kac eder", "kac yapar", "ne eder", "hesapla", "kactir"];
     let ic = fiil(v, &son)?;
     // "200'un yuzde 15'i"
-    if let [a, y, b] = ic {
-        if y.sade == "yuzde" {
-            let sayi = |x: &str| x.split('\'').next()?.replace(',', ".").parse::<f64>().ok().filter(|n| n.is_finite());
-            let (n, o) = (sayi(&a.sade)?, sayi(&b.sade)?);
+    let oran = match ic {
+        [a, y, b] if y.sade == "yuzde" => Some((a, b.sade.as_str())),
+        [a, b] => b.sade.strip_prefix('%').map(|b| (a, b)),
+        _ => None,
+    };
+    if let Some((a, b)) = oran {
+        {
+            let sayi = |x: &str| {
+                let x = x.split('\'').next()?;
+                let belirsiz = x.split_once('.').is_some_and(|(_, k)| k.len() == 3);
+                let rakam = x.len() <= 15 && x.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b',');
+                x.replace(',', ".").parse::<f64>().ok().filter(|_| rakam && !belirsiz)
+            };
+            let (n, o) = (sayi(&a.sade)?, sayi(b)?);
             return Some(Is::Hesap(format!("{} × %{}", yaz(n), yaz(o)), n * o / 100.0));
         }
     }
@@ -515,6 +554,14 @@ mod testler {
             ("2 artı 3 çarpı 4 kaç", Is::Hesap(s("2 + 3 × 4"), 14.0)),
             ("200'ün yüzde 15'i kaç", Is::Hesap(s("200 × %15"), 30.0)),
             ("ekran çözünürlüğüm kaç", Is::Cozunurluk),
+            ("Masaüstüne Ödev diye dosya klasörü aç", Is::KlasorYeni("masaustu", s("Ödev"))),
+            ("Masaüstüne Ödev klasörü oluştur", Is::KlasorYeni("masaustu", s("Ödev"))),
+            ("YouTube'da lofi müzik aç", Is::YoutubeOynat(s("lofi müzik"))),
+            ("hava durumunu Google'da ara", Is::GoogleAra(s("hava durumunu"))),
+            ("Google'da Yeni Zelanda ara", Is::GoogleAra(s("Yeni Zelanda"))),
+            ("Vikipedi'de Küçük Prens ara", Is::VikipediAc(s("Küçük Prens"))),
+            ("100-45 kaç", Is::Hesap(s("100 − 45"), 55.0)),
+            ("200'ün %15'i kaç", Is::Hesap(s("200 × %15"), 30.0)),
         ] {
             assert_eq!(coz(m), Some(is), "{m}");
         }
@@ -545,7 +592,10 @@ mod testler {
             "masaüstünü göster", "masaüstünü aç", "indirilenleri sil", "indirilenlerdeki ödevi aç", "masaüstüne a/b diye klasör aç", "masaüstüne CON diye klasör aç",
             "masaüstüne .. diye klasör aç", "masaüstüne diye klasör aç", "masaüstüne Ödev diye klasör aç ve içine dosya koy", "masaüstüne Ödev diye dosya aç",
             "5 bölü 0 kaç", "12 çarpı kaç", "saat kaç", "12 elma kaç", "1.250 artı 5 kaç", "3 kaç", "hesap makinesinde 2 artı 3 çarpı 4 yap",
-            "hesap makinesinde ortalamamı hesapla", "ekran çözünürlüğünü değiştir", "/ara lofi", "YouTube'da lofi aç\nsil", "", "aç", "youtube'da aç",
+            "hesap makinesinde ortalamamı hesapla", "ekran çözünürlüğünü değiştir", "/ara lofi", "1e200 yüzde 1e200 kaç", "1.000'in yüzde 20'si kaç", "2026-12-23 kaç",
+            "Masaüstünde Ödev klasörünün içine Rapor adında klasör oluştur", "YouTube'da lofi aç, Spotify aç", "YouTube'dan indirdiğim dosyayı aç",
+            "Google'da Drive'da ödev ara", "YouTube'da bu kanalda Python ara", "YouTube'da otomatik oynatmayı aç", "YouTube'da bu kanalı aç",
+            "Vikipedi'de İngilizce sayfasını aç", "internetten annemi ara", "YouTube'da müzik aç", "annemi ara", "YouTube'da lofi aç\nsil", "", "aç", "youtube'da aç",
         ] {
             assert_eq!(coz(m), None, "{m}");
         }
