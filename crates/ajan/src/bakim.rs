@@ -468,7 +468,7 @@ fn temp_denetle(t: &Path, profil: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 /// `\\?\C:\x` -> `C:\x`
-fn sade_yol(y: &Path) -> PathBuf {
+pub(crate) fn sade_yol(y: &Path) -> PathBuf {
     y.to_str().and_then(|s| s.strip_prefix(r"\\?\")).filter(|s| s.as_bytes().get(1) == Some(&b':')).map_or_else(|| y.to_path_buf(), PathBuf::from)
 }
 

@@ -110,7 +110,8 @@ mod tests {
             let k = std::env::temp_dir().join(format!("ajan_kisayol_{ad}_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&k);
             std::fs::create_dir_all(&k).unwrap();
-            Self(k)
+            // Gecici klasor kisa adla (RUNNER~1) gelebilir; kisayol hedefi uzun adla okunur.
+            Self(crate::bakim::sade_yol(&std::fs::canonicalize(k).unwrap()))
         }
     }
 
