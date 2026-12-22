@@ -799,6 +799,7 @@ mod tests {
     use super::kaynak::testler::{adlar, Alan};
     use super::*;
     use std::cell::RefCell;
+    use std::path::MAIN_SEPARATOR as S;
 
     /// (sonuç, gösterilen plan)
     fn calistir(a: &Alan, arg: &str, evet: bool) -> (Result<String, String>, String) {
@@ -877,7 +878,7 @@ mod tests {
             a.yaz(x, x);
         }
         let d = a.0.display();
-        let k = format!(r"/toplu tasi pdf {d}\k -> {d}\h");
+        let k = format!("/toplu tasi pdf {d}{S}k -> {d}{S}h");
         let (r, plan) = calistir(&a, &k, false);
         assert_eq!(r.unwrap(), VAZGECILDI);
         assert!(plan.contains("2 dosya") && plan.contains("a.pdf -> a_1.pdf (aynı ad var)"), "{plan}");
@@ -888,14 +889,14 @@ mod tests {
         assert_eq!((adlar(&a.0.join("k")), adlar(&a.0.join("h"))), (vec!["a.pdf".into(), "b.pdf".into(), "c.txt".into()], vec!["a.pdf".to_string()]));
 
         // Kopyalama yeni klasör açar, ikinci kez aynı dosyayı çoğaltmaz, geri alınca klasör de gider.
-        let k = format!(r"kopyala hepsi ad:B {d}\k -> {d}\yeni");
+        let k = format!("kopyala hepsi ad:B {d}{S}k -> {d}{S}yeni");
         assert!(calistir(&a, &k, true).0.unwrap().starts_with("1 dosya kopyalandı"));
         assert!(calistir(&a, &k, true).0.unwrap().contains("zaten var"));
         calistir(&a, "geri", true).0.unwrap();
         assert_eq!(adlar(&a.0), ["g", "h", "k"]);
         // Üst klasörü olmayan hedef kurulmaz; aynı klasöre taşınmaz.
-        assert!(calistir(&a, &format!(r"tasi hepsi {d}\k -> {d}\x\y"), true).0.is_err());
-        assert!(calistir(&a, &format!(r"tasi hepsi {d}\k -> {d}\K\"), true).0.is_err());
+        assert!(calistir(&a, &format!("tasi hepsi {d}{S}k -> {d}{S}x{S}y"), true).0.is_err());
+        assert!(calistir(&a, &format!("tasi hepsi {d}{S}k -> {d}{S}{}{S}", if cfg!(target_os = "linux") { "k" } else { "K" }), true).0.is_err());
     }
 
     #[test]
@@ -903,7 +904,7 @@ mod tests {
         let a = Alan::yeni("degisen");
         a.yaz("k/IMG_1.jpg", "1");
         a.yaz("k/IMG_2.jpg", "2");
-        let kom = format!(r#"ad degistir "IMG_" "Tatil " {}\k"#, a.0.display());
+        let kom = format!(r#"ad degistir "IMG_" "Tatil " {}{S}k"#, a.0.display());
         let r = isle(&kom, &Ortam {
             gunluk: a.0.join("g/toplu.json"),
             onayla: &|_| {
@@ -934,17 +935,17 @@ mod tests {
         assert!(calistir(&a, &k, true).1.contains("önceki birleştirmenin sonucu"));
         assert_eq!(pdf::tests::metin(&d.join("Birleşik_1.pdf")).len(), 4);
         // Verilen sıra korunur, ad verilebilir.
-        let k = format!(r#"pdf "{0}\10.pdf" "{0}\1.pdf" -> son hal"#, d.display());
+        let k = format!(r#"pdf "{0}{S}10.pdf" "{0}{S}1.pdf" -> son hal"#, d.display());
         calistir(&a, &k, true).0.unwrap();
         assert_eq!(pdf::tests::metin(&d.join("son hal.pdf")), ["on", "bir"]);
-        calistir(&a, &format!(r"pdf ayir 2 {}\2.pdf", d.display()), true).0.unwrap();
+        calistir(&a, &format!("pdf ayir 2 {}{S}2.pdf", d.display()), true).0.unwrap();
         assert_eq!(pdf::tests::metin(&d.join("2 (sayfa 2).pdf")), ["ikibucuk"]);
         // Ayıklanamayan içerik planda söylenir, ayıklanabilen söylenmez.
         pdf::tests::pdf(&a, "g.pdf", &["bir) Bilinmez (", "iki"]);
         let g = |k: &str| calistir(&a, &format!("pdf {k} {}", a.0.join("g.pdf").display()), false).1;
         assert!(g("ayir 1").contains("gizli kalabilir") && g("bol 1").contains("gizli kalabilir"));
         assert!(!g("ayir 2").contains("gizli kalabilir") && !g("ayir 1-2").contains("gizli kalabilir"));
-        calistir(&a, &format!(r"pdf bol 2 {}\Birleşik.pdf", d.display()), true).0.unwrap();
+        calistir(&a, &format!("pdf bol 2 {}{S}Birleşik.pdf", d.display()), true).0.unwrap();
         assert_eq!(adlar(&d.join("Birleşik bölünmüş")), ["Birleşik 1-2.pdf", "Birleşik 3-4.pdf"]);
         for _ in 0..5 {
             calistir(&a, "geri", true).0.unwrap();

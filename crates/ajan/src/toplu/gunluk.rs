@@ -12,10 +12,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Geri alınabilir iş sayısı.
 const SAKLANAN: usize = 10;
+const KILIT_BEKLEME: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Tur {
@@ -108,7 +109,14 @@ fn is_kilidi(gunluk: &Path) -> Result<File, String> {
         .write(true)
         .open(gunluk.with_extension("kilit"))
         .map_err(|e| format!("Toplu iş kilidi açılamadı: {e}"))?;
-    f.try_lock().map_err(|_| "Başka bir toplu iş sürüyor; bitince yeniden dene.".to_string())?;
+    // Windows dışında o an başlatılan bir program, bırakılmış kilidi çok kısa süre tutabilir: hemen vazgeçilmez.
+    let son = Instant::now() + KILIT_BEKLEME;
+    while f.try_lock().is_err() {
+        if Instant::now() >= son {
+            return Err("Başka bir toplu iş sürüyor; bitince yeniden dene.".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     Ok(f)
 }
 

@@ -18,12 +18,12 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo --color never test -p ortak -p guvenlik -p komut -p karar -p motor -p ses --lib 2>&1 | tee test.log || { grep -aE "\.\.\. FAILED|panicked at|^error" test.log | head -9 | sed 's/^/::error::/'; exit 1; }
+          cargo --color never test -p ortak -p guvenlik -p komut -p karar -p motor -p ses --lib 2>&1 | tee test.log || { python3 .github/hata.py test.log; exit 1; }
       - name: Run unit tests (ajan)
         shell: bash
         run: |
           set -o pipefail
-          cargo --color never test -p ajan --bin ajan 2>&1 | tee test.log || { grep -aE "\.\.\. FAILED|panicked at|^error" test.log | head -9 | sed 's/^/::error::/'; exit 1; }
+          cargo --color never test -p ajan --bin ajan 2>&1 | tee test.log || { python3 .github/hata.py test.log; exit 1; }
       - name: Build release binary
         run: cargo build --release -p ajan
 
@@ -38,11 +38,11 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo --color never test -p ortak -p guvenlik -p komut -p karar -p motor -p giris -p ogeler -p arayuz -p ses --lib 2>&1 | tee test.log || { grep -aE "\.\.\. FAILED|panicked at|^error" test.log | head -9 | sed 's/^/::error::/'; exit 1; }
+          cargo --color never test -p ortak -p guvenlik -p komut -p karar -p motor -p giris -p ogeler -p arayuz -p ses --lib 2>&1 | tee test.log || { python3 .github/hata.py test.log; exit 1; }
       - name: Run ajan unit tests
         shell: bash
         run: |
           set -o pipefail
-          cargo --color never test -p ajan --bin ajan 2>&1 | tee test.log || { grep -aE "\.\.\. FAILED|panicked at|^error" test.log | head -9 | sed 's/^/::error::/'; exit 1; }
+          cargo --color never test -p ajan --bin ajan 2>&1 | tee test.log || { python3 .github/hata.py test.log; exit 1; }
       - name: Build release binary
         run: cargo build --release -p ajan
