@@ -1,7 +1,7 @@
 //! Son cizime konusma diliyle duzenleme, geri alma ve kaydetme cumleleri. SolidWorks'e ve modele gitmez.
 
 use super::parca::{Cep, Delik, Derinlik, Govde, Hangi, Kenar, KenarTip, Parca, Yer};
-use super::tarif::{adet_yazili_mi, imle, Im};
+use super::tarif::{adet_belirsiz, adet_yazili_mi, imle, Im};
 use guvenlik::fold;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,7 +227,7 @@ fn delik_sayisi(p: &Parca) -> usize {
 
 fn delik_ac(c: &Cumle, metin: &str, eski: &Parca) -> Sonuc {
     let (orta, kose) = (c.var("orta"), c.var("kose"));
-    if orta && (kose || c.kenardan.is_some()) || c.var("boydan") && c.derin.is_some() {
+    if adet_belirsiz(metin) || orta && (kose || c.kenardan.is_some()) || c.var("boydan") && c.derin.is_some() {
         return None;
     }
     let cap = match (kose, &c.sayi[..]) {
@@ -450,5 +450,16 @@ mod testler {
         ] {
             assert_eq!(niyet(m), n, "{m}");
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn delik_adedi_cap_sanilmaz() {
+    for m in ["ortasına 2 delik aç", "ortasına iki delik aç", "ortasına 3 tane delik aç", "100x60x10 plaka, ortada 2 delik"] {
+        assert!(adet_belirsiz(m), "{m}");
+    }
+    for m in ["ortasına 8 mm delik aç", "ortasına 8'lik delik aç", "ortasına sekizlik delik aç", "köşelere 4 delik", "bir delik aç"] {
+        assert!(!adet_belirsiz(m), "{m}");
     }
 }

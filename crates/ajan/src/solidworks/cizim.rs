@@ -197,6 +197,20 @@ fn bul(app: &Nesne, k: &Kimlik) -> Result<Option<Nesne>, String> {
     Ok(None)
 }
 
+/// SolidWorks belgeyi yalniz basligiyla kapatir ve one alir: ayni baslikli ikinci belge (or. uzantisi
+/// gizlenen kayitli dosya) varken bizimki secilemez.
+fn tek_baslik(app: &Nesne, baslik: &str) -> Result<bool, String> {
+    let sade = |b: &str| {
+        let b = b.to_lowercase();
+        b.strip_suffix(".sldprt").map(str::to_string).unwrap_or(b)
+    };
+    let mut n = 0;
+    for d in app.nesneler("GetDocuments", vec![])? {
+        n += usize::from(sade(&d.metin("GetTitle", vec![])?) == sade(baslik));
+    }
+    Ok(n == 1)
+}
+
 /// Bizim cizdigimiz, kaydedilmemis ve o gunden beri degismemis belgeyi kapatir; en kucuk kuskuda dokunmaz.
 fn dokunulmamisi_kapat(app: &Nesne, k: &Kimlik) -> bool {
     let dene = || -> Result<bool, String> {
@@ -208,7 +222,7 @@ fn dokunulmamisi_kapat(app: &Nesne, k: &Kimlik) -> bool {
                 return Ok(false);
             }
         }
-        if imza(&doc)? != *iz {
+        if imza(&doc)? != *iz || !tek_baslik(app, &k.baslik)? {
             return Ok(false);
         }
         app.cagir("CloseDoc", vec![Y(&k.baslik)])?;
@@ -351,6 +365,9 @@ impl<'a> Belge<'a> {
         if self.doc.metin("GetTitle", vec![])? != self.baslik || !self.doc.metin("GetPathName", vec![])?.is_empty() {
             return Err("belge değişmiş".into());
         }
+        if !tek_baslik(self.app, &self.baslik)? {
+            return Err("aynı adlı başka belge açık".into());
+        }
         self.app.cagir("CloseDoc", vec![Y(&self.baslik)]).map(drop)
     }
 
@@ -359,6 +376,9 @@ impl<'a> Belge<'a> {
         let etkin = self.app.nesne_varsa("ActiveDoc", vec![])?;
         if etkin.map(|e| e.metin("GetTitle", vec![])).transpose()?.as_deref() == Some(&self.baslik) {
             return Ok(());
+        }
+        if !tek_baslik(self.app, &self.baslik)? {
+            return Err("Aynı adlı başka bir SolidWorks belgesi açık.".into());
         }
         let mut h = 0;
         self.app.cagir("ActivateDoc3", vec![Y(&self.baslik), M(false), T(1), CikisT(&mut h)]).map(drop)

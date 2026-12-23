@@ -236,6 +236,14 @@ fn saatli_satir_ve_dugme_de_taninir() {
 }
 
 #[test]
+fn ulke_kodu_farkli_numara_baskasidir() {
+    assert_eq!(numara("0555 111 22 33"), numara("+90 555 111 22 33"));
+    assert_eq!(numara("5551112233"), numara("0090 555 111 22 33"));
+    assert_ne!(numara("+49 1555 1112233"), numara("0555 111 22 33"));
+    assert!(numara("Ahmet 0555 111 22 33").is_none());
+}
+
+#[test]
 fn kendine_ve_numaraya_yalniz_dogru_sohbette_yazilir() {
     const BEN: &str = "+90 555 111 22 33 (Siz)";
     let alt = "Kendinize mesaj gönderin";

@@ -237,6 +237,19 @@ fn ham_parcalar(tarif: &str) -> Vec<&str> {
     sonuc
 }
 
+/// "2 delik", "uc tane delik": sayi cap degil adet olabilir. 1 ve 4 ayrica ele alinir.
+pub(super) fn adet_belirsiz(metin: &str) -> bool {
+    let f = fold(metin);
+    let k: Vec<&str> = f.split_whitespace().map(|k| k.trim_matches(['.', ',', '!', '?'])).collect();
+    (1..k.len()).filter(|i| k[*i].starts_with("delik")).any(|i| {
+        let j = if matches!(k[i - 1], "tane" | "adet") { i.checked_sub(2) } else { Some(i - 1) };
+        // "sekizlik delik" captir.
+        let j = j.filter(|j| !k[*j].ends_with("lik") && !k[*j].ends_with("luk"));
+        let n = j.and_then(|j| k[j].parse::<f64>().ok().or_else(|| yazi_sayi(k[j])));
+        n.is_some_and(|n| n != 1.0 && n != 4.0)
+    })
+}
+
 pub(super) fn adet_yazili_mi(parca: &str) -> bool {
     let f = format!(" {}", fold(&parca.replace(['Ø', 'ø', '⌀', 'Φ', 'φ'], " cap")))
         .replace(" tane", "")
@@ -247,6 +260,9 @@ pub(super) fn adet_yazili_mi(parca: &str) -> bool {
 
 /// Yalniz tamami anlasilan tarif cozulur; tek yabanci kelime bile None (model bakar).
 pub(super) fn yerel(tarif: &str) -> Option<Result<Parca, Vec<String>>> {
+    if adet_belirsiz(tarif) {
+        return None;
+    }
     let hamlar: Vec<&str> = ham_parcalar(tarif)
         .into_iter()
         .filter(|h| imle(h).is_some_and(|v| !v.is_empty()))
@@ -412,12 +428,23 @@ fn sayilar(tarif: &str) -> Vec<f64> {
     o
 }
 
+/// Her sayi gectigi kadar, bir kez.
+fn tek_tek(metin: &str) -> Vec<f64> {
+    let t = fold(metin);
+    let rakam = t.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')));
+    let rakam = rakam.filter_map(|p| p.trim_matches(['.', ',']).replace(',', ".").parse().ok());
+    rakam.chain(t.split(|c: char| !c.is_alphabetic()).filter_map(yazi_sayi)).collect()
+}
+
 /// `metin`deki her sayi `kaynak`ta da geciyor mu; gecmeyeni model eklemistir.
 pub(super) fn sayilari_gecer(metin: &str, kaynak: &str) -> bool {
     let mut k = sayilar(kaynak);
     k.extend(fold(kaynak).split(|c: char| !c.is_alphabetic()).filter_map(yazi_sayi));
     let rakam = metin.replace(char::is_alphabetic, " ");
-    sayilar(&rakam).iter().all(|n| k.contains(n))
+    // Yinelenen sayi istekte de yinelenmeli: "100'e 60" iken "100x60x60" uydurmadir.
+    let (m, i) = (tek_tek(metin), tek_tek(kaynak));
+    let adet = |v: &[f64], n: f64| v.iter().filter(|x| **x == n).count();
+    sayilar(&rakam).iter().chain(&m).all(|n| k.contains(n)) && m.iter().all(|n| adet(&m, *n) <= adet(&i, *n).max(1))
 }
 
 /// Modelin verdigi olcu tarifte (birim cevrimi, yaricap -> cap, "yarisi") var mi; yoksa uydurmadir.

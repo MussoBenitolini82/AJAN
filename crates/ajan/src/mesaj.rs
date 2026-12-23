@@ -72,11 +72,19 @@ fn sozcukler(s: &str) -> Vec<String> {
 /// Alici olarak kullanicinin kendi sohbeti ("kendime yaz").
 const KENDIM: &str = "kendim";
 
-/// "+90 551 111 22 33", "0551 111 22 33" -> son on hane. Numara olmayan ad None.
+/// "+90 551 111 22 33", "0551 111 22 33" -> ulke koduyla butun haneler. Numara olmayan ad None.
 fn numara(s: &str) -> Option<String> {
     let r: String = s.chars().filter(char::is_ascii_digit).collect();
     let yalniz = s.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || "+()-\u{a0}\u{202a}\u{202c}\u{200e}".contains(c));
-    (yalniz && (10..=13).contains(&r.len())).then(|| r[r.len() - 10..].to_string())
+    (yalniz && (10..=15).contains(&r.len())).then(|| {
+        let ham = r.strip_prefix("00").unwrap_or(&r);
+        match ham.strip_prefix('0') {
+            _ if s.trim_start_matches(|c: char| !c.is_ascii_digit() && c != '+').starts_with('+') => r.clone(),
+            Some(k) if k.len() == 10 => format!("90{k}"),
+            _ if ham.len() == 10 && r.len() == 10 => format!("90{ham}"),
+            _ => ham.to_string(),
+        }
+    })
 }
 
 /// Listedeki ya da basliktaki ad aranan kisi mi? Kendi sohbetinin adi "(Siz)" ile biter.

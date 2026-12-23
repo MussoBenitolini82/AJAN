@@ -497,6 +497,9 @@ mod tests {
         }
         assert_eq!(izin("/ciz ortasına 8 mm delik aç", "göbeğine sekizlik bir delik del"), Dogrudan);
         assert_eq!(izin("/ciz 100x60x10 plaka", "100'e 60 bir plaka lazım"), Onay);
+        assert_eq!(izin("/ciz 100x60x60 plaka", "100'e 60 bir plaka lazım"), Onay);
+        assert_eq!(izin("/ciz kalınlığı yirmi yap", "biraz kalınlaştır"), Onay);
+        assert_eq!(izin("/ciz geri al", "az önceki yazıyı geri al"), Onay);
         // Listedeki her komut taninir.
         for s in MODEL_LISTESI.lines().filter(|s| s.starts_with('/')) {
             let ad = s.split([' ', ':', ',', ';']).next().unwrap();

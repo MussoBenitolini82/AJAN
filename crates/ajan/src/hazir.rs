@@ -266,7 +266,9 @@ fn klasor(v: &[Soz]) -> Option<Is> {
     }
     let i = ic.iter().position(|x| ["diye", "adinda", "adli", "isimli", "isminde"].contains(&x.sade.as_str()))?;
     let kalan: Vec<&str> = ic[i + 1..].iter().map(|x| x.sade.as_str()).filter(|x| !["bir", "yeni", "bi", "dosya"].contains(x)).collect();
-    if !matches!(kalan[..], ["klasor" | "klasoru"]) {
+    // "Ödev adlı klasörü aç" var olani acmaktir.
+    let yeni = kalan[..] == ["klasor"] || kalan[..] == ["klasoru"] && (!ac_mi(v) || s[i + 1..].contains(&"dosya"));
+    if !yeni {
         return None;
     }
     let ad = ham(&ic[..i]);
@@ -358,7 +360,8 @@ fn hesap(v: &[Soz]) -> Option<Is> {
         let (islem, tuslar, sonuc) = islem(ic)?;
         // Standart hesap makinesi islem onceligi bilmez.
         let sade = tuslar.chars().filter(|c| "*/+-".contains(*c)).count() == 1;
-        return sade.then(|| Is::HesapMakinesi { tuslar: tuslar + "=", islem, sonuc });
+        // Motor bir partide en cok 20 adim alir.
+        return (sade && tuslar.len() <= 18).then(|| Is::HesapMakinesi { tuslar: tuslar + "=", islem, sonuc });
     }
     let son = ["kac", "kac eder", "kac yapar", "ne eder", "hesapla", "kactir"];
     let ic = fiil(v, &son)?;
@@ -595,7 +598,7 @@ mod testler {
             "hesap makinesinde ortalamamı hesapla", "ekran çözünürlüğünü değiştir", "/ara lofi", "1e200 yüzde 1e200 kaç", "1.000'in yüzde 20'si kaç", "2026-12-23 kaç",
             "Masaüstünde Ödev klasörünün içine Rapor adında klasör oluştur", "YouTube'da lofi aç, Spotify aç", "YouTube'dan indirdiğim dosyayı aç",
             "Google'da Drive'da ödev ara", "YouTube'da bu kanalda Python ara", "YouTube'da otomatik oynatmayı aç", "YouTube'da bu kanalı aç",
-            "Vikipedi'de İngilizce sayfasını aç", "internetten annemi ara", "YouTube'da müzik aç", "annemi ara", "YouTube'da lofi aç\nsil", "", "aç", "youtube'da aç",
+            "Vikipedi'de İngilizce sayfasını aç", "internetten annemi ara", "YouTube'da müzik aç", "annemi ara", "Masaüstünde Ödev adlı klasörü aç", "hesap makinesinde 1234567890 çarpı 123456789 yap", "YouTube'da lofi aç\nsil", "", "aç", "youtube'da aç",
         ] {
             assert_eq!(coz(m), None, "{m}");
         }

@@ -106,8 +106,11 @@ impl Hafiza {
         gecen < CUMLE_SURE
             && match duzenle::niyet(metin) {
                 Some(Niyet::Geri { acik }) => acik || self.son_is && gecen < GERI_SURE,
+                // "cizimi kaydet" baska programdaki isi de anlatabilir.
+                Some(Niyet::Kaydet(duzenle::Tur::Parca)) => self.son_is && gecen < GERI_SURE,
                 Some(Niyet::Kaydet(_)) => true,
-                None => duzenle::uygula(metin, son).is_some(),
+                // Araya baska is girdiyse olcu cumlesi baska bir sekil icin olabilir.
+                None => (self.son_is || cizim_sozu(metin)) && duzenle::uygula(metin, son).is_some(),
             }
     }
 
@@ -126,9 +129,14 @@ pub fn is_basladi() {
     kilit(&HAFIZA).son_is = false;
 }
 
-/// Modelin sectigi `/ciz` degerindeki butun sayilar istekte var mi.
+fn cizim_sozu(metin: &str) -> bool {
+    const SOZ: [&str; 11] = ["ciz", "parca", "plaka", "silindir", "delik", "delig", "cep", "pah", "solid", "stl", "step"];
+    guvenlik::fold(metin).split(|c: char| !c.is_alphanumeric()).any(|k| SOZ.iter().any(|s| k.starts_with(s)))
+}
+
+/// Modelin sectigi `/ciz` degeri istekten mi geliyor: sayilari orada, geri alma ve kaydetme acikca cizim icin.
 pub fn sayilari_istekte(tarif: &str, istek: &str) -> bool {
-    tarif::sayilari_gecer(tarif, istek)
+    tarif::sayilari_gecer(tarif, istek) && (duzenle::niyet(tarif).is_none() || cizim_sozu(istek))
 }
 
 /// `sor`: aracsiz dil modeli; `onayla`: ozete evet/hayir; `durum`: ilerleme satiri.
@@ -433,7 +441,10 @@ mod testler {
         let (h, s) = (Mutex::new(Hafiza::bos()), Sahte::default());
         de(&h, &s, "100x60x10 plaka").unwrap();
         kilit(&h).son_is = false;
-        assert!(!kilit(&h).tanir("geri al") && kilit(&h).tanir("çizimi geri al") && kilit(&h).tanir("kalınlığını 15 yap"));
+        assert!(!kilit(&h).tanir("geri al") && kilit(&h).tanir("çizimi geri al"));
+        // Araya baska is girdi: olcu ve kaydetme sozu acikca cizimi anlatmali.
+        assert!(!kilit(&h).tanir("kalınlığını 15 yap") && kilit(&h).tanir("ortasına 8 mm delik aç"));
+        assert!(!kilit(&h).tanir("çizimi kaydet") && kilit(&h).tanir("STL olarak kaydet"));
         de(&h, &s, "kalınlığını 15 yap").unwrap();
         assert!(kilit(&h).tanir("geri al"));
         // Eski cizim konusmaya karismaz.
