@@ -33,8 +33,10 @@ Bu özelliklerin modele giden metni araçsız gönderilir; not, PDF ve ders dök
 - [~] `/ders` … `/ders bitir`: çalan sesi yazıya döker, zaman damgalı not çıkarır; ses kaydı saklanmaz
 - [~] `/bekle indirme bitince uyut`: indirme, program, işlemci ya da dosyayı bekler; uyutma ve kapatma geri sayımlıdır
 - [x] `/ciz 100x60x10 plaka, köşeler R5`: SolidWorks'te yeni belgeye çizer, hacim ve ölçüyü geri okuyup doğrular
+- [x] Son çizimi sesle değiştirme (Claude'suz): "ortasına 8 mm delik aç", "köşelere 6 mm delik, kenardan 10", "kalınlığını 15 yap", "çizimi geri al", "STL olarak kaydet" (`Belgeler\Ajan\Çizimler`)
 ## Dalga 5: günlük işler
 - [~] "WhatsApp'ta Ahmet'e yarın geliyorum yaz": modelsiz gönderir; ad, sohbet başlığı ve boş kutu doğrulanmadan yazmaz, yakın ya da aynı adda sorar. "Not Defteri'ne şunu yaz: …" yalnız yazar
+- [~] Hazır işler (Claude'suz): "YouTube'da lofi aç", "Google'da hava durumu ara", "Vikipedi'de Ankara'yı aç", "Bluetooth ayarlarını aç", "indirilenler klasörünü aç", "masaüstüne Ödev diye klasör aç", "12 çarpı 8 kaç", "hesap makinesinde 12 çarpı 8 yap", "ekran çözünürlüğüm kaç"
 - [~] `/ogret` … `/ogret bitir <ad>`: gösterilen işi kaydeder, `/ogret yap <ad>` tekrarlar; parolalar tuş kaydından alınmaz, ilk çalıştırmada Windows kimlik penceresinde sorulup Kimlik Bilgileri Yöneticisi'nde saklanır ve yazmadan önce alan/site (`https`) doğrulanır; banka, kart, CVV ve tek kullanımlık kod alanları kullanıcıya bırakılır; öbür yazılar `ogretilenler.json` içinde düz metindir
 - [~] `/zamanla her cuma 18:00 <iş>`: iş yalnız Ajan açıkken yapılır; zamanlanmış iş yeni iş kuramaz
 - [~] `/duzelt <yönerge>`: seçili yazıyı yeniden yazıp yerine koyar (yalnız sürüş modu)
