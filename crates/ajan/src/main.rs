@@ -265,7 +265,7 @@ fn main() {
                     c.sohbet_baslat();
                 }
                 c.ui.show_bar();
-                c.cikis.recv().map_err(|x| x.to_string())
+                cikis_bekle(&c)
             })
         }
         // Cubuk gorev yurutuyorsa onun motoru kullanilir; yoksa kendi basina, varsayilan olarak denemede.
