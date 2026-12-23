@@ -1,6 +1,24 @@
 //! Tek ornek kilidi: ayni anda yalniz bir Ajan masaustu orneginin calismasini saglar.
 //! Windows'ta adli mutex (`CreateMutexW`), macOS/Unix'te PID kontrollu kilit dosyasi kullanir.
 
+/// Acik ornege kapanma istegi gonderir, kapanmasini bekler.
+pub fn kapat_iste() -> Result<String, String> {
+    if !sahipli_mi(VARSAYILAN_AD) {
+        return Ok("Ajan zaten kapalı.".into());
+    }
+    if !imp::kapat_isaretle() {
+        return Err("Açık Ajan bu komutu tanımıyor (eski sürüm); tepsi simgesinden kapat.".into());
+    }
+    let bas = std::time::Instant::now();
+    while bas.elapsed() < std::time::Duration::from_secs(15) {
+        if !sahipli_mi(VARSAYILAN_AD) {
+            return Ok("Ajan kapatıldı.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("Ajan 15 saniyede kapanmadı.".into())
+}
+
 /// Varsayilan Ajan tek-ornek kilidi adi.
 #[cfg(windows)]
 pub const VARSAYILAN_AD: &str = r"Local\AjanTekOrnek";
@@ -22,6 +40,10 @@ mod imp {
             lp_name: *const u16,
         ) -> *mut c_void;
         fn OpenMutexW(erisim: u32, devral: i32, ad: *const u16) -> *mut c_void;
+        fn CreateEventW(oznitelik: *mut c_void, elle: i32, ilk: i32, ad: *const u16) -> *mut c_void;
+        fn OpenEventW(erisim: u32, devral: i32, ad: *const u16) -> *mut c_void;
+        fn SetEvent(h: *mut c_void) -> i32;
+        fn WaitForSingleObject(h: *mut c_void, ms: u32) -> u32;
         fn GetLastError() -> u32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
     }
@@ -37,6 +59,47 @@ mod imp {
             }
             let _ = CloseHandle(h);
             true
+        }
+    }
+
+    /// Ayni oturumdaki `ajan kapat` bu olayi kurar.
+    const KAPAT: &str = r"Local\AjanKapat";
+
+    fn genis(ad: &str) -> Vec<u16> {
+        ad.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Kapanma istegini dinler. Olay acilamadiysa istek hic gelmez.
+    pub struct KapatDinle(*mut c_void);
+
+    impl KapatDinle {
+        pub fn yeni() -> Self {
+            Self(unsafe { CreateEventW(ptr::null_mut(), 0, 0, genis(KAPAT).as_ptr()) })
+        }
+
+        pub fn geldi(&self) -> bool {
+            !self.0.is_null() && unsafe { WaitForSingleObject(self.0, 0) } == 0
+        }
+    }
+
+    impl Drop for KapatDinle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                let _ = unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    pub fn kapat_isaretle() -> bool {
+        const EVENT_MODIFY_STATE: u32 = 2;
+        unsafe {
+            let h = OpenEventW(EVENT_MODIFY_STATE, 0, genis(KAPAT).as_ptr());
+            if h.is_null() {
+                return false;
+            }
+            let oldu = SetEvent(h) != 0;
+            let _ = CloseHandle(h);
+            oldu
         }
     }
 
@@ -86,6 +149,27 @@ mod imp {
 
     pub struct TekOrnek {
         yol: PathBuf,
+    }
+
+    fn kapat_yolu() -> PathBuf {
+        std::env::temp_dir().join("ajan_kapat")
+    }
+
+    pub struct KapatDinle;
+
+    impl KapatDinle {
+        pub fn yeni() -> Self {
+            let _ = fs::remove_file(kapat_yolu());
+            Self
+        }
+
+        pub fn geldi(&self) -> bool {
+            fs::remove_file(kapat_yolu()).is_ok()
+        }
+    }
+
+    pub fn kapat_isaretle() -> bool {
+        fs::write(kapat_yolu(), "").is_ok()
     }
 
     fn kilit_yolu(ad: &str) -> PathBuf {
@@ -139,7 +223,7 @@ mod imp {
     }
 }
 
-pub use imp::TekOrnek;
+pub use imp::{kapat_isaretle, sahipli_mi, KapatDinle, TekOrnek};
 
 static ANA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

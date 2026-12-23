@@ -10,6 +10,7 @@ pub enum Is {
     /// Ilk video acilir.
     YoutubeOynat(String),
     YoutubeAra(String),
+    SpotifyCal(String),
     GoogleAra(String),
     VikipediAc(String),
     /// Windows ayar sayfasi ve gosterilen adi.
@@ -126,6 +127,7 @@ pub fn coz(metin: &str) -> Option<Is> {
         return None;
     }
     youtube(v)
+        .or_else(|| spotify(v))
         .or_else(|| arama(v))
         .or_else(|| vikipedi(v))
         .or_else(|| ayar(v))
@@ -168,6 +170,62 @@ fn youtube(v: &[Soz]) -> Option<Is> {
             matches!(son, ["ilk", "videoyu" | "cikani" | "sonucu", "ac" | "oynat" | "baslat"]).then_some(Is::YoutubeOynat(q))
         }
     }
+}
+
+const SPOTIFY: &[&str] = &["spotify", "spotifay"];
+const CAL: &[&str] = &["ac", "acsana", "acar misin", "acabilir misin", "oynat", "oynatsana", "cal", "calsana", "calar misin", "calabilir misin", "dinlet"];
+
+/// "Spotify'da Tarkan çal", "lofi çal Spotify'dan", "Spotify'ı açıp lofi çal"
+fn spotify(v: &[Soz]) -> Option<Is> {
+    let ara = |v: &[Soz]| fiil(v, CAL).and_then(|q| sorgu(q, true)).map(eksiz_muzik).filter(|q| !q.is_empty()).map(Is::SpotifyCal);
+    if let Some(n) = yerde(v, SPOTIFY) {
+        return ara(&v[n..]);
+    }
+    for n in 1..=2 {
+        let Some(i) = v.len().checked_sub(n).filter(|i| *i > 0) else { continue };
+        if yerde(&v[i..], SPOTIFY) == Some(n) {
+            return ara(&v[..i]);
+        }
+    }
+    let ilk = &v.first()?.sade;
+    let acik = SPOTIFY.iter().any(|y| ilk.strip_prefix(y).is_some_and(|e| ["", "'i", "i", "'yi", "yi"].contains(&e)));
+    match v.get(1)?.sade.as_str() {
+        "acip" if acik => ara(&v[2..]),
+        "ac" if acik && v.get(2)?.sade == "ve" => ara(&v[3..]),
+        _ => None,
+    }
+}
+
+/// "Duman şarkısını" -> "Duman": Spotify aramasinda tur sozu gurultudur.
+fn eksiz_muzik(q: String) -> String {
+    let son = q.rsplit(' ').next().unwrap_or_default();
+    let tur = ["sarkisini", "sarkilarini", "muzigini", "albumunu", "listesini"].contains(&fold(son).as_str());
+    if tur { q[..q.len() - son.len()].trim().to_string() } else { q }
+}
+
+/// Sonuclardaki ilk calinabilir satir: (ad, calma dugmesinin no'su); dugme "Duraklat" ise zaten caliyordur (None).
+/// Kitaplikta da "Çal: …" vardir; yalniz sonuclarda "diğer seçenekler" bulunur.
+fn spotify_satiri(o: &[ortak::Element]) -> Option<(String, Option<u32>)> {
+    let mut satir: Vec<(i32, &str)> = o.iter().filter_map(|x| {
+        let ad = x.name.strip_suffix(" için diğer seçenekler").or_else(|| x.name.strip_prefix("More options for "))?;
+        Some((orta(x.rect), ad))
+    }).collect();
+    satir.sort();
+    satir.into_iter().find_map(|(y, ad)| {
+        let dugme = |adlar: [&str; 2]| o.iter().find(|x| {
+            let n = adlar.iter().find_map(|a| x.name.strip_prefix(a)).map(|n| n.trim_start_matches(':').trim());
+            // Ayni adli hucre de vardir; ona basmak calmaz.
+            x.role == "button" && (orta(x.rect) - y).abs() < 25 && n.is_some_and(|n| n.is_empty() || n == ad)
+        });
+        if dugme(["Duraklat", "Pause"]).is_some() {
+            return Some((ad.to_string(), None));
+        }
+        dugme(["Çal", "Play"]).map(|d| (ad.to_string(), Some(d.no)))
+    })
+}
+
+fn orta(r: ortak::Rect) -> i32 {
+    r.y + r.h / 2
 }
 
 fn arama(v: &[Soz]) -> Option<Is> {
@@ -445,6 +503,10 @@ pub fn yap(e: &motor::Engine, stop: &StopToken, is: &Is, durum: &dyn Fn(&str)) -
                 }
             }
         }
+        Is::SpotifyCal(q) => {
+            durum(&format!("Spotify'da “{q}” aranıyor…"));
+            spotify_cal(e, stop, q).map_err(|x| format!("Spotify'da çalamadım: {x}"))?
+        }
         Is::YoutubeAra(q) => {
             adres_ac(&format!("https://www.youtube.com/results?search_query={}", kodla(q)));
             format!("YouTube'da “{q}” aranıyor.")
@@ -496,6 +558,75 @@ const TARAYICI: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/53
 
 fn klasor_yolu(k: &str) -> Result<PathBuf, String> {
     crate::araclar::bilinen_klasor(k).ok_or_else(|| "Klasör bulunamadı.".into())
+}
+
+fn spotify_cal(e: &motor::Engine, stop: &StopToken, q: &str) -> ortak::Result<String> {
+    use ortak::{Action, Button};
+    let exe = crate::pencere_duzen::exeler("Spotify");
+    let pencere = || Ok::<_, ortak::Error>(e.windows()?.into_iter().find(|w| exe.contains(&w.exe.as_str()) && !w.title.is_empty()));
+    let bak = |h: isize| e.observe(&motor::ObserveOptions { image: false, window: Some(h), ..Default::default() });
+    let sade = |s: &str| fold(s).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let istenen = sade(q);
+    let kutuda = |o: &motor::Observation| o.elements.iter().any(|x| x.value.as_deref().is_some_and(|v| sade(v) == istenen));
+    let (mut onceki, mut eski) = (String::new(), None);
+    if let Some(w) = pencere()? {
+        // Arama kutusu sonuclardan once degisir; onceki aramanin ilk satiri taninsin.
+        eski = bak(w.hwnd).ok().filter(|o| !kutuda(o)).and_then(|o| spotify_satiri(&o.elements)).map(|s| s.0);
+        onceki = w.title;
+    }
+    crate::aninda::adres_ac(&format!("spotify:search:{}", kodla(q).replace('+', "%20")));
+    let bas = Instant::now();
+    crate::mesaj::iptalli(stop, |c| {
+        let (mut son, mut basilan): (Option<String>, Option<(String, Instant)>) = (None, None);
+        let (mut geldi, mut deneme): (Option<Instant>, u8) = (None, 0);
+        loop {
+            stop.check()?;
+            // Kapaliysa acilisi uzun surer.
+            if bas.elapsed() > Duration::from_secs(25) {
+                return Err(ortak::Error::Os("sonuçlar gelmedi; Spotify kurulu ve oturum açık mı?".into()));
+            }
+            std::thread::sleep(Duration::from_millis(120));
+            let Some(w) = pencere()? else { continue };
+            if let Some((ad, an)) = &basilan {
+                // Calarken pencere basligi "Sanatçı - Şarkı" olur.
+                if w.title.contains(" - ") && w.title != onceki {
+                    return Ok(format!("Spotify'da çalıyor: {}.", w.title));
+                }
+                if an.elapsed() < Duration::from_millis(1800) {
+                    continue;
+                }
+                if deneme >= 3 {
+                    return Ok(format!("Spotify'da “{ad}” için çal düğmesine bastım, çalmaya başladığını göremedim."));
+                }
+            }
+            if !w.foreground {
+                continue;
+            }
+            let o = bak(w.hwnd)?;
+            if !kutuda(&o) {
+                continue;
+            }
+            let geldi = *geldi.get_or_insert_with(Instant::now);
+            let Some((ad, no)) = spotify_satiri(&o.elements) else { continue };
+            if eski.as_ref() == Some(&ad) && geldi.elapsed() < Duration::from_millis(2500) {
+                continue;
+            }
+            // Liste yerlesene kadar beklenir: art arda iki bakista ayni ilk sonuc.
+            if son.as_ref() != Some(&ad) {
+                son = Some(ad);
+                continue;
+            }
+            let Some(no) = no else { return Ok(format!("Spotify'da çalıyor: {ad}.")) };
+            match crate::mesaj::eyle(e, Some(o.id), vec![Action::ClickElement { no, button: Button::Left, count: 1 }], c) {
+                Ok(_) => {
+                    deneme += 1;
+                    basilan = Some((ad, Instant::now()));
+                }
+                Err(ortak::Error::Stale(_)) => {}
+                Err(x) => return Err(x),
+            }
+        }
+    })
 }
 
 fn hesap_makinesi(e: &motor::Engine, stop: &StopToken, tuslar: &str) -> ortak::Result<()> {
@@ -557,6 +688,11 @@ mod testler {
             ("2 artı 3 çarpı 4 kaç", Is::Hesap(s("2 + 3 × 4"), 14.0)),
             ("200'ün yüzde 15'i kaç", Is::Hesap(s("200 × %15"), 30.0)),
             ("ekran çözünürlüğüm kaç", Is::Cozunurluk),
+            ("Spotify'da Tarkan Kuzu Kuzu çal", Is::SpotifyCal(s("Tarkan Kuzu Kuzu"))),
+            ("Spotify'dan Duman şarkısını aç", Is::SpotifyCal(s("Duman"))),
+            ("lofi çal spotify'da", Is::SpotifyCal(s("lofi"))),
+            ("Spotify'ı aç ve lofi çal", Is::SpotifyCal(s("lofi"))),
+            ("Spotify'ı açıp Barış Manço çal", Is::SpotifyCal(s("Barış Manço"))),
             ("Masaüstüne Ödev diye dosya klasörü aç", Is::KlasorYeni("masaustu", s("Ödev"))),
             ("Masaüstüne Ödev klasörü oluştur", Is::KlasorYeni("masaustu", s("Ödev"))),
             ("YouTube'da lofi müzik aç", Is::YoutubeOynat(s("lofi müzik"))),
@@ -598,7 +734,7 @@ mod testler {
             "hesap makinesinde ortalamamı hesapla", "ekran çözünürlüğünü değiştir", "/ara lofi", "1e200 yüzde 1e200 kaç", "1.000'in yüzde 20'si kaç", "2026-12-23 kaç",
             "Masaüstünde Ödev klasörünün içine Rapor adında klasör oluştur", "YouTube'da lofi aç, Spotify aç", "YouTube'dan indirdiğim dosyayı aç",
             "Google'da Drive'da ödev ara", "YouTube'da bu kanalda Python ara", "YouTube'da otomatik oynatmayı aç", "YouTube'da bu kanalı aç",
-            "Vikipedi'de İngilizce sayfasını aç", "internetten annemi ara", "YouTube'da müzik aç", "annemi ara", "Masaüstünde Ödev adlı klasörü aç", "hesap makinesinde 1234567890 çarpı 123456789 yap", "YouTube'da lofi aç\nsil", "", "aç", "youtube'da aç",
+            "Vikipedi'de İngilizce sayfasını aç", "internetten annemi ara", "YouTube'da müzik aç", "annemi ara", "Spotify'ı aç", "Spotify'da müzik çal", "Spotify'da bu şarkıyı çal", "Spotify'da çalma listemi aç", "Spotify'ı kapat", "Masaüstünde Ödev adlı klasörü aç", "hesap makinesinde 1234567890 çarpı 123456789 yap", "YouTube'da lofi aç\nsil", "", "aç", "youtube'da aç",
         ] {
             assert_eq!(coz(m), None, "{m}");
         }
@@ -613,5 +749,23 @@ mod testler {
         assert_eq!(ilk_video("yok"), None);
         assert_eq!(kodla("türev & a+b"), "t%C3%BCrev+%26+a%2Bb");
         assert_eq!((yaz(96.0), yaz(0.1 + 0.2), yaz(-0.0)), ("96".into(), "0,3".into(), "0".into()));
+    }
+
+    #[test]
+    fn spotify_ilk_calinabilir_satiri_secer() {
+        let oge = |no: u32, ad: &str, x: i32, y: i32| ortak::Element {
+            no, role: "button".into(), name: ad.into(), value: None, rect: ortak::Rect { x, y, w: 40, h: 40 }, enabled: true,
+            focused: false, password: false, hwnd: 1, runtime_id: vec![], acts: vec![],
+        };
+        let hucre = ortak::Element { role: "cell".into(), ..oge(9, "Çal: lofi beats", 425, 330) };
+        // Profil satirinda calma dugmesi yoktur; kitapliktaki "Çal: …" sonuc degildir.
+        let mut v = vec![
+            oge(1, "Çal: Kitaplık", 30, 330), hucre, oge(2, "Lofi Girl için diğer seçenekler", 1346, 205), oge(3, "Çal: lofi beats", 425, 330),
+            oge(4, "lofi beats için diğer seçenekler", 1437, 330), oge(5, "Çal", 940, 1109),
+        ];
+        assert_eq!(spotify_satiri(&v), Some(("lofi beats".into(), Some(3))));
+        v[3].name = "Duraklat: lofi beats".into();
+        assert_eq!(spotify_satiri(&v), Some(("lofi beats".into(), None)));
+        assert_eq!(spotify_satiri(&v[..1]), None);
     }
 }

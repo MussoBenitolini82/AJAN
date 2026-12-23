@@ -77,12 +77,12 @@ const ACILANLAR: &[(AnindaKomut, &[&str])] = &[
             "batsab", "wp",
         ],
     ),
-    (AnindaKomut::UygulamaAc("Chrome"), &["chrome", "google chrome"]),
+    (AnindaKomut::UygulamaAc("Chrome"), &["chrome", "google chrome", "krom"]),
     (AnindaKomut::UygulamaAc("Opera"), &["opera"]),
     (AnindaKomut::UygulamaAc("Edge"), &["edge", "microsoft edge"]),
-    (AnindaKomut::UygulamaAc("Spotify"), &["spotify"]),
+    (AnindaKomut::UygulamaAc("Spotify"), &["spotify", "spotifay"]),
     (AnindaKomut::UygulamaAc("Discord"), &["discord", "diskord"]),
-    (AnindaKomut::UygulamaAc("Steam"), &["steam"]),
+    (AnindaKomut::UygulamaAc("Steam"), &["steam", "stim"]),
     (
         AnindaKomut::UygulamaAc("Riot Client"),
         &["lol", "league of legends", "riot", "riot games", "riot game", "riot client", "yoglu", "dayot", "dayot games"],
@@ -91,13 +91,13 @@ const ACILANLAR: &[(AnindaKomut, &[&str])] = &[
     (AnindaKomut::UygulamaAc("Hesap Makinesi"), &["hesap makinesi", "calc"]),
     (AnindaKomut::UygulamaAc("VS Code"), &["vs code", "vscode", "visual studio code"]),
     (AnindaKomut::UygulamaAc("Claude"), &["claude", "claud", "klod"]),
-    (AnindaKomut::UygulamaAc("Antigravity"), &["antigravity", "anti gravity"]),
-    (AnindaKomut::UygulamaAc("SolidWorks"), &["solidworks", "solid works", "solid", "sw"]),
+    (AnindaKomut::UygulamaAc("Antigravity"), &["antigravity", "anti gravity", "antigraviti"]),
+    (AnindaKomut::UygulamaAc("SolidWorks"), &["solidworks", "solid works", "solid", "sw", "solidvorks"]),
     (AnindaKomut::UygulamaAc("Obsidian"), &["obsidian", "obsidiyen", "obsidyan"]),
     (AnindaKomut::UygulamaAc("CodeBlocks"), &["codeblocks", "code blocks"]),
     (AnindaKomut::UygulamaAc("Word"), &["word", "microsoft word"]),
-    (AnindaKomut::UygulamaAc("Excel"), &["excel", "microsoft excel"]),
-    (AnindaKomut::UygulamaAc("PowerPoint"), &["powerpoint", "power point"]),
+    (AnindaKomut::UygulamaAc("Excel"), &["excel", "microsoft excel", "eksel"]),
+    (AnindaKomut::UygulamaAc("PowerPoint"), &["powerpoint", "power point", "pavirpoynt"]),
     (
         AnindaKomut::UrlAc("YouTube", "https://www.youtube.com"),
         &["youtube", "you tube", "yutub", "yutup"],
@@ -113,6 +113,22 @@ pub(crate) fn takma_adlar(ad: &str) -> &'static [&'static str] {
         .iter()
         .find(|(k, _)| matches!(k, AnindaKomut::UygulamaAc(a) if *a == ad))
         .map_or(&[], |(_, adlar)| *adlar)
+}
+
+/// Sesce karsilastirma icin bilinen adlar ve okunuslari.
+pub(crate) fn okunuslar() -> Vec<(&'static str, &'static [&'static str])> {
+    ACILANLAR.iter().filter_map(|(k, adlar)| match k {
+        AnindaKomut::UygulamaAc(a) | AnindaKomut::UrlAc(a, _) => Some((*a, *adlar)),
+        _ => None,
+    }).collect()
+}
+
+/// Hicbir bilinen komut ya da kurulu uygulama tam tutmuyor: okunusundan aranabilir.
+pub(crate) fn acma_belirsiz(metin: &str) -> bool {
+    let f = fold(metin);
+    let ad = f.trim_end_matches(|c: char| !c.is_alphanumeric()).strip_suffix(" ac").unwrap_or(&f);
+    let ad = ad.split('\'').next().unwrap_or(ad).trim();
+    sinifla(metin).is_none() && !ogeler::uygulama_adlari().iter().any(|a| fold(a) == ad)
 }
 
 /// Adin aldigi hal eki.
@@ -383,7 +399,11 @@ pub fn dene_calistir(metin: &str, engel: Option<&str>) -> Option<String> {
 fn medya_yap(k: AnindaKomut) -> String {
     let durdur = k == AnindaKomut::MedyaDurdur;
     #[cfg(windows)]
-    let r = win::medya(durdur);
+    let r = {
+        // Spotify kendini Windows'un oynatici listesine hep yazmaz. Baslatirken yalniz baska baslayan yoksa denenir.
+        let r = win::medya(durdur);
+        if (durdur || r != Some(true)) && win::spotify(durdur) { Some(true) } else { r }
+    };
     #[cfg(not(windows))]
     let r: Option<bool> = None;
     match r {
@@ -732,6 +752,25 @@ mod win {
             })
             .ok()?;
         rx.recv_timeout(std::time::Duration::from_secs(3)).ok().flatten()
+    }
+
+    /// Acik Spotify'i yonlu komutla duraklatir ya da surdurur; zaten o haldeyse ya da kapaliysa `false`.
+    pub(super) fn spotify(durdur: bool) -> bool {
+        use ortak::Desktop;
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_APPCOMMAND};
+        const PLAY: isize = 46;
+        const PAUSE: isize = 47;
+        let Ok(pencereler) = ogeler::WinDesktop::new().windows() else { return false };
+        let exe = crate::pencere_duzen::exeler("Spotify");
+        let Some(p) = pencereler.into_iter().find(|p| exe.contains(&p.exe.as_str()) && !p.title.is_empty()) else { return false };
+        // Calarken baslik "Sanatçı - Şarkı", dururken "Spotify Premium" ya da "Spotify Free" olur.
+        if p.title.contains(" - ") != durdur {
+            return false;
+        }
+        let (h, komut) = (HWND(p.hwnd as *mut _), if durdur { PAUSE } else { PLAY });
+        let r = unsafe { SendMessageTimeoutW(h, WM_APPCOMMAND, WPARAM(p.hwnd as usize), LPARAM(komut << 16), SMTO_ABORTIFHUNG, 1000, None) };
+        r.0 != 0
     }
 
     pub(super) fn calistir(komut: AnindaKomut) -> bool {

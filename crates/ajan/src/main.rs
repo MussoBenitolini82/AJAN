@@ -24,6 +24,7 @@ mod gpu;
 mod hafiza;
 mod hatirlat;
 mod hazir;
+mod okunus;
 mod kasa;
 mod kilit;
 mod kirp;
@@ -82,9 +83,26 @@ pub(crate) fn veri_klasoru_yolu() -> Option<std::path::PathBuf> {
     }
 }
 
+/// Tepsiden, sozle ya da `ajan kapat` ile cikilana kadar bekler.
+fn cikis_bekle(c: &cekirdek::Cekirdek) -> std::result::Result<(), String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let istek = kilit::KapatDinle::yeni();
+    loop {
+        match c.cikis.recv_timeout(std::time::Duration::from_millis(250)) {
+            Err(RecvTimeoutError::Timeout) if istek.geldi() => {
+                c.ui.notify("Kapanıyorum.");
+                return Ok(());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            r => return r.map_err(|x| x.to_string()),
+        }
+    }
+}
+
 const KULLANIM: &str = "kullanim:
   ajan mcp  [--mod deneme|rehber|arka|surus] [--uygulama notepad]
   ajan cubuk [--mod ...] [--uygulama ...]   komut cubugu ve tepsi simgesi
+  ajan kapat                                acik Ajan'i duzgunce kapatir
   ajan sohbet [--mod ...] [--uygulama ...]  eller serbest surekli dinleme (sohbet modu)
   ajan gorev \"istek\" [--mod ...] [--uygulama ...]   tek gorevi modele yaptirir
   ajan gecmis [adet]   son gorevleri ve oynatma kayitlarini listeler
@@ -283,8 +301,9 @@ fn main() {
                 c.sohbet_baslat();
             }
             c.ui.show_bar();
-            c.cikis.recv().map_err(|x| x.to_string())
+            cikis_bekle(&c)
         }),
+        Some("kapat") => kilit::kapat_iste().map(|m| println!("{m}")),
         Some("sohbet") => secenekler(&args[1..]).and_then(|s| {
             let Some(_tek) = kilit::TekOrnek::al(kilit::VARSAYILAN_AD) else {
                 return Ok(());
@@ -294,7 +313,7 @@ fn main() {
             c.isit();
             c.ui.show_bar();
             c.sohbet_baslat();
-            c.cikis.recv().map_err(|x| x.to_string())
+            cikis_bekle(&c)
         }),
         Some("gorev") if args.len() >= 2 => secenekler(&args[2..]).and_then(|s| {
             let c = kur(s).map_err(|x| x.to_string())?;

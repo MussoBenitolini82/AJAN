@@ -3,7 +3,7 @@
 //! Birim mm. Plaka merkezi XY'de sifirda, kalinlik +Z yonunde (0..kalinlik). Silindir, boru ve
 //! L profil de +Z'ye uzar; milin ekseni X'tir.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::f64::consts::PI;
 
@@ -13,7 +13,7 @@ const EN_BUYUK: f64 = 5000.0;
 const PAY: f64 = 0.01;
 const EN_COK_OGE: usize = 200;
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tip", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Govde {
     Plaka { en: f64, boy: f64, kalinlik: f64 },
@@ -23,14 +23,14 @@ pub(super) enum Govde {
     Mil { kademeler: Vec<Kademe> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Kademe {
     pub(super) cap: f64,
     pub(super) boy: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tip", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Yer {
     Merkez,
@@ -40,14 +40,14 @@ pub(super) enum Yer {
     Noktalar { noktalar: Vec<[f64; 2]> },
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(super) enum Derinlik {
     Mm(f64),
     Yazi(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Delik {
     pub(super) cap: f64,
@@ -56,7 +56,7 @@ pub(super) struct Delik {
     pub(super) yer: Yer,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Cep {
     pub(super) en: f64,
@@ -68,14 +68,14 @@ pub(super) struct Cep {
     pub(super) y: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum KenarTip {
     Yuvarlama,
     Pah,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Hangi {
     Ust,
@@ -83,7 +83,7 @@ pub(super) enum Hangi {
     Uclar,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Kenar {
     pub(super) tip: KenarTip,
@@ -91,7 +91,7 @@ pub(super) struct Kenar {
     pub(super) hangi: Hangi,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Parca {
     pub(super) govde: Govde,

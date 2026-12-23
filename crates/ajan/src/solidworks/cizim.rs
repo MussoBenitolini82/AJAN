@@ -142,7 +142,8 @@ fn calis(p: &Parca, eski: Option<&Kimlik>, dur: &AtomicBool, gonder: &Sender<Hab
             s.kimlik = kimlik(&app, &belge.doc);
             // Tutmayan cizimde eski parca kullaniciya kalsin.
             if farklar(&beklenen(p), &s).is_empty() {
-                s.eski_kapandi = eski.map(|k| dokunulmamisi_kapat(&app, k));
+                // Zaten acik olmayan belge icin bir sey soylenmez.
+                s.eski_kapandi = eski.filter(|k| !matches!(bul(&app, k), Ok(None))).map(|k| dokunulmamisi_kapat(&app, k));
             }
             Ok(s)
         }
@@ -233,7 +234,7 @@ fn dokunulmamisi_kapat(app: &Nesne, k: &Kimlik) -> bool {
 
 /// Bicimi uzanti belirler. `yol` cagiranca var olmayan bir addir.
 fn disa_yaz(k: &Kimlik, yol: &Path) -> Result<Kimlik, String> {
-    const YOK: &str = "Son çizdiğim parça SolidWorks'te artık açık değil ya da adı değişmiş; kaydetmedim.";
+    const YOK: &str = super::ACIK_DEGIL;
     let app = Nesne::etkin(PROGID)?.ok_or(YOK)?;
     let belge = Belge { doc: bul(&app, k)?.ok_or(YOK)?, app: &app, baslik: k.baslik.clone() };
     belge.one_al()?;

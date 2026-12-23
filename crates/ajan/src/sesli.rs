@@ -249,13 +249,16 @@ const TEMEL_IPUCU_TERIMLERI: &[&str] = &[
     "Ollama", "Not Defteri", "gönder", "mesaj", "sohbet", "ara", "bul",
     "aç", "kapat", "yaz", "tıkla", "giriş yap", "kullanıcı adı", "şifre", "yeni bölüm",
 ];
-const IPUCU_BAYT_SINIRI: usize = 900;
+/// Ornek cumleler listenin sonunda durur: ses modeli uzun ipucunun basini atar. Son cumle olcusuz birakildi;
+/// sessizlikte ipucu geri yazilirsa bir is baslamaz.
+const IPUCU_CUMLELERI: &str = ". WhatsApp'ı aç. Spotify'da lofi çal. SolidWorks'ü aç. Claude uygulamasını aç. STL olarak kaydet. Ortasına 8 mm delik aç, kenarlara pah kır.";
+const IPUCU_BAYT_SINIRI: usize = 700;
 
 /// Temel komut terimlerini, kullanici sozlugunu ve ek kelimeleri tekrarsiz birlestirip
-/// UTF-8 oge sinirinda ~900 baytla keser.
+/// UTF-8 oge sinirinda ~700 baytla keser.
 pub fn ipucu_olustur(ek: &[String]) -> String {
     // Sinir dolarsa once sozluk kirpilir: kisi adlari yalniz `ses_kelimeleri`nde.
-    ipucu_birlestir(TEMEL_IPUCU_TERIMLERI, ek, &crate::sozluk::ipucu_kelimeleri())
+    ipucu_birlestir(TEMEL_IPUCU_TERIMLERI, ek, &crate::sozluk::ipucu_kelimeleri()) + IPUCU_CUMLELERI
 }
 
 /// Ozel uyandirma sozcugu de taninsin diye kullanici sozcuklerinin basina eklenir.
@@ -1679,6 +1682,8 @@ mod tests {
             "   ".to_string(),
         ];
         let sonuc = ipucu_olustur(&ek);
+        // Ornek cumleler sondadir ve listenin sozcuklerini bilerek yineler.
+        let sonuc = sonuc.strip_suffix(IPUCU_CUMLELERI).unwrap().to_string();
         assert!(sonuc.contains("yeni bölüm"));
         assert!(sonuc.contains("ZeytinTestKelime"));
         assert_eq!(sonuc.matches("ZeytinTestKelime").count(), 1);

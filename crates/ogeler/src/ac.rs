@@ -158,6 +158,11 @@ fn magaza_uygulamalari(out: &mut Vec<Kayit>) -> windows::core::Result<()> {
     Ok(())
 }
 
+/// Baslat menusundeki uygulamalarin adlari (onbellekli).
+pub fn uygulama_adlari() -> Vec<String> {
+    baslat_menusu().into_iter().map(|k| k.ad).collect()
+}
+
 fn baslat_menusu() -> Vec<Kayit> {
     static ONBELLEK: std::sync::OnceLock<std::sync::Mutex<Option<(Instant, Vec<Kayit>)>>> =
         std::sync::OnceLock::new();

@@ -32,6 +32,8 @@ const YERLESIK_KURALLAR: &[(&str, &str)] = &[
     ("vat sabahç", "WhatsApp'ı"),
     ("vatsap", "WhatsApp"),
     ("batsap", "WhatsApp"),
+    ("pahkır", "pah kır"),
+    ("std olarak kaydet", "STL olarak kaydet"),
     ("dayot", "Riot"),
     ("rayot", "Riot"),
     ("ilayut", "Riot"),
@@ -232,6 +234,15 @@ pub fn duzelt_kurallarla(metin: &str, kullanici_kurallari: &[Kural]) -> String {
     sonuc
 }
 
+/// Kullanıcının düzeltmesinden öğrenilen kuralı kaydeder; olmazsa `false`.
+pub fn ogren(yanlis: &str, dogru: &str) -> bool {
+    // Ayraçlar `ekle` biçimini bozar.
+    let temiz = |s: &str| !s.contains(['=', '>', '\n']);
+    let Some(yol) = dosya_yolu().filter(|_| temiz(yanlis) && temiz(dogru)) else { return false };
+    let m = ekle_isle(&format!("{yanlis} = {dogru}"), &yol);
+    m.starts_with("Sözlük kuralı")
+}
+
 /// `/sozluk` komutunu varsayılan dosya yoluyla işler.
 pub fn komut_isle(arg: &str) -> String {
     let Some(yol) = dosya_yolu() else {
@@ -255,6 +266,10 @@ pub fn komut_isle_yolla(arg: &str, yol: &Path) -> String {
     match alt.as_str() {
         "ekle" => ekle_isle(kalan, yol),
         "sil" => sil_isle(kalan, yol),
+        "unut" => match yukle_yoldan(yol).ok().and_then(|k| k.last().map(|k| k.yanlis.clone())) {
+            Some(y) => sil_isle(&y, yol),
+            None => "Öğrendiğim bir düzeltme yok.".into(),
+        },
         _ => KULLANIM.into(),
     }
 }

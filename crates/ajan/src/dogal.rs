@@ -186,6 +186,9 @@ fn sabit(t: &str) -> Option<&'static str> {
         "ekrandan bolge sec" | "ekrandan bir bolge sec" | "ekrandan yer sec" => "/kirp",
         "becerilerim" | "becerilerini goster" | "becerilerimi goster" => "/beceri",
         "hizini olc" => "/hiz",
+        "son ogrendigini unut" | "ogrendigini unut" => "/sozluk unut",
+        "ogrendiklerin" | "ogrendiklerini goster" | "neler ogrendin" => "/sozluk",
+        "ajani kapat" | "ajan'i kapat" | "ajandan cik" | "ajan'dan cik" | "kendini kapat" | "programi kapat ajan" => "/cikis",
         "neyi bekliyorsun" | "beklemeleri goster" => "/bekle",
         _ => return None,
     })

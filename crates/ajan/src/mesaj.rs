@@ -117,7 +117,7 @@ pub fn tusla(e: &Engine, h: isize, tuslar: impl Iterator<Item = String>, cancel:
     eyle(e, Some(o.id), tuslar.map(|combo| Action::Key { combo }).collect(), cancel).map(drop)
 }
 
-fn eyle(e: &Engine, id: Option<u64>, a: Vec<Action>, cancel: &Cancel) -> Result<Option<Observation>> {
+pub fn eyle(e: &Engine, id: Option<u64>, a: Vec<Action>, cancel: &Cancel) -> Result<Option<Observation>> {
     let r = e.act_with(id, a, &ActOptions { image: false, cancel: cancel.clone() });
     match r.steps.into_iter().find_map(|s| match s.status {
         StepStatus::Failed(x) => Some(x),

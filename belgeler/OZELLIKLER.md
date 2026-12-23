@@ -34,7 +34,12 @@ Bu özelliklerin modele giden metni araçsız gönderilir; not, PDF ve ders dök
 - [~] `/bekle indirme bitince uyut`: indirme, program, işlemci ya da dosyayı bekler; uyutma ve kapatma geri sayımlıdır
 - [x] `/ciz 100x60x10 plaka, köşeler R5`: SolidWorks'te yeni belgeye çizer, hacim ve ölçüyü geri okuyup doğrular
 - [x] Son çizimi sesle değiştirme (Claude'suz): "ortasına 8 mm delik aç", "köşelere 6 mm delik, kenardan 10", "kalınlığını 15 yap", "çizimi geri al", "STL olarak kaydet" (`Belgeler\Ajan\Çizimler`)
+- [x] Son çizim Ajan kapanıp açılsa da 30 gün hatırlanır (`son_cizim.json`): "parçanın ortasına 9 mm delik aç". Parça SolidWorks'te kapandıysa yeniden çizilir
 ## Dalga 5: günlük işler
+- [x] "Spotify'da Tarkan Kuzu Kuzu çal" (Claude'suz): arar, ilk sonucu çalar, çalanı pencere başlığından doğrular. "Müziği duraklat / devam ettir" Spotify'da da çalışır
+- [~] Bozuk duyulan uygulama adı okunuşundan bulunur ("SolidOrg Saç" → SolidWorks aç; kurulu uygulamalar dahil); emin değilse "… açayım mı?" diye sorar
+- [~] "Hayır, … dedim": doğrusunu yapar, okunuşu yakınsa öğrenir (mesaj cümlelerinden öğrenmez). "Son öğrendiğini unut", "neler öğrendin"
+- [x] "Ajan'ı kapat" ya da `ajan kapat`: düzgün kapanır
 - [~] "WhatsApp'ta Ahmet'e yarın geliyorum yaz": modelsiz gönderir; ad, sohbet başlığı ve boş kutu doğrulanmadan yazmaz, yakın ya da aynı adda sorar. "Not Defteri'ne şunu yaz: …" yalnız yazar
 - [~] Hazır işler (Claude'suz): "YouTube'da lofi aç", "Google'da hava durumu ara", "Vikipedi'de Ankara'yı aç", "Bluetooth ayarlarını aç", "indirilenler klasörünü aç", "masaüstüne Ödev diye klasör aç", "12 çarpı 8 kaç", "hesap makinesinde 12 çarpı 8 yap", "ekran çözünürlüğüm kaç"
 - [~] `/ogret` … `/ogret bitir <ad>`: gösterilen işi kaydeder, `/ogret yap <ad>` tekrarlar; parolalar tuş kaydından alınmaz, ilk çalıştırmada Windows kimlik penceresinde sorulup Kimlik Bilgileri Yöneticisi'nde saklanır ve yazmadan önce alan/site (`https`) doğrulanır; banka, kart, CVV ve tek kullanımlık kod alanları kullanıcıya bırakılır; öbür yazılar `ogretilenler.json` içinde düz metindir

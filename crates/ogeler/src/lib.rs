@@ -18,6 +18,8 @@ mod uia;
 mod canli_testler;
 
 #[cfg(windows)]
+pub use ac::uygulama_adlari;
+#[cfg(windows)]
 pub use pencere::WinDesktop;
 #[cfg(windows)]
 pub use uia::UiaElements;
@@ -33,3 +35,8 @@ pub(crate) fn genis(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
 mod unix;
 #[cfg(not(windows))]
 pub use unix::{UiaElements, WinDesktop};
+
+#[cfg(not(windows))]
+pub fn uygulama_adlari() -> Vec<String> {
+    vec![]
+}

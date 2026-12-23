@@ -22,11 +22,14 @@ use std::time::{Duration, Instant};
 use parca::{beklenen, dogrula, ozet, s, Beklenen, Parca};
 
 const IPTAL: &str = "Çizim iptal edildi.";
+const ACIK_DEGIL: &str = "Son çizdiğim parça SolidWorks'te artık açık değil ya da adı değişmiş; kaydetmedim.";
 
 /// Bu kadar sure sonra "delikleri 10 yap" gibi cumleler artik son cizime baglanmaz (`/ciz ...` her zaman baglanir).
 const CUMLE_SURE: Duration = Duration::from_secs(3600);
 /// Tek basina "geri al"in son cizimi anlattigi sure.
 const GERI_SURE: Duration = Duration::from_secs(300);
+/// Ajan kapanip acilsa da son cizim bu kadar gun hatirlanir.
+const HATIRLA: Duration = Duration::from_secs(30 * 24 * 3600);
 const EN_COK_ADIM: usize = 50;
 
 /// SolidWorks'ten geri okunanlar (mm, mm3).
@@ -45,7 +48,7 @@ struct Sonuc {
 }
 
 /// Cizdigimiz belge. Ad, yol ve surec tutmuyorsa artik bizim degildir.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Kimlik {
     surec: i64,
     baslik: String,
@@ -80,7 +83,7 @@ impl Surucu for SolidWorks {
     }
 }
 
-/// Son cizim ve onceki halleri; yalniz bu oturumda.
+/// Son cizim ve onceki halleri; dosyada da durur (`Kayit`).
 struct Hafiza {
     adimlar: Vec<Parca>,
     belge: Kimlik,
@@ -91,6 +94,34 @@ struct Hafiza {
 
 static HAFIZA: Mutex<Hafiza> = Mutex::new(Hafiza::bos());
 
+/// Hafizanin dosyadaki hali.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kayit {
+    /// Son cizimin zamani (UNIX sn).
+    zaman: u64,
+    adimlar: Vec<Parca>,
+    belge: Kimlik,
+}
+
+fn kayit_yolu() -> Option<PathBuf> {
+    crate::veri_klasoru_yolu().map(|d| d.join("Ajan").join("son_cizim.json"))
+}
+
+fn simdi() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Program acilinca bir kez dosyadan okunur; bozuk ya da eski kayit yok sayilir.
+fn hafiza() -> &'static Mutex<Hafiza> {
+    static OKUNDU: std::sync::Once = std::sync::Once::new();
+    OKUNDU.call_once(|| {
+        if let Some(h) = kayit_yolu().and_then(|y| std::fs::read_to_string(y).ok()).and_then(|m| Hafiza::oku(&m, simdi())) {
+            *kilit(&HAFIZA) = h;
+        }
+    });
+    &HAFIZA
+}
+
 fn kilit(h: &Mutex<Hafiza>) -> MutexGuard<'_, Hafiza> {
     h.lock().unwrap_or_else(|x| x.into_inner())
 }
@@ -100,10 +131,22 @@ impl Hafiza {
         Self { adimlar: vec![], belge: Kimlik { surec: 0, baslik: String::new(), yol: String::new(), imza: None }, an: None, son_is: false }
     }
 
+    /// Yuklenen cizimin `an`i yoktur: yalniz cizimi acikca anan cumleler ona baglanir.
+    fn oku(metin: &str, simdi: u64) -> Option<Self> {
+        let k: Kayit = serde_json::from_str(metin).ok()?;
+        let taze = simdi.saturating_sub(k.zaman) < HATIRLA.as_secs() && k.adimlar.len() <= EN_COK_ADIM;
+        (taze && k.adimlar.iter().all(|p| dogrula(p).is_ok())).then(|| Self { adimlar: k.adimlar, belge: k.belge, an: None, son_is: false })
+    }
+
+    fn yaz(&self, zaman: u64) -> Option<String> {
+        serde_json::to_string(&Kayit { zaman, adimlar: self.adimlar.clone(), belge: self.belge.clone() }).ok()
+    }
+
     /// Cumle acikca son cizimle mi ilgili?
     fn tanir(&self, metin: &str) -> bool {
-        let (Some(son), Some(gecen)) = (self.adimlar.last(), self.an.map(|a| a.elapsed())) else { return false };
-        gecen < CUMLE_SURE
+        let Some(son) = self.adimlar.last() else { return false };
+        let gecen = self.an.map_or(HATIRLA, |a| a.elapsed());
+        (gecen < CUMLE_SURE || acik_cizim(metin))
             && match duzenle::niyet(metin) {
                 Some(Niyet::Geri { acik }) => acik || self.son_is && gecen < GERI_SURE,
                 // "cizimi kaydet" baska programdaki isi de anlatabilir.
@@ -121,17 +164,25 @@ impl Hafiza {
 
 /// Son cizime yapilan duzenleme, geri alma ya da kaydetme cumlesiyse komutu.
 pub fn cumle(metin: &str) -> Option<String> {
-    kilit(&HAFIZA).tanir(metin).then(|| format!("/ciz {metin}"))
+    kilit(hafiza()).tanir(metin).then(|| format!("/ciz {metin}"))
 }
 
 /// Ajan'a yeni bir is geldi: tek basina "geri al" artik cizimi anlatmaz. Cizim bitince yeniden anlatir.
 pub fn is_basladi() {
-    kilit(&HAFIZA).son_is = false;
+    kilit(hafiza()).son_is = false;
 }
 
 fn cizim_sozu(metin: &str) -> bool {
-    const SOZ: [&str; 11] = ["ciz", "parca", "plaka", "silindir", "delik", "delig", "cep", "pah", "solid", "stl", "step"];
-    guvenlik::fold(metin).split(|c: char| !c.is_alphanumeric()).any(|k| SOZ.iter().any(|s| k.starts_with(s)))
+    sozu_var(metin, &["stl", "step"]) || acik_cizim(metin)
+}
+
+/// Eski cizime baglanmak icin dosya bicimi yetmez: "STL olarak kaydet" baska programda da soylenir.
+fn acik_cizim(metin: &str) -> bool {
+    sozu_var(metin, &["ciz", "parca", "plaka", "silindir", "delik", "delig", "cep", "pah", "solid"])
+}
+
+fn sozu_var(metin: &str, soz: &[&str]) -> bool {
+    guvenlik::fold(metin).split(|c: char| !c.is_alphanumeric()).any(|k| soz.iter().any(|s| k.starts_with(s)))
 }
 
 /// Modelin sectigi `/ciz` degeri istekten mi geliyor: sayilari orada, geri alma ve kaydetme acikca cizim icin.
@@ -151,7 +202,14 @@ pub fn ciz(
     let s = cizim::SolidWorks;
     #[cfg(not(windows))]
     let s = SolidWorks;
-    ciz_ile(&HAFIZA, &s, tarif, sor, onayla, iptal, durum)
+    let r = ciz_ile(hafiza(), &s, tarif, sor, onayla, iptal, durum);
+    // Yazilamazsa cizim yine gecerlidir; yalniz yeniden acilista hatirlanmaz.
+    let metin = kilit(hafiza()).yaz(simdi());
+    if let (Some(y), Some(m)) = (kayit_yolu(), metin) {
+        let _ = y.parent().map(std::fs::create_dir_all);
+        let _ = crate::dosya::atomik_yaz(&y, m);
+    }
+    r
 }
 
 fn ciz_ile(
@@ -176,7 +234,17 @@ fn ciz_ile(
         Some(Niyet::Kaydet(tur)) => {
             let p = son.ok_or("Kaydedilecek çizim yok; önce bir parça çizdir.")?;
             let klasor = crate::araclar::klasor_coz("belgeler")?.join("Ajan").join("Çizimler");
-            return kaydet(hafiza, s, &p, &belge, tur, &klasor, iptal);
+            return match kaydet(hafiza, s, &p, &belge, tur, &klasor, iptal) {
+                // SolidWorks kapanmis olabilir: parca bastan cizilip kaydedilir.
+                Err(x) if x == ACIK_DEGIL => {
+                    let r = s.cizdir(&p, None, iptal, durum)?;
+                    rapor(&p, &r)?;
+                    let yeni = r.kimlik.clone();
+                    kilit(hafiza).isle(r.kimlik);
+                    kaydet(hafiza, s, &p, &yeni, tur, &klasor, iptal).map(|m| format!("Parça SolidWorks'te açık değildi, yeniden çizdim. {m}"))
+                }
+                r => r,
+            };
         }
         None => {}
     }
@@ -455,7 +523,26 @@ mod testler {
         if let Some(eski) = Instant::now().checked_sub(CUMLE_SURE) {
             kilit(&h).an = Some(eski);
             assert!(!kilit(&h).tanir("kalınlığını 20 yap") && !kilit(&h).tanir("STL olarak kaydet"));
+            assert!(kilit(&h).tanir("parçanın ortasına 9 mm delik aç") && kilit(&h).tanir("parçayı STL olarak kaydet"));
         }
+    }
+
+    #[test]
+    fn son_cizim_yeniden_acilista_hatirlanir() {
+        let (h, s) = (Mutex::new(Hafiza::bos()), Sahte::default());
+        de(&h, &s, "100x60x10 plaka").unwrap();
+        de(&h, &s, "ortasına 8 mm delik aç").unwrap();
+        let m = kilit(&h).yaz(1000).unwrap();
+        let y = Hafiza::oku(&m, 2000).unwrap();
+        assert!(y.adimlar == kilit(&h).adimlar && y.belge == kilit(&h).belge);
+        assert!(y.tanir("köşelere 6 mm delik, kenardan 10") && y.tanir("çizimi geri al"));
+        assert!(!y.tanir("geri al") && !y.tanir("kalınlığını 15 yap") && !y.tanir("STL olarak kaydet"));
+        let y = Mutex::new(y);
+        de(&y, &s, "kalınlığını 15 yap").unwrap();
+        assert_eq!(kilit(&y).adimlar.len(), 3);
+        // Eski, bozuk ya da olcusu gecersiz kayit yok sayilir.
+        assert!(Hafiza::oku(&m, 1000 + HATIRLA.as_secs()).is_none() && Hafiza::oku("{", 0).is_none());
+        assert!(Hafiza::oku(&m.replace("100.0", "-1.0"), 2000).is_none());
     }
 
     /// Cumleler cizime gelmeden baska bir aninda komuta kapilmasin.

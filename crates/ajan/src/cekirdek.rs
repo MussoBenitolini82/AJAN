@@ -483,6 +483,10 @@ struct Cubuk {
     ogret: crate::ogret::Ogret,
     /// Son soylenen ayar dosyasi sorunu; ayni sorun her komutta yinelenmez.
     ayar_sorunu: Option<String>,
+    /// Mikrofondan son duyulan istek; "hayır, … dedim" bundan ogrenir.
+    duyulan: Option<(String, Instant)>,
+    /// "WhatsApp'ı açayım mı?" sorusunun bekleyen komutu.
+    tahmin: Option<(String, Instant)>,
 }
 
 impl Cubuk {
@@ -512,6 +516,8 @@ impl Cubuk {
             bekle: crate::bekle::Bekle::yeni(),
             ogret: crate::ogret::Ogret::varsayilan(Ayarlar::yukle().kisayol),
             ayar_sorunu: None,
+            duyulan: None,
+            tahmin: None,
         }
     }
 
@@ -534,7 +540,60 @@ impl Cubuk {
                 return m;
             }
         }
+        if let Some(yanit) = self.okunustan(e, metin, sesli) {
+            return yanit;
+        }
         self.isle(e, metin, false, sesli)
+    }
+
+    /// Duzeltmeyi ("hayır, … dedim"), acik soruya evet'i ve bozuk duyulmus uygulama adini cozer.
+    fn okunustan(&mut self, e: &Arc<Engine>, metin: &str, sesli: bool) -> Option<String> {
+        const SURE: Duration = Duration::from_secs(120);
+        let once = self.duyulan.take().filter(|(_, t)| t.elapsed() < SURE).map(|(m, _)| m);
+        let soru = self.tahmin.take().filter(|(_, t)| t.elapsed() < MESAJ_SORU_SURESI).map(|(m, _)| m);
+        if let Some(dogru) = crate::okunus::duzeltme(metin) {
+            // Kisi adi kural olursa ileride baskasina mesaj gidebilir.
+            let mesaj = |m: &str| crate::mesaj::coz(m).is_some();
+            let ogrenilen = once.as_deref().filter(|o| !mesaj(o) && !mesaj(&dogru)).and_then(|o| crate::okunus::kural(o, &dogru)).filter(|(y, d)| crate::sozluk::ogren(y, d));
+            if let Some((y, d)) = &ogrenilen {
+                self.ui.notify(&format!("Öğrendim: “{y}” duyunca “{d}” anlayacağım. Yanlışsa “son öğrendiğini unut” de."));
+            }
+            // Acik sohbet ya da soru icindeki "hayır … dedim" yalniz sesle konusurken yeniden istektir.
+            if once.is_some() || soru.is_some() {
+                return Some(self.isle(e, &dogru, false, sesli));
+            }
+            return None;
+        }
+        if let Some(k) = soru {
+            match guvenlik::fold(metin).trim_matches(|c: char| !c.is_alphanumeric()) {
+                "evet" | "ac" | "he" | "aynen" | "dogru" | "tamam" | "olur" => {
+                    if let Some((y, d)) = once.as_deref().and_then(|o| crate::okunus::kural(o, &k)) {
+                        crate::sozluk::ogren(&y, &d);
+                    }
+                    return Some(self.isle(e, &k, false, sesli));
+                }
+                "hayir" | "yok" | "vazgec" | "iptal" | "bosver" => return Some("Tamam, açmadım.".into()),
+                _ => {}
+            }
+        }
+        if !sesli {
+            return None;
+        }
+        self.duyulan = Some((metin.to_string(), Instant::now()));
+        let soru_acik = kilit(&self.mesaj_sorusu).is_some() || self.calis.cevap_mi(metin);
+        if soru_acik || !crate::okunus::olabilir(metin) || !crate::aninda::acma_belirsiz(metin) || crate::hazir::coz(metin).is_some() || crate::mesaj::coz(metin).is_some() {
+            return None;
+        }
+        match crate::okunus::uygulama(metin, &crate::aninda::okunuslar(), &ogeler::uygulama_adlari())? {
+            crate::okunus::Tahmin::Ac(ad) => {
+                self.ui.say(&format!("“{metin}” → {ad} aç"));
+                Some(self.isle(e, &format!("{ad} aç"), false, sesli))
+            }
+            crate::okunus::Tahmin::Sor(ad) => {
+                self.tahmin = Some((format!("{ad} aç"), Instant::now()));
+                Some(format!("“{metin}” duydum. {ad} uygulamasını açayım mı?"))
+            }
+        }
     }
 
     fn zamanli(&mut self, e: &Arc<Engine>, is: &str) -> String {
@@ -600,6 +659,9 @@ impl Cubuk {
         if kok == "/zamanla" {
             // Bir isin kendisi yeni is kuramaz.
             return if zamanli { "Zamanlanmış bir iş yeni iş kuramaz.".into() } else { crate::zamanla::komut_isle(&arg) };
+        }
+        if kok == "/cikis" {
+            return if crate::kilit::kapat_isaretle() { "Kapanıyorum.".into() } else { "Kapatamadım; tepsi simgesinden Çıkış'ı seç.".into() };
         }
         if kok == "/ogret" {
             return self.ogret_komutu(e, arg);
