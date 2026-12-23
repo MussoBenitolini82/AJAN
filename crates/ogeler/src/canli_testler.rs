@@ -77,6 +77,7 @@ impl Pencere {
             ekle(w!("EDIT"), "cokgizli", ES_PASSWORD as u32, 90, 9);
             ekle(w!("EDIT"), "sabit", ES_READONLY as u32, 130, 10);
             ekle(w!("BUTTON"), "Kapali", WS_DISABLED.0, 170, 11);
+            ekle(w!("EDIT"), &"uzun ".repeat(100), ES_READONLY as u32, 210, 12);
             let _ = ShowWindow(ust, SW_SHOWNOACTIVATE);
             tx.send(ust.0 as isize).unwrap();
             let mut m = MSG::default();
@@ -122,6 +123,10 @@ fn liste_parolayi_okumaz() {
     let alan = bul(&v, |e| e.value.as_deref() == Some("ilk"));
     assert!(alan.role == "field" && alan.acts.contains(&ElementAct::SetValue));
     assert!(!bul(&v, |e| e.value.as_deref() == Some("sabit")).acts.contains(&ElementAct::SetValue));
+    let uzun = bul(&v, |e| e.value.as_deref().is_some_and(|d| d.starts_with("uzun")));
+    assert!(uzun.value.as_deref().unwrap().ends_with('…'));
+    assert_eq!(u.full_value(uzun).unwrap(), Some("uzun ".repeat(100)));
+    assert_eq!(u.full_value(parola).unwrap(), None);
     let dugme = bul(&v, |e| e.name == "Tamam");
     assert!(dugme.role == "button" && dugme.acts.contains(&ElementAct::Invoke) && dugme.no < alan.no);
     assert!(!bul(&v, |e| e.name == "Kapali").enabled);

@@ -31,6 +31,8 @@ const UYARI_DONGU: &str = "UYARI: aynı iki ekran arasında gidip geliyorsun; ba
 const UYARI_HATA: &str = "UYARI: aynı adım aynı hatayı verdi; yineleme, başka yol dene";
 const UYARI_BOS: &str = "UYARI: art arda adımlar ilerleme sağlamadı; dur ve ne olduğunu kullanıcıya söyle";
 const GONDERILMIS: &str = "bu gönderim zaten bir kez yapıldı, sonucu görünmüyor olabilir; yineleme, kullanıcıya söyle";
+/// Istek yanlis duyulmus olabilir: gonderim otomatik izinle gecmez.
+const EMIN_DEGIL: &str = "İstek sesle geldi ve doğru duyulduğu kesin değil; göndermeden önce metne ve kime gittiğine bak";
 const YINE_GONDER: &str = "Aynı içerik bu işte zaten bir kez gönderildi; ikinci kez gönderilecek";
 
 /// Kullanici isteginde ayni seyin birden cok yapilmasi isteniyor mu?
@@ -233,6 +235,7 @@ pub(crate) struct Fren {
     /// Gorev sinirini program bildirdi; dis MCP istemcisinde bilinmez.
     gorevli: bool,
     tekrar: Tekrar,
+    emin_degil: bool,
     epoch: u64,
     son_an: Option<Instant>,
     ekranlar: VecDeque<u64>,
@@ -529,6 +532,13 @@ impl Fren {
     }
 
     pub fn gecit(&self, g: &Gonderim) -> Gecit {
+        match self.tekrar_gecidi(g) {
+            Gecit::Serbest if self.emin_degil => Gecit::Sor(EMIN_DEGIL),
+            r => r,
+        }
+    }
+
+    fn tekrar_gecidi(&self, g: &Gonderim) -> Gecit {
         if self.tekrar == Tekrar::Evet {
             return Gecit::Serbest;
         }
@@ -676,6 +686,19 @@ impl Engine {
     /// Kullanicinin yeni istegi. Acik tutulan model sureci ayni oturumla surdugunden sinir yalniz buradan bilinir.
     pub fn yeni_gorev(&self, tekrar: Tekrar) {
         lock(&self.fren).yeni_gorev(tekrar);
+    }
+
+    /// Bu gorevdeki her gonderim, siradan olsa bile kullaniciya sorulur. `yeni_gorev` kaldirir.
+    pub fn gonderimi_sor(&self, sor: bool) {
+        lock(&self.fren).emin_degil = sor;
+    }
+
+    /// Yarida kesilen is suruyor: gonderilmis olanlar hatirlanir, sayaclar ve kanit bastan baslar.
+    pub fn gorev_surdur(&self) {
+        let mut f = lock(&self.fren);
+        f.sayaclari_sil();
+        f.gorev += 1;
+        (f.emin_degil, f.arac, f.son) = (false, 0, SonAdim::Yok);
     }
 
     /// Is guclu modele gecti: gonderilenler ve denenenler kalir, yalniz toplam sinirda pay acilir.

@@ -96,6 +96,8 @@ struct Wa {
     alt_yazi: &'static str,
     /// Yalniz bu kisinin kutusunda yarim yazi vardir.
     taslak: &'static str,
+    /// Alttaki balonlar, eskiden yeniye: metin ve bizden gidip gitmedigi.
+    balonlar: Vec<(&'static str, bool)>,
     arama: String,
     acik: String,
     kutu: String,
@@ -129,6 +131,9 @@ impl Wa {
             }
             // Baslikla ayni metni tasiyan bir balon, baslik yerine gecmemeli.
             v.push(kur(51, "text", "Ahmet", r(400, 300, 100, 20), None, false));
+            for (i, (m, bizden)) in self.balonlar.iter().enumerate() {
+                v.push(kur(60 + i as u32, "text", m, r(if *bizden { 640 } else { 400 }, 330 + 30 * i as i32, 160, 20), None, false));
+            }
             v.push(kur(52, "field", "Bir mesaj yazın", r(400, 740, 400, 30), Some(&self.kutu), self.odak == "kutu"));
         }
         w.focused = v.iter().find(|e| e.focused).cloned();
@@ -152,8 +157,11 @@ impl Wa {
                 1 => self.odak = "arama",
                 52 => self.odak = "kutu",
                 10..50 => {
-                    self.acik = self.yanlis_acilir.unwrap_or(&e.name).into();
-                    self.kutu = self.taslak.into();
+                    let once = std::mem::replace(&mut self.acik, self.yanlis_acilir.unwrap_or(&e.name).into());
+                    // Acik sohbet yeniden secilince yarim yazi yerinde kalir.
+                    if once != self.acik {
+                        self.kutu = self.taslak.into();
+                    }
                 }
                 _ => {}
             }
@@ -169,6 +177,9 @@ struct Kur {
 }
 
 fn kur(wa: Wa) -> Kur {
+    kur_riskli(wa, Arc::new(guvenlik::assess))
+}
+fn kur_riskli(wa: Wa, risk: motor::RiskFn) -> Kur {
     let fake = Fake(Arc::new(Mutex::new(World::new())));
     let (f, stop) = (Arc::new(fake.clone()), StopToken::new());
     let parts = motor::Parts {
@@ -177,7 +188,7 @@ fn kur(wa: Wa) -> Kur {
         elements: f.clone(),
         desktop: f.clone(),
         confirm: f,
-        risk: Arc::new(guvenlik::assess),
+        risk,
         stop: stop.clone(),
         active: Arc::new(|_| {}),
     };
@@ -202,7 +213,31 @@ fn sure() -> Sureler {
 }
 impl Kur {
     fn yap(&self, m: &str) -> Sonuc {
-        yap(&self.e, &self.stop, &coz(m).unwrap(), sure(), &|_| {})
+        self.kaldigi_yerden(m, Asama::Once)
+    }
+    fn kaldigi_yerden(&self, m: &str, a: Asama) -> Sonuc {
+        yap(&self.e, &self.stop, &coz(m).unwrap(), a, sure(), &|_| {})
+    }
+    /// `n`inci girdiden sonra kullanici fareye dokunur; `yarim`: metnin ancak bu kadari kutuya gecmistir.
+    fn dokun(&self, n: usize, yarim: Option<&'static str>) {
+        let (st, wa) = (self.stop.clone(), self.wa.clone());
+        self.fake.with(|w| {
+            w.on_send = Some(Box::new(move |w| {
+                let s = w.sent.last().unwrap().clone();
+                let mut a = wa.lock().unwrap();
+                a.oldu(&s, w);
+                if w.sent.len() == n {
+                    if let Some(y) = yarim {
+                        a.kutu = y.into();
+                    }
+                    st.pause();
+                }
+                a.ciz(w);
+            }));
+        });
+    }
+    fn say(&self, girdi: &str) -> usize {
+        self.fake.sent().iter().filter(|s| *s == girdi).count()
     }
     fn giden(&self) -> Vec<(String, String)> {
         self.wa.lock().unwrap().giden.clone()
@@ -258,6 +293,42 @@ fn kendine_ve_numaraya_yalniz_dogru_sohbette_yazilir() {
     assert!(!eslesir("+90 555 111 22 34", "05551112233") && !eslesir("ahmet 05551112233", "05551112233"));
     assert!(!eslesir("ahmet", KENDIM));
     assert_eq!(kutudaki_ad("+90 555 111 22 33 sohbetine bir mesaj yazın").as_deref(), Some("90 555 111 22 33"));
+}
+
+#[test]
+fn onayda_ekran_degisirse_yeniden_dogrulanip_bir_kez_gider() {
+    /// Sahte onay kancasi bir kez calisir; `kac` onay boyunca kendini yeniden kurar.
+    fn degisen(kac: usize) -> ortam::Hook {
+        Box::new(move |w| {
+            w.windows[0].title = format!("({kac}) WhatsApp");
+            if kac > 1 {
+                w.on_confirm = Some(degisen(kac - 1));
+            }
+        })
+    }
+    for (kac, gider) in [(1, true), (2, true), (99, false)] {
+        // Kutunun adi henuz yuklenmemisken yazmak da onaya gider.
+        let k = kur_riskli(
+            kisiler(&["Ahmet"]),
+            Arc::new(|a, c| match a {
+                Action::Type { text } if text.contains("geliyorum") => ortak::Risk::Confirm("yazma".into()),
+                Action::Key { .. } => ortak::Risk::Allow,
+                _ => guvenlik::assess(a, c),
+            }),
+        );
+        k.fake.with(|w| {
+            w.approve = true;
+            w.on_confirm = Some(degisen(kac));
+        });
+        let s = k.yap(M);
+        if gider {
+            assert!(matches!(&s, Sonuc::Bitti(m) if m.contains("gönderdim")), "{kac}: {s:?}");
+            assert_eq!(k.giden(), [("Ahmet".to_string(), "yarın geliyorum".to_string())]);
+        } else {
+            assert!(matches!(&s, Sonuc::Modele(_)), "{s:?}");
+            k.dokunulmadi();
+        }
+    }
 }
 
 #[test]
@@ -433,5 +504,168 @@ fn gonderme_denen_mesaj_modelsiz_gitmez() {
         "Claude'a şunu yaz ama yollama: merhaba",
     ] {
         assert!(coz(m).is_none(), "{m}");
+    }
+}
+
+/// Her adimda dokunulur, sonra surdurulur: mesaj tam bir kez gider ya da sorulur, asla iki kez gitmez.
+#[test]
+fn dokununca_kesilir_devam_edince_bir_kez_gider() {
+    let tam = kur(kisiler(&["Ahmet"]));
+    tam.yap(M);
+    let sira = tam.fake.sent();
+    for n in 1..=sira.len() {
+        let k = kur(kisiler(&["Ahmet"]));
+        k.dokun(n, None);
+        let son = k.yap(M);
+        k.stop.clear_pause();
+        if n == sira.len() {
+            // Enter gitmisti: is bitmistir, yeniden baslamaz.
+            assert!(matches!(&son, Sonuc::Bitti(m) if m.contains("Yeniden göndermedim")), "{son:?}");
+            assert_eq!(k.giden().len(), 1);
+            continue;
+        }
+        let Sonuc::Kesildi(asama, m) = son else { panic!("{n}: {son:?}") };
+        assert_eq!(asama == Asama::Yazildi, sira[n - 1].starts_with("yaz yarın"), "{n}: {asama:?}");
+        assert_eq!(asama == Asama::Once, m.contains("Mesaj yazılmadı"), "{m}");
+        assert!(k.giden().is_empty());
+        let r = k.kaldigi_yerden(M, asama);
+        assert!(matches!(&r, Sonuc::Bitti(m) if m.contains("gönderdim")), "{n}: {r:?}");
+        assert_eq!(k.giden(), [("Ahmet".to_string(), "yarın geliyorum".to_string())], "{n}");
+        assert_eq!(k.say("yaz yarın geliyorum"), 1, "metin ikinci kez yazilmaz: {:?}", k.fake.sent());
+    }
+}
+
+#[test]
+fn yarim_yazilan_metin_tamamlanir() {
+    let k = kur(kisiler(&["Ahmet"]));
+    k.wa.lock().unwrap().taslak = "yarın gel";
+    assert!(matches!(k.kaldigi_yerden(M, Asama::Yazildi), Sonuc::Bitti(m) if m.contains("gönderdim")));
+    assert_eq!(k.giden(), [("Ahmet".to_string(), "yarın geliyorum".to_string())]);
+    assert_eq!((k.say("yaz iyorum"), k.say("yaz yarın geliyorum")), (1, 0));
+    // Kutudaki yazi bizim degilse dokunulmaz.
+    for t in ["başka bir taslak", "yarın geliyorum ama"] {
+        let k = kur(kisiler(&["Ahmet"]));
+        k.wa.lock().unwrap().taslak = t;
+        assert!(matches!(k.kaldigi_yerden(M, Asama::Yazildi), Sonuc::Bitti(m) if m.contains("yarım kalmış bir mesaj var")), "{t}");
+        k.dokunulmadi();
+    }
+    // Yeni iste ayni taslak yine kullanicinindir.
+    let k = kur(kisiler(&["Ahmet"]));
+    k.wa.lock().unwrap().taslak = "yarın gel";
+    assert!(matches!(k.yap(M), Sonuc::Bitti(m) if m.contains("yarım kalmış bir mesaj var")));
+    k.dokunulmadi();
+}
+
+#[test]
+fn gidip_gitmedigi_belirsizse_sorulur_gorunuyorsa_yinelenmez() {
+    for a in [Asama::Yazildi, Asama::Enter] {
+        let k = kur(kisiler(&["Ahmet"]));
+        assert!(matches!(k.kaldigi_yerden(M, a), Sonuc::Teyit(m) if m.contains("Baştan yazayım mı?")), "{a:?}");
+        k.dokunulmadi();
+        let gorulen = |b: &[(&'static str, bool)]| {
+            let k = kur(Wa { balonlar: b.to_vec(), ..kisiler(&["Ahmet"]) });
+            let r = k.kaldigi_yerden(M, a);
+            assert!(k.giden().is_empty() && k.say("tus enter") == 0 && k.say("yaz yarın geliyorum") == 0, "{b:?}");
+            r
+        };
+        let var = Sonuc::Bitti("Mesaj “Ahmet” sohbetinde görünüyor; yeniden göndermedim.".into());
+        for b in [
+            &[("yarın geliyorum", true)][..],
+            &[("eski", true), ("Yarın geliyorum 14:20 Okundu", true), ("14:20", true), ("Okundu", true)],
+            // Karsi taraf arada cevap yazmis olabilir.
+            &[("yarın geliyorum", true), ("tamam", false)],
+        ] {
+            assert_eq!(gorulen(b), var, "{a:?} {b:?}");
+        }
+        for b in [
+            &[("yarın geliyorum", false)][..],
+            &[("yarın geliyorum", true), ("vazgeçtim", true)],
+            &[("yarın geliyorum", true), ("👍", true)],
+            &[("yarın geliyorum mu dedim", true)],
+            &[("belki yarın geliyorum", true)],
+            &[("yarın geliyorumdur", true)],
+        ] {
+            assert!(matches!(gorulen(b), Sonuc::Teyit(_)), "{a:?} {b:?}");
+        }
+    }
+}
+
+#[test]
+fn surdururken_dogrulanamayan_is_modele_yazilmadi_diye_gitmez() {
+    let k = kur(Wa { baslik_yok: true, ..kisiler(&["Ahmet"]) });
+    assert!(matches!(k.kaldigi_yerden(M, Asama::Yazildi), Sonuc::Bitti(m) if m.contains("İkinci kez yazmadım")));
+    k.dokunulmadi();
+    // Ikinci kez dokunulursa asama geriye dusmez.
+    let k = kur(kisiler(&["Ahmet"]));
+    k.dokun(1, None);
+    assert!(matches!(k.kaldigi_yerden(M, Asama::Enter), Sonuc::Kesildi(Asama::Enter, m) if m.contains("belli değil")));
+}
+
+#[test]
+fn belgeye_ikinci_kez_yazilmaz() {
+    let k = defter("alışveriş süt");
+    assert!(matches!(k.kaldigi_yerden("Not Defteri'ne şunu yaz: süt", Asama::Yazildi), Sonuc::Bitti(m) if m.contains("zaten yazılı")));
+    let k = defter("s");
+    assert!(matches!(k.kaldigi_yerden("Not Defteri'ne şunu yaz: süt", Asama::Yazildi), Sonuc::Teyit(_)));
+    assert!(k.fake.sent().is_empty());
+}
+
+#[test]
+fn onizleme_ada_karismaz() {
+    assert_eq!(onizlemesiz("Ahmet Yılmaz 14:20 gizli söz"), "Ahmet Yılmaz");
+    assert_eq!(onizlemesiz("Ayşe dün gizli"), "Ayşe");
+    assert_eq!(onizlemesiz("Farklı Kaydet"), "Farklı Kaydet");
+    assert_eq!(onizlemesiz("14:20"), "14:20");
+}
+
+/// Liste uzun degeri 200 karakterde keser; kesik deger metnin tamami sanilmamali.
+#[test]
+fn uzun_mesaj_kesik_degerle_tam_sanilmaz() {
+    let uzun: String = (0..60).map(|i| format!("sözcük{i} ")).collect::<String>().trim_end().into();
+    let m = format!("WhatsApp'ta Ahmet'e şunu yaz: {uzun}");
+    let dene = |bas: usize, tam_okunur: bool| {
+        let t: &'static str = Box::leak(uzun.chars().take(bas).collect::<String>().into_boxed_str());
+        let k = kur(Wa { taslak: t, ..kisiler(&["Ahmet"]) });
+        k.fake.with(|w| w.tam_okunur = tam_okunur);
+        let r = k.kaldigi_yerden(&m, Asama::Yazildi);
+        (k, r)
+    };
+    let boy = uzun.chars().count();
+    for bas in [120, 199, 200, 201, 300, boy] {
+        let (k, r) = dene(bas, true);
+        assert!(matches!(&r, Sonuc::Bitti(m) if m.contains("gönderdim.")), "{bas}: {r:?}");
+        assert_eq!(k.giden(), [("Ahmet".to_string(), uzun.clone())], "{bas}");
+        assert_eq!(k.say(&format!("yaz {uzun}")), 0);
+    }
+    for bas in [120, 201, 300, boy] {
+        let (k, r) = dene(bas, false);
+        assert!(matches!(&r, Sonuc::Bitti(m) if m.contains("göndermedim")), "{bas}: {r:?}");
+        assert!(k.giden().is_empty() && k.say("tus enter") == 0, "{bas}");
+    }
+    // Sonu degistirilmis uzun taslak bizim degildir.
+    let t: &'static str = Box::leak(format!("{} başka bir son", uzun.chars().take(250).collect::<String>()).into_boxed_str());
+    let k = kur(Wa { taslak: t, ..kisiler(&["Ahmet"]) });
+    assert!(matches!(k.kaldigi_yerden(&m, Asama::Yazildi), Sonuc::Bitti(m) if m.contains("yarım kalmış bir mesaj var")));
+    assert!(k.giden().is_empty() && k.wa.lock().unwrap().kutu == t);
+    // Yeni iste uzun mesaj eskisi gibi gider.
+    for tam_okunur in [true, false] {
+        let k = kur(kisiler(&["Ahmet"]));
+        k.fake.with(|w| w.tam_okunur = tam_okunur);
+        assert!(matches!(k.yap(&m), Sonuc::Bitti(m) if m.contains("gönderdim.")));
+        assert_eq!(k.giden(), [("Ahmet".to_string(), uzun.clone())]);
+    }
+}
+
+/// Soruya verilen "evet" isi bastan baslatir: metin gitmis olabilirken sorulmaz.
+#[test]
+fn surdururken_kisi_sorusu_gonderilmis_olabileni_unutturmaz() {
+    for kisi in [&["Ahmed"][..], &["Ahmet", "ahmet"]] {
+        assert!(matches!(kur(kisiler(kisi)).yap(M), Sonuc::Sor { .. }), "{kisi:?}");
+        for a in [Asama::Yazildi, Asama::Enter] {
+            let k = kur(kisiler(kisi));
+            let r = k.kaldigi_yerden(M, a);
+            assert!(matches!(&r, Sonuc::Bitti(m) if m.contains("gönderilmiş olabilir") && m.contains("İkinci kez yazmadım")), "{kisi:?} {a:?}: {r:?}");
+            k.dokunulmadi();
+        }
     }
 }

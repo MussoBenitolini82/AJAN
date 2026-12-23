@@ -190,7 +190,7 @@ pub fn hiz_profili(engine: &Engine, ayar: &Ayarlar) -> String {
 
     // 5. Whisper DLL + FP16 model varlik kontrolu
     let t0 = Instant::now();
-    let whisper_satir = match ses::yazi::bul() {
+    let whisper_satir = match crate::ses_ayar::secili().bul() {
         Some((dll, model)) => {
             let ms = t0.elapsed().as_millis();
             let dll_ad = dll

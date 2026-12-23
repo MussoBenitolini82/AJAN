@@ -23,6 +23,8 @@ const EN_COK_DUGUM: usize = 6000;
 const EN_DERIN: usize = 80;
 /// Tek listede okunacak metin degeri; her biri ayri surecler arasi cagridir.
 const EN_COK_DEGER: usize = 60;
+/// Bir ogenin tam degeri sorulunca okunan en uzun metin.
+const EN_UZUN_METIN: i32 = 20_000;
 const TEK_OGE: Duration = Duration::from_millis(1500);
 const EYLEM: Duration = Duration::from_secs(4);
 /// Bundan kisa surede yalniz tek yol denenir; bos ya da yetersiz sonucu cagiran uzun sureyle yeniden sorar.
@@ -585,16 +587,24 @@ fn oge(d: &Dugum, h: isize, id: Vec<i32>, r: Rect) -> Element {
 }
 
 /// Cagiran `deger_okunur` ile parolayi elemis olmali.
-fn deger_oku(e: &IUIAutomationElement) -> Option<String> {
+fn ham_deger(e: &IUIAutomationElement) -> Option<String> {
     let v = unsafe { e.GetCurrentPropertyValue(UIA_ValueValuePropertyId) }.ok()?;
-    Some(deger_kirp(&BSTR::try_from(&v).ok()?.to_string()))
+    Some(BSTR::try_from(&v).ok()?.to_string())
+}
+
+fn deger_oku(e: &IUIAutomationElement) -> Option<String> {
+    ham_deger(e).map(|v| deger_kirp(&v))
 }
 
 /// Odaktaki duzenleyicinin metninin basi. Cagiran parolayi elemis olmali.
 fn metin_oku(e: &IUIAutomationElement) -> Option<String> {
+    ham_metin(e, 400).map(|s| deger_kirp(&s))
+}
+
+fn ham_metin(e: &IUIAutomationElement, sinir: i32) -> Option<String> {
     let p: IUIAutomationTextPattern = unsafe { e.GetCurrentPatternAs(UIA_TextPatternId) }.ok()?;
-    let s = unsafe { p.DocumentRange().ok()?.GetText(400) }.ok()?;
-    Some(deger_kirp(&s.to_string()))
+    let s = unsafe { p.DocumentRange().ok()?.GetText(sinir) }.ok()?;
+    Some(s.to_string())
 }
 
 /// Bilinmiyorsa parola say.
@@ -832,6 +842,21 @@ impl Elements for UiaElements {
         self.havuz.calistir(TEK_OGE, move |b, _| {
             b.sure(TEK_OGE);
             b.bul(&o, k, Instant::now() + TEK_OGE.mul_f32(0.9)).map(|x| x.0)
+        })
+    }
+
+    fn full_value(&self, element: &Element) -> Result<Option<String>> {
+        let k = self.kayit(element.hwnd)?;
+        let o = element.clone();
+        self.havuz.calistir(TEK_OGE, move |b, _| {
+            b.sure(TEK_OGE);
+            let (_, e) = b.bul(&o, k, Instant::now() + TEK_OGE.mul_f32(0.9))?;
+            let d = dugum(&e, None);
+            if d.parola || unsafe { e.CurrentIsPassword() }.map_or(true, |p| p.as_bool()) {
+                return Ok(None);
+            }
+            let v = if deger_okunur(&d) { ham_deger(&e) } else { ham_metin(&e, EN_UZUN_METIN) };
+            Ok(v.filter(|v| v.encode_utf16().count() < EN_UZUN_METIN as usize))
         })
     }
 

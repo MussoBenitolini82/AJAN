@@ -168,9 +168,83 @@ fn hata(m: &str) -> Sonuc {
 
 /// Cumle acikca son parcanin duzenlemesiyse yeni parca ya da kullaniciya soylenecek eksik; degilse None.
 pub(super) fn uygula(metin: &str, eski: &Parca) -> Sonuc {
+    let r = tek(metin, eski).or_else(|| coklu(metin, eski))?;
+    Some(r.and_then(|p| if p == *eski { Err("Parça zaten öyle.".into()) } else { Ok(p) }))
+}
+
+const EN_COK_PARCA: usize = 8;
+
+fn fiil(k: &str) -> bool {
+    matches!(
+        k,
+        "ac" | "acar" | "acsana" | "ekle" | "ekler" | "koy" | "koyar" | "yap" | "yapar" | "yapsana" | "ver" | "verir" | "at" | "atar"
+            | "ayarla" | "degistir" | "del" | "deler" | "yuvarla" | "yuvarlat" | "yuvarlar" | "kaldir" | "kaldirir" | "sil" | "siler"
+            | "cikar" | "cikart" | "cikarir" | "dusur" | "indir" | "getir"
+    )
+}
+
+/// Bolunebilecek yerler: baglac, virgul ve fiil sonrasi. Hangilerinin gercekten iki isi ayirdigina `bol` karar verir.
+fn parcalar(metin: &str) -> Vec<Vec<&str>> {
+    let (mut o, mut p): (Vec<Vec<&str>>, Vec<&str>) = (vec![], vec![]);
+    for k in metin.split_whitespace() {
+        let f = fold(k);
+        let sade = f.trim_matches(['.', ',', ';', '!', '?']);
+        let baglac = matches!(sade, "ve" | "sonra" | "ardindan" | "ayrica");
+        if !baglac {
+            p.push(k);
+        } else if sade == "sonra" && matches!(p.last().map(|k| fold(k)).as_deref(), Some("ondan" | "bundan" | "daha")) {
+            p.pop();
+        }
+        if (baglac || fiil(sade) || k.ends_with([',', ';', '.'])) && !p.is_empty() {
+            o.push(std::mem::take(&mut p));
+        }
+    }
+    if !p.is_empty() {
+        o.push(p);
+    }
+    o
+}
+
+/// "kalınlığını 15 yap ve ortasına 8 mm delik aç": her parca kendi basina duzenleme olmali; biri bile cozulmezse None.
+fn coklu(metin: &str, eski: &Parca) -> Sonuc {
+    let p = parcalar(metin);
+    if !(2..=EN_COK_PARCA).contains(&p.len()) {
+        return None;
+    }
+    let mut bulunan: Vec<Result<Parca, String>> = vec![];
+    bol(&p, eski, None, &mut bulunan);
+    let ilk = bulunan.first()?;
+    // Baska turlu bolununce baska sey cikiyorsa cumle belirsizdir.
+    if ilk.is_ok() && bulunan.iter().any(|b| b != ilk) || ilk.is_err() && bulunan.iter().any(Result::is_ok) {
+        return None;
+    }
+    Some(ilk.clone().map_err(|e| format!("Hiçbirini uygulamadım. {e}")))
+}
+
+/// Butun bolunusler: "köşelere 6 mm delik, kenardan 10" ile "40 ve 20 cep" bir arada kalinca cozulur. `eksik`: ilk hata.
+fn bol(p: &[Vec<&str>], parca: &Parca, eksik: Option<&String>, o: &mut Vec<Result<Parca, String>>) {
+    if p.is_empty() {
+        o.push(eksik.map_or_else(|| Ok(parca.clone()), |e| Err(e.clone())));
+        return;
+    }
+    for n in (1..=p.len()).rev() {
+        let sozler = p[..n].concat();
+        match tek(&sozler.join(" "), parca) {
+            Some(Ok(y)) => bol(&p[n..], &y, eksik, o),
+            // Fiilsiz eksik soz ("çapı 8") oncekinin devamidir, ayri is degil.
+            Some(Err(e)) if sozler.iter().any(|k| fiil(fold(k).trim_matches(['.', ',', ';', '!', '?']))) => {
+                bol(&p[n..], parca, Some(eksik.unwrap_or(&e)), o);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Tek degisiklik.
+fn tek(metin: &str, eski: &Parca) -> Sonuc {
     let c = Cumle::oku(metin)?;
     let ek = c.kenardan.is_some() || c.derin.is_some();
-    let r = if c.var("kaldir") || (c.var("cikar") && !c.var("x")) {
+    if c.var("kaldir") || (c.var("cikar") && !c.var("x")) {
         if ek || !c.sayi.is_empty() {
             return None;
         }
@@ -183,8 +257,7 @@ pub(super) fn uygula(metin: &str, eski: &Parca) -> Sonuc {
         return None;
     } else {
         kenarlar(&c, eski).or_else(|| olcu_degistir(&c, eski))
-    }?;
-    Some(r.and_then(|p| if p == *eski { Err("Parça zaten öyle.".into()) } else { Ok(p) }))
+    }
 }
 
 fn kaldir(c: &Cumle, eski: &Parca) -> Sonuc {
@@ -405,6 +478,59 @@ mod testler {
     }
 
     #[test]
+    fn birkac_duzenleme_birlikte() {
+        let plaka = parca("100x60x10 plaka");
+        for (m, o) in [
+            ("kalınlığını 15 yap ve ortasına 8 mm delik aç, köşeleri 5 yuvarla", "100×60×15 mm plaka; 1 delik Ø8 boydan, merkezde; köşeler R5"),
+            ("Kalınlığını 15 yap, ortasına 8'lik delik aç ve köşeleri 5 yuvarla.", "100×60×15 mm plaka; 1 delik Ø8 boydan, merkezde; köşeler R5"),
+            // Ses tanima noktalama koymayabilir.
+            ("kalınlığını 15 yap ortasına 8 mm delik aç köşeleri 5 yuvarla", "100×60×15 mm plaka; 1 delik Ø8 boydan, merkezde; köşeler R5"),
+            ("kalınlığını on iki yap. Boyunu 80 yap.", "100×80×12 mm plaka"),
+            ("boyunu 80 ve enini 120 yap", "120×80×10 mm plaka"),
+            ("ortasına 8 mm delik ve kenarlara 2 pah", "100×60×10 mm plaka; 1 delik Ø8 boydan, merkezde; tüm dış kenarlar 2×45° pah"),
+            ("kalınlığını 12,5 yap sonra köşeleri 5 yuvarla", "100×60×12,5 mm plaka; köşeler R5"),
+            ("kalınlığını 15 yap, ondan sonra köşeleri 5 yuvarla", "100×60×15 mm plaka; köşeler R5"),
+            // Virgul ve "ve" tek degisikligin icinde.
+            ("köşelere 6 mm delik aç, kenardan 10 ve kalınlığını 15 yap", "100×60×15 mm plaka; 4 delik Ø6 boydan, köşelerde, kenarlardan 10 mm"),
+            ("kalınlığını 15 yap ve ortasına 40 ve 20 5 derinliğinde cep aç", "100×60×15 mm plaka; 40×20 mm cep, 5 mm derin, ortada"),
+            ("40 ve 20 cep aç, derinliği 5 ve köşeleri 5 yuvarla", "100×60×10 mm plaka; 40×20 mm cep, 5 mm derin, ortada; köşeler R5"),
+            ("ortasına 8 mm delik aç ve delikleri 10 yap", "100×60×10 mm plaka; 1 delik Ø10 boydan, merkezde"),
+            // Biri zaten oyleyse gerisi yapilir.
+            ("kalınlığını 10 yap ve köşeleri 5 yuvarla", "100×60×10 mm plaka; köşeler R5"),
+        ] {
+            let y = uygula(m, &plaka).unwrap_or_else(|| panic!("{m}")).unwrap_or_else(|e| panic!("{m}: {e}"));
+            dogrula(&y).unwrap();
+            assert_eq!(ozet(&y), o, "{m}");
+        }
+        // Tek degisiklikteki "ve" bugunku gibi.
+        assert_eq!(uygula("ortasına 40 ve 20 5 derinliğinde cep aç", &plaka), uygula("ortasına 40x20 5 derinliğinde cep aç", &plaka));
+        let delikli = parca("100x60x10 plaka, ortada 8 mm delik");
+        assert_eq!(ozet(&uygula("deliği kaldır ve kalınlığını 15'e çıkar", &delikli).unwrap().unwrap()), "100×60×15 mm plaka");
+        assert!(uygula("kalınlığını 10 yap ve boyunu 60 yap", &plaka).unwrap().unwrap_err().contains("zaten öyle"));
+    }
+
+    #[test]
+    fn biri_cozulmezse_hicbiri() {
+        let plaka = parca("100x60x10 plaka");
+        for m in [
+            "kalınlığını 15 yap ve rengini kırmızı yap", "kalınlığını 15 yap ve STL olarak kaydet", "ortasına 8 mm delik aç ve M8 diş aç",
+            "kalınlığını 15 yap ve sesi aç", "kalınlığını 15 yap ve boyunu 10 uzat", "kalınlığını 15 yap ve köşeye 6 mm delik aç",
+            "köşelere 4 delik aç, çapı 8, kenardan 10", "köşeleri 5 ve kenarları 2 yuvarla", "kenarları ve köşeleri 2 yuvarla", "40 ve 20",
+            "chrome'u aç ve kalınlığını 15 yap", "kalınlığını 15 ve 20 yap", "ortasına 8 mm delik aç, 5 derinliğinde, ortasına 20x10 cep aç",
+        ] {
+            assert_eq!(uygula(m, &plaka), None, "{m}");
+        }
+        for (m, h) in [
+            ("kalınlığını 15 yap ve ortasına delik aç", "kaç mm"),
+            ("köşelere 6 mm delik aç ve kalınlığını 15 yap", "kenardan kaç mm"),
+            ("kalınlığını 15 yap ve delikleri 10 yap", "delik yok"),
+        ] {
+            let e = uygula(m, &plaka).unwrap_or_else(|| panic!("{m}")).unwrap_err();
+            assert!(e.contains(h) && e.starts_with("Hiçbirini uygulamadım"), "{m}: {e}");
+        }
+    }
+
+    #[test]
     fn eksik_ya_da_uymayan_duzenleme_soylenir() {
         let plaka = parca("100x60x10 plaka");
         for (m, h) in [
@@ -430,7 +556,7 @@ mod testler {
         let plaka = parca("100x60x10 plaka, ortada 8 mm delik");
         for m in [
             "yazı boyunu 80 yap", "sesi 30 yap", "köşeye 6 mm delik aç", "ortasına M8 diş aç", "ortasına 8 mm diş", "delikleri kaç mm yaptın",
-            "ortasına 8 mm delik ve kenarlara 2 pah", "ortasına 2 tane 8 mm delik aç", "boyunu 10 uzat", "boyunu 10 düşür", "boyunu yap",
+            "ortasına 2 tane 8 mm delik aç", "boyunu 10 uzat", "boyunu 10 düşür", "boyunu yap",
             "köşelere 5 pah", "alt kenarlara 1 pah", "delikleri 10 kaldır", "100x60x10 plaka çiz", "resmin enini 800 yap", "8 yap", "delik",
             "ortasına 1 cm delik aç", "kaldır", "sil", "yap", "aç", "",
         ] {

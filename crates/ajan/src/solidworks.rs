@@ -5,7 +5,9 @@
 //! Modelden kod ya da makro calistirilmaz. Cizim her zaman yeni belgededir, istenmeden kaydedilmez,
 //! kullanicinin belgelerine dokunulmaz. Son cizim hatirlanir: "ortasına 8'lik delik aç", "geri al",
 //! "STL olarak kaydet" (`duzenle`) onu bastan yeni belgede cizer ya da kaydeder.
+//! "ön düzlemde sketch aç" gibi temel adimlar (`adim`) kullanicinin acik belgesinde yapilir; yalniz istenen adim.
 
+mod adim;
 #[cfg(windows)]
 mod cizim;
 #[cfg(windows)]
@@ -14,6 +16,7 @@ mod duzenle;
 mod parca;
 mod tarif;
 
+use adim::Adim;
 use duzenle::{Niyet, Tur};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -24,6 +27,9 @@ use parca::{beklenen, dogrula, ozet, s, Beklenen, Parca};
 const IPTAL: &str = "Çizim iptal edildi.";
 const ACIK_DEGIL: &str = "Son çizdiğim parça SolidWorks'te artık açık değil ya da adı değişmiş; kaydetmedim.";
 
+const HANGI_DUZLEM: &str = "Hangi düzlemde açayım? Ön, üst ya da sağ de; ya da bir düzlem veya düz yüzey seçip yeniden söyle.";
+/// "Hangi düzlemde?" sorusunun cevap suresi.
+const SORU_SURE: Duration = Duration::from_secs(60);
 /// Bu kadar sure sonra "delikleri 10 yap" gibi cumleler artik son cizime baglanmaz (`/ciz ...` her zaman baglanir).
 const CUMLE_SURE: Duration = Duration::from_secs(3600);
 /// Tek basina "geri al"in son cizimi anlattigi sure.
@@ -65,6 +71,8 @@ trait Surucu {
     /// Dokunulmamissa kapatir; emin olunamazsa false.
     fn kapat(&self, k: &Kimlik, iptal: &dyn Fn() -> bool) -> Result<bool, String>;
     fn kaydet(&self, k: &Kimlik, yol: &Path, iptal: &dyn Fn() -> bool) -> Result<Kimlik, String>;
+    /// Kullanicinin etkin belgesinde tek adim; kaydetmez, kapatmaz.
+    fn adim(&self, a: Adim, iptal: &dyn Fn() -> bool, durum: &dyn Fn(&str)) -> Result<String, String>;
 }
 
 #[cfg(not(windows))]
@@ -81,6 +89,9 @@ impl Surucu for SolidWorks {
     fn kaydet(&self, _: &Kimlik, _: &Path, _: &dyn Fn() -> bool) -> Result<Kimlik, String> {
         Err("SolidWorks yalnız Windows'ta çalışır.".into())
     }
+    fn adim(&self, _: Adim, _: &dyn Fn() -> bool, _: &dyn Fn(&str)) -> Result<String, String> {
+        Err("SolidWorks yalnız Windows'ta çalışır.".into())
+    }
 }
 
 /// Son cizim ve onceki halleri; dosyada da durur (`Kayit`).
@@ -90,6 +101,8 @@ struct Hafiza {
     an: Option<Instant>,
     /// Ajan'in son isi cizim mi.
     son_is: bool,
+    /// "Hangi düzlemde?" sorusunun ani.
+    soru: Option<Instant>,
 }
 
 static HAFIZA: Mutex<Hafiza> = Mutex::new(Hafiza::bos());
@@ -128,14 +141,14 @@ fn kilit(h: &Mutex<Hafiza>) -> MutexGuard<'_, Hafiza> {
 
 impl Hafiza {
     const fn bos() -> Self {
-        Self { adimlar: vec![], belge: Kimlik { surec: 0, baslik: String::new(), yol: String::new(), imza: None }, an: None, son_is: false }
+        Self { adimlar: vec![], belge: Kimlik { surec: 0, baslik: String::new(), yol: String::new(), imza: None }, an: None, son_is: false, soru: None }
     }
 
     /// Yuklenen cizimin `an`i yoktur: yalniz cizimi acikca anan cumleler ona baglanir.
     fn oku(metin: &str, simdi: u64) -> Option<Self> {
         let k: Kayit = serde_json::from_str(metin).ok()?;
         let taze = simdi.saturating_sub(k.zaman) < HATIRLA.as_secs() && k.adimlar.len() <= EN_COK_ADIM;
-        (taze && k.adimlar.iter().all(|p| dogrula(p).is_ok())).then(|| Self { adimlar: k.adimlar, belge: k.belge, an: None, son_is: false })
+        (taze && k.adimlar.iter().all(|p| dogrula(p).is_ok())).then(|| Self { adimlar: k.adimlar, belge: k.belge, an: None, son_is: false, soru: None })
     }
 
     fn yaz(&self, zaman: u64) -> Option<String> {
@@ -157,19 +170,35 @@ impl Hafiza {
             }
     }
 
+    /// Az once "Hangi düzlemde?" soruldu ve bu cevabiysa komutu.
+    fn duzlem_cevabi(&self, metin: &str) -> Option<String> {
+        self.soru.filter(|s| s.elapsed() < SORU_SURE)?;
+        adim::yalin_duzlem(metin).map(|d| format!("/ciz {} düzlemde sketch aç", d.ad()))
+    }
+
     fn isle(&mut self, belge: Kimlik) {
         (self.belge, self.an, self.son_is) = (belge, Some(Instant::now()), true);
     }
 }
 
-/// Son cizime yapilan duzenleme, geri alma ya da kaydetme cumlesiyse komutu.
+/// Son cizime yapilan duzenleme, geri alma, kaydetme ya da SolidWorks'te temel bir adim cumlesiyse komutu.
 pub fn cumle(metin: &str) -> Option<String> {
-    kilit(hafiza()).tanir(metin).then(|| format!("/ciz {metin}"))
+    let (son_cizim, cevap) = {
+        let h = kilit(hafiza());
+        (h.tanir(metin), h.duzlem_cevabi(metin))
+    };
+    cevap.or_else(|| (son_cizim || adim::uyar(metin, adim::Ortam::oku)).then(|| format!("/ciz {metin}")))
+}
+
+/// `/ciz` degeri parca tarifi degil, SolidWorks'te temel bir adim mi?
+pub fn adim_mi(tarif: &str) -> bool {
+    adim::coz(tarif).is_some()
 }
 
 /// Ajan'a yeni bir is geldi: tek basina "geri al" artik cizimi anlatmaz. Cizim bitince yeniden anlatir.
 pub fn is_basladi() {
-    kilit(hafiza()).son_is = false;
+    let mut h = kilit(hafiza());
+    (h.son_is, h.soru) = (false, None);
 }
 
 fn cizim_sozu(metin: &str) -> bool {
@@ -185,8 +214,11 @@ fn sozu_var(metin: &str, soz: &[&str]) -> bool {
     guvenlik::fold(metin).split(|c: char| !c.is_alphanumeric()).any(|k| soz.iter().any(|s| k.starts_with(s)))
 }
 
-/// Modelin sectigi `/ciz` degeri istekten mi geliyor: sayilari orada, geri alma ve kaydetme acikca cizim icin.
+/// Modelin sectigi `/ciz` degeri istekten mi geliyor: sayilari orada, geri alma, kaydetme ve adim acikca cizim icin.
 pub fn sayilari_istekte(tarif: &str, istek: &str) -> bool {
+    if adim_mi(tarif) {
+        return sozu_var(istek, &["solid", "sketch", "eskiz", "duzlem", "plane"]) || adim::Ortam::oku().onde;
+    }
     tarif::sayilari_gecer(tarif, istek) && (duzenle::niyet(tarif).is_none() || cizim_sozu(istek))
 }
 
@@ -202,12 +234,23 @@ pub fn ciz(
     let s = cizim::SolidWorks;
     #[cfg(not(windows))]
     let s = SolidWorks;
+    if let Some((a, _)) = adim::coz(tarif) {
+        return adim_ile(hafiza(), &s, a, iptal, durum);
+    }
     let r = ciz_ile(hafiza(), &s, tarif, sor, onayla, iptal, durum);
     // Yazilamazsa cizim yine gecerlidir; yalniz yeniden acilista hatirlanmaz.
     let metin = kilit(hafiza()).yaz(simdi());
     if let (Some(y), Some(m)) = (kayit_yolu(), metin) {
         let _ = y.parent().map(std::fs::create_dir_all);
         let _ = crate::dosya::atomik_yaz(&y, m);
+    }
+    r
+}
+
+fn adim_ile(hafiza: &Mutex<Hafiza>, s: &dyn Surucu, a: Adim, iptal: &dyn Fn() -> bool, durum: &dyn Fn(&str)) -> Result<String, String> {
+    let r = s.adim(a, iptal, durum);
+    if r.as_ref().is_err_and(|x| x == HANGI_DUZLEM) {
+        kilit(hafiza).soru = Some(Instant::now());
     }
     r
 }
@@ -440,6 +483,10 @@ mod testler {
             std::fs::write(yol, &k.baslik).unwrap();
             Ok(Kimlik { yol: yol.display().to_string(), ..k.clone() })
         }
+        fn adim(&self, a: Adim, _: &dyn Fn() -> bool, _: &dyn Fn(&str)) -> Result<String, String> {
+            self.olan.borrow_mut().push(format!("{a:?}"));
+            if a == Adim::Eskiz(None) { Err(HANGI_DUZLEM.into()) } else { Ok("oldu".into()) }
+        }
     }
 
     fn de(h: &Mutex<Hafiza>, s: &Sahte, t: &str) -> Result<String, String> {
@@ -502,6 +549,63 @@ mod testler {
             "kapat Parça5".into(),
             "kapat Parça5".into(),
         ]);
+    }
+
+    #[test]
+    fn birkac_degisiklik_tek_cizim_ve_tek_geri_al() {
+        let (h, s) = (Mutex::new(Hafiza::bos()), Sahte::default());
+        de(&h, &s, "100x60x10 plaka").unwrap();
+        let m = "kalınlığını 15 yap ve ortasına 8 mm delik aç, köşeleri 5 yuvarla";
+        assert!(kilit(&h).tanir(m));
+        de(&h, &s, m).unwrap();
+        // Son degisiklik sigmiyor ya da eksik: oncekiler de uygulanmaz, SolidWorks'e gidilmez.
+        for (m, neden) in [("boyunu 80 yap ve delikleri 90 yap", "sığmıyor"), ("boyunu 80 yap ve ortasına delik aç", "kaç mm")] {
+            assert!(kilit(&h).tanir(m), "{m}");
+            assert!(de(&h, &s, m).unwrap_err().contains(neden), "{m}");
+        }
+        assert!(!kilit(&h).tanir("boyunu 80 yap ve rengini kırmızı yap"));
+        assert_eq!(kilit(&h).adimlar.len(), 2);
+        assert!(de(&h, &s, "geri al").unwrap().contains("100×60×10 mm plaka. Hacim"));
+        assert_eq!(*s.olan.borrow(), [
+            "Parça1 <- -: 100×60×10 mm plaka",
+            "Parça2 <- Parça1: 100×60×15 mm plaka; 1 delik Ø8 boydan, merkezde; köşeler R5",
+            "Parça3 <- Parça2: 100×60×10 mm plaka",
+        ]);
+    }
+
+    #[test]
+    fn duzlem_sorusunun_cevabi_eskizi_acar() {
+        let (h, s) = (Mutex::new(Hafiza::bos()), Sahte::default());
+        let yap = |a| adim_ile(&h, &s, a, &|| false, &|_| {});
+        assert_eq!(kilit(&h).duzlem_cevabi("ön"), None);
+        assert!(yap(Adim::Duzlem(adim::Duzlem::On)).is_ok());
+        assert_eq!(kilit(&h).duzlem_cevabi("ön"), None);
+        assert_eq!(yap(Adim::Eskiz(None)).unwrap_err(), HANGI_DUZLEM);
+        let k = kilit(&h).duzlem_cevabi("Üst düzlem.").unwrap();
+        assert_eq!(k, "/ciz Üst düzlemde sketch aç");
+        assert_eq!(adim::coz(k.trim_start_matches("/ciz ")).unwrap().0, Adim::Eskiz(Some(adim::Duzlem::Ust)));
+        assert_eq!(kilit(&h).duzlem_cevabi("evet"), None);
+        if let Some(eski) = Instant::now().checked_sub(SORU_SURE) {
+            kilit(&h).soru = Some(eski);
+            assert_eq!(kilit(&h).duzlem_cevabi("üst"), None);
+        }
+        // Adim son cizimi ve gecmisini degistirmez.
+        assert!(kilit(&h).adimlar.is_empty() && kilit(&h).an.is_none());
+    }
+
+    /// Adim cumlesi baska bir ozellige kapilmadan `/ciz`e gider; belirsiz olan modele kalir.
+    #[test]
+    fn adim_cumlesi_cizim_komutudur() {
+        for m in ["SolidWorks'te yeni parça aç", "ön düzlemde sketch aç", "Sketch'i bitir.", "sağ düzlemi seç", "SolidWorks'te çizgi aracını seç"] {
+            assert!(crate::zamanla::cumle(m).is_none() && crate::calis::bul::niyet(m).is_none(), "{m}");
+            assert_eq!(crate::dogal::komut(m), Some(format!("/ciz {m}")), "{m}");
+        }
+        for m in ["yeni parça aç", "yeni dosya aç", "çizgi aracını seç", "skeç aç", "SolidWorks'ü aç"] {
+            assert_eq!(crate::dogal::komut(m), None, "{m}");
+        }
+        use crate::dogal::{izin, Izin};
+        assert_eq!(izin("/ciz ön düzlemde sketch aç", "önden bir sketch açıver"), Izin::Dogrudan);
+        assert_eq!(izin("/ciz yeni parça aç", "yeni parça aç"), Izin::Onay);
     }
 
     #[test]

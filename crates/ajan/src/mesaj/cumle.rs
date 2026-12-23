@@ -7,7 +7,7 @@ use karar::{karar_ver, Karar, Seviye};
 /// Yazma alani taninabilen programlar.
 const YAZILAN: &[&str] = &["Not Defteri", "Antigravity", "Claude"];
 /// Alici once, sonra kesmesiz ek: "anneme". Ardindan baska bir "Ankara'ya" gelse de alici budur.
-const YAKINLAR: &[&str] = &[
+pub(super) const YAKINLAR: &[&str] = &[
     "annem", "babam", "ablam", "abim", "agabeyim", "kardesim", "teyzem", "halam", "dayim", "amcam", "yengem", "anneannem", "babaannem",
     "dedem", "esim", "karim", "kocam", "sevgilim", "askim", "bebim", "kankam", "hocam", "kuzenim", "patronum", "arkadasim", "canim",
 ];
@@ -26,15 +26,15 @@ const IKINCI_IS: &[&str] = &[
     "yaz", "yazip", "gonder", "gonderip", "yolla", "yollayip", "ac", "acip", "kapat", "kapatip", "gonderme", "yazma", "diye",
 ];
 
-struct Soz<'a> {
+pub(super) struct Soz<'a> {
     metin: &'a str,
     /// (bas, son) bayt konumlari
     yer: Vec<(usize, usize)>,
-    s: Vec<String>,
+    pub(super) s: Vec<String>,
 }
 
 impl<'a> Soz<'a> {
-    fn yeni(metin: &'a str) -> Self {
+    pub(super) fn yeni(metin: &'a str) -> Self {
         let bas = metin.as_ptr() as usize;
         let ham: Vec<&str> = metin.split_whitespace().collect();
         let yer = ham.iter().map(|w| (w.as_ptr() as usize - bas, w.as_ptr() as usize - bas + w.len())).collect();
@@ -47,13 +47,13 @@ impl<'a> Soz<'a> {
             .collect();
         Soz { metin, yer, s }
     }
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.s.len()
     }
-    fn ham(&self, i: usize) -> &'a str {
+    pub(super) fn ham(&self, i: usize) -> &'a str {
         &self.metin[self.yer[i].0..self.yer[i].1]
     }
-    fn ara(&self, a: usize, b: usize) -> &'a str {
+    pub(super) fn ara(&self, a: usize, b: usize) -> &'a str {
         if a >= b { "" } else { &self.metin[self.yer[a].0..self.yer[b - 1].1] }
     }
     fn var(&self, i: usize, l: &[&str]) -> bool {
@@ -62,7 +62,7 @@ impl<'a> Soz<'a> {
 }
 
 /// "... yaz ama gönderme": modelsiz yol hep gonderir, bu yuzden boyle istek modele kalir.
-fn gonderme_diyor(v: &Soz) -> bool {
+pub(super) fn gonderme_diyor(v: &Soz) -> bool {
     (0..v.len()).any(|i| {
         v.s[i] == "taslak"
             || ["gonderme", "yollama"].iter().any(|k| v.s[i].strip_prefix(k).is_some_and(|e| matches!(e, "" | "den" | "dan" | "yin" | "sin")))
@@ -151,11 +151,11 @@ fn mesaj(v: &Soz, alici: String, i: usize) -> Option<Is> {
     Some(Is { hedef: Hedef::WhatsApp(alici), metin: g.metin, gonder: true })
 }
 
-struct Govde {
-    metin: String,
+pub(super) struct Govde {
+    pub(super) metin: String,
     gonder: bool,
     /// Metnin nerede baslayip bittigi acikca soylendi ("şunu yaz:", "... diye yaz", tirnak).
-    acik: bool,
+    pub(super) acik: bool,
 }
 
 /// `i`deki fiil: (sozcuk sayisi, gonderme mi)
@@ -185,7 +185,7 @@ fn fiil(v: &Soz, i: usize) -> Option<(usize, bool)> {
     v.var(i, &["gonder", "gondersene", "yolla", "yollasana"]).then_some((1, true))
 }
 
-fn govde(v: &Soz, i: usize) -> Option<Govde> {
+pub(super) fn govde(v: &Soz, i: usize) -> Option<Govde> {
     let n = v.len();
     // "şunu yaz: ...", "yaz ki ...", "de ki ..."
     let sunu = v.var(i, &["sunu", "sunlari", "soyle"]);
@@ -252,12 +252,12 @@ fn tirnaksiz(m: &str) -> &str {
     m
 }
 
-fn kesmeli(w: &str) -> Option<(&str, String)> {
+pub(super) fn kesmeli(w: &str) -> Option<(&str, String)> {
     let (a, b) = w.split_once(['\'', '’', '‘', '`', '´'])?;
     Some((a, fold(b)))
 }
 
-fn yonelme(ek: &str) -> bool {
+pub(super) fn yonelme(ek: &str) -> bool {
     matches!(ek, "e" | "a" | "ye" | "ya" | "ne" | "na")
 }
 
@@ -282,7 +282,7 @@ fn numara_alici(v: &Soz, i: usize) -> Option<(String, usize)> {
 }
 
 /// Alici adi (eki atilmis, yazildigi gibi) ve sonraki sozcugun yeri.
-fn alici(v: &Soz, i: usize) -> Option<(String, usize)> {
+pub(super) fn alici(v: &Soz, i: usize) -> Option<(String, usize)> {
     if i >= v.len() {
         return None;
     }

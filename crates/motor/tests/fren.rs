@@ -265,6 +265,43 @@ fn devirden_sonra_da_gitmez_sayac_payi_acilir() {
 }
 
 #[test]
+fn yarida_kalan_iste_gonderilen_yeniden_gitmez() {
+    let m = M::whatsapp();
+    assert!(!m.mesaj("selam").1);
+    m.0.stop.pause();
+    assert!(m.tus("tab").1);
+    m.0.stop.clear_pause();
+    m.0.engine.gorev_surdur();
+    assert_eq!(m.0.engine.kanit(), Kanit::default());
+    let r = m.mesaj("selam");
+    assert!(r.1 && r.0.contains("zaten bir kez"), "{r:?}");
+    assert_eq!(m.sorulan(), 1);
+}
+
+#[test]
+fn emin_olunmayan_istekte_gonderim_siradan_sayilmaz() {
+    let m = M::whatsapp();
+    m.0.engine.gonderimi_sor(true);
+    // Arama ve yazma sorulmaz; yalniz gonderim.
+    assert!(!m.adimlar(json!([{"tur":"tus","tuslar":"ctrl+f"},{"tur":"yaz","metin":"Ahmet"}])).1);
+    assert_eq!(m.sorulan(), 0);
+    assert!(!m.mesaj("selam").1);
+    let r = m.0.fake.with(|w| w.asked.clone());
+    assert!(r.len() == 1 && !r[0].siradan && r[0].detail.contains("doğru duyulduğu kesin değil"), "{r:?}");
+    // Dugmeyle gonderim de; izin verilmezse gitmez.
+    m.0.fake.with(|w| w.approve = false);
+    m.arac("yaz", json!({"metin": "nasılsın"}));
+    let n = m.giden();
+    assert!(m.arac("tikla", json!({"no": 5})).1);
+    assert!(m.giden() == n && !m.0.fake.with(|w| w.asked.last().unwrap().siradan));
+    // Yeni istek eski haline doner.
+    m.0.fake.with(|w| w.approve = true);
+    m.0.engine.yeni_gorev(Tekrar::Hayir);
+    assert!(!m.mesaj("tamam").1);
+    assert!(m.0.fake.with(|w| w.asked.last().unwrap().siradan));
+}
+
+#[test]
 fn baska_kisiye_ayni_metin_gider() {
     let m = M::whatsapp();
     let ara = |ad: &str, no: u32| {

@@ -222,6 +222,10 @@ pub trait Elements: Send + Sync {
     fn list(&self, window: &WindowInfo, limit: usize, budget: Duration) -> Result<Vec<Element>>;
     /// Ayni ogeyi canli olarak yeniden bulur; yoksa veya belirsizse Stale.
     fn refind(&self, element: &Element) -> Result<Element>;
+    /// Listede kesilen degerin tamami; parola alaninda ya da okunamiyorsa None.
+    fn full_value(&self, _element: &Element) -> Result<Option<String>> {
+        Ok(None)
+    }
     fn at_point(&self, x: i32, y: i32) -> Result<Option<Element>>;
     fn focused(&self) -> Result<Option<Element>>;
     /// Odaktaki ogenin en yakin ust `Document` ogesinin Value adresi (tarayicida gecerli sayfa URL'i).

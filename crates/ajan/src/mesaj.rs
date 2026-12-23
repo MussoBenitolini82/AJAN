@@ -2,6 +2,7 @@
 //! Alici, arama sonucu ve sohbet basligiyla kesin dogrulanmadan hicbir sey yazilmaz. Her girdi
 //! `Engine::act_with` ile gider: risk kapisi, onay ve iki Esc gecerlidir.
 mod cumle;
+pub mod emin;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +35,10 @@ pub enum Sonuc {
     Sor { soru: String, adaylar: Vec<String> },
     /// Mesaj kutusuna dokunulmadi; is modele kalir. Metin, modele o ana dek yapilani anlatir.
     Modele(String),
+    /// Kullanici araya girdi; `surdur` ayni asamadan devam edebilir.
+    Kesildi(Asama, String),
+    /// Yarida kalan metnin gidip gitmedigi ekrandan anlasilamadi: "evet" bastan yazip gonderir.
+    Teyit(String),
     Durduruldu,
 }
 
@@ -52,11 +57,15 @@ impl Default for Sureler {
     }
 }
 
-/// Mesaj kutusuna yazilmaya baslandi mi, gonderme tusuna basildi mi?
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Asama {
+/// Is hangi asamada kaldi?
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Asama {
+    /// Mesaj kutusuna dokunulmadi.
     Once,
+    /// Metnin tamami ya da bir kismi kutuda olabilir.
     Yazildi,
+    /// Enter gitmis olabilir.
+    Enter,
 }
 
 /// Karsilastirma icin ad: sade harfler, emoji yok.
@@ -129,16 +138,24 @@ pub fn eyle(e: &Engine, id: Option<u64>, a: Vec<Action>, cancel: &Cancel) -> Res
     }
 }
 
-pub fn yap(e: &Engine, stop: &StopToken, is: &Is, sure: Sureler, durum: &dyn Fn(&str)) -> Sonuc {
+/// `kalan`: kullanici araya girdigi icin yarida kalan isin asamasi; yeni iste `Asama::Once`.
+pub fn yap(e: &Engine, stop: &StopToken, is: &Is, kalan: Asama, sure: Sureler, durum: &dyn Fn(&str)) -> Sonuc {
     let devir = stop.epoch();
-    iptalli(stop, |cancel| {
-        let y = Yol { e, stop, cancel, devir, sure, durum, son: Default::default() };
+    let son = iptalli(stop, |cancel| {
+        let y = Yol { e, stop, cancel, devir, kalan, sure, durum, son: Default::default() };
         match &is.hedef {
             Hedef::WhatsApp(alici) => y.whatsapp(alici, &is.metin, is.gonder),
             Hedef::Uygulama(ad) => y.uygulama(ad, &is.metin, is.gonder),
         }
         .unwrap_or_else(|s| s)
-    })
+    });
+    match son {
+        // Model "yazilmadi" sanip ikinci kez gondermesin; sorunun cevabi da isi bastan baslatir.
+        Sonuc::Modele(_) | Sonuc::Sor { .. } if kalan != Asama::Once => Sonuc::Bitti(
+            "Kaldığım yeri ekrandan doğrulayamadım; metin kutuda ya da gönderilmiş olabilir. İkinci kez yazmadım, sohbete bir bak.".into(),
+        ),
+        s => s,
+    }
 }
 
 /// `f`ye, gorev durdurulunca iptal olan bir belirtec verir.
@@ -171,6 +188,7 @@ struct Yol<'a> {
     stop: &'a StopToken,
     cancel: &'a Cancel,
     devir: u64,
+    kalan: Asama,
     sure: Sureler,
     durum: &'a dyn Fn(&str),
     /// Son adimin ardindan motorun verdigi, henuz bakilmamis ekran.
@@ -190,18 +208,20 @@ impl Yol<'_> {
         if self.stop.state() == GuardState::Stopped || x == Error::Stopped {
             return Sonuc::Durduruldu;
         }
+        let asama = asama.max(self.kalan);
         let kalan = match asama {
             Asama::Once => "Mesaj yazılmadı, hiçbir şey gönderilmedi.",
             Asama::Yazildi => "Metin kutuda kalmış olabilir; göndermedim.",
+            Asama::Enter => "Mesajın gidip gitmediği belli değil.",
         };
         if x == Error::Paused || self.stop.epoch() != self.devir {
-            return Sonuc::Bitti(format!("Fareyi ya da klavyeyi kullandığın için işi bıraktım. {kalan}"));
+            return Sonuc::Kesildi(asama, kalan.into());
         }
         match (x, asama) {
             (Error::Denied, _) => Sonuc::Bitti(format!("Onay vermedin. {kalan}")),
             (Error::Blocked(s), _) => Sonuc::Bitti(format!("Güvenlik nedeniyle durdum: {s}. {kalan}")),
             (x, Asama::Once) => Sonuc::Modele(modele(&format!("bir adım yapılamadı ({x})"))),
-            (_, Asama::Yazildi) => Sonuc::Bitti(format!("Bir adım yarıda kaldı. {kalan}")),
+            (_, Asama::Yazildi | Asama::Enter) => Sonuc::Bitti(format!("Bir adım yarıda kaldı. {kalan}")),
         }
     }
 
@@ -377,29 +397,107 @@ impl Yol<'_> {
         let sonra = |x| self.hata(x, Asama::Yazildi);
         let birak = |neden: &str| Err(Sonuc::Modele(modele(neden)));
         let dogru = |o: &Observation| mesaj_kutusu(o, kutu).filter(|k| sohbet_onun_mu(o, kutu, k, aranan) == Some(true));
-        let Some((o, k)) = self.odakla(h, dogru).map_err(once)? else { return birak("mesaj kutusuna geçilemedi") };
-        match taslak(&k) {
-            None => return birak("mesaj kutusunun boş olduğu doğrulanamadı"),
-            Some(true) => {
-                return Ok(Sonuc::Bitti(format!(
-                    "“{alici}” sohbetinde yarım kalmış bir mesaj var. Üstüne eklememek için yazmadım; onu gönder ya da sil, sonra yeniden iste."
-                )))
+        let mut deneme = 0;
+        loop {
+            let Some((o, k)) = self.odakla(h, dogru).map_err(once)? else { return birak("mesaj kutusuna geçilemedi") };
+            if self.kalan != Asama::Once {
+                if let Some(s) = self.kaldigi_yerden(h, &o, &k, metin, &format!("“{alici}” sohbetin"), gonder, dogru, Some(kutu)) {
+                    return s;
+                }
             }
-            Some(false) => {}
+            match taslak(&k) {
+                None => return birak("mesaj kutusunun boş olduğu doğrulanamadı"),
+                Some(true) => {
+                    return Ok(Sonuc::Bitti(format!(
+                        "“{alici}” sohbetinde yarım kalmış bir mesaj var. Üstüne eklememek için yazmadım; onu gönder ya da sil, sonra yeniden iste."
+                    )))
+                }
+                Some(false) => {}
+            }
+            (self.durum)(&format!("“{alici}” sohbetine yazılıyor…"));
+            match self.yap(&o, Action::Type { text: metin.into() }) {
+                Ok(()) => break,
+                // Yeni acilan WhatsApp hala yukleniyordur; sohbet ve bos kutu bastan dogrulanir.
+                Err(x) if yazmadan_kaldi(&x) => {
+                    deneme += 1;
+                    if deneme > 2 {
+                        return Err(once(x));
+                    }
+                    std::thread::sleep(self.sure.durulma);
+                }
+                Err(x) => return Err(sonra(x)),
+            }
         }
-        (self.durum)(&format!("“{alici}” sohbetine yazılıyor…"));
-        self.yap(&o, Action::Type { text: metin.into() }).map_err(sonra)?;
         if !gonder {
             return Ok(Sonuc::Bitti(format!("“{alici}” sohbetine yazdım, göndermedim.")));
         }
         self.gonder(h, metin, &format!("“{alici}” sohbetine"), dogru)
     }
 
+    /// Yarida kalan metin: kutuda duran tamamlanip gonderilir, bos kutuya sorulmadan yeniden yazilmaz.
+    /// None: kutudaki yazi bizim degil. `yer`: "“Ahmet” sohbetin"; `arama`: sohbet listesinin yeri.
+    #[allow(clippy::too_many_arguments)]
+    fn kaldigi_yerden(
+        &self,
+        h: isize,
+        o: &Observation,
+        k: &Element,
+        metin: &str,
+        yer: &str,
+        gonder: bool,
+        kutu: impl Fn(&Observation) -> Option<Element>,
+        arama: Option<Rect>,
+    ) -> Option<Adim<Sonuc>> {
+        let sonra = |x| self.hata(x, Asama::Yazildi);
+        if taslak(k) == Some(false) {
+            return Some(Ok(match arama.is_some_and(|a| sohbette_var(o, a, k, metin)) {
+                true => Sonuc::Bitti(format!("Mesaj {yer}de görünüyor; yeniden göndermedim.")),
+                false => Sonuc::Teyit(format!("{yer}de yazı kutusu boş; metin gönderilmiş ya da silinmiş olabilir. Baştan yazayım mı?")),
+            }));
+        }
+        k.value.as_ref()?;
+        let Some(kutuda) = self.tam_deger(k) else {
+            return Some(Ok(Sonuc::Bitti(format!("{yer}deki metnin tamamını okuyamadım, yarım kalmış olabilir; göndermedim. Bakıp Enter'a sen bas."))));
+        };
+        if !ayni_metin(&kutuda, metin) {
+            let kalan = metin.strip_prefix(kutuda.as_str()).filter(|_| !kutuda.is_empty())?;
+            let yaz = || {
+                self.yap(o, Action::Key { combo: "ctrl+end".into() })?;
+                match self.bekle(h, self.sure.oge, |o| kutu(o).filter(|k| k.focused))? {
+                    Some((o, _)) => self.yap(&o, Action::Type { text: kalan.into() }),
+                    None => Err(Error::NotFound("yazı kutusu".into())),
+                }
+            };
+            if let Err(x) = yaz() {
+                return Some(Err(sonra(x)));
+            }
+        }
+        Some(match gonder {
+            true => self.gonder(h, metin, &format!("{yer}e"), kutu),
+            false => Ok(Sonuc::Bitti(format!("Metin {yer}de yazılı; göndermedim."))),
+        })
+    }
+
+    /// Kutunun gorunen metni; listede kesilmisse tamami ayrica okunur. None: tamami okunamadi.
+    fn tam_deger(&self, k: &Element) -> Option<String> {
+        let v = k.value.as_deref()?;
+        let v = if kesik_mi(v) { self.e.full_value(k.no)? } else { v.to_string() };
+        Some(gorunen(&v))
+    }
+
+    /// Yeni iste metnin tamami bos kutuya yazilmistir: tam deger okunamiyorsa bas tarafi yeter.
+    fn kutuda_mi(&self, k: &Element, metin: &str) -> bool {
+        match self.tam_deger(k) {
+            Some(v) => ayni_metin(&v, metin),
+            None => self.kalan == Asama::Once && k.value.as_deref().is_some_and(|v| basi_ayni(v, metin)),
+        }
+    }
+
     /// Kutu hala dogru ve icinde yalniz bu metin varsa bir kez Enter'a basar.
     fn gonder(&self, h: isize, metin: &str, kime: &str, kutu: impl Fn(&Observation) -> Option<Element>) -> Adim<Sonuc> {
         let sonra = |x| self.hata(x, Asama::Yazildi);
         let hazir = self
-            .bekle(h, self.sure.oge, |o| kutu(o).filter(|k| k.focused && k.value.as_deref().is_some_and(|v| ayni_metin(v, metin))))
+            .bekle(h, self.sure.oge, |o| kutu(o).filter(|k| k.focused && self.kutuda_mi(k, metin)))
             .map_err(sonra)?;
         let Some((o, _)) = hazir else {
             return Ok(Sonuc::Bitti(format!("Metni {kime} yazdım ama kutudakini doğrulayamadım; göndermedim. Bakıp Enter'a sen bas.")));
@@ -411,6 +509,7 @@ impl Yol<'_> {
                     self.hata(x, Asama::Yazildi)
                 }
                 Error::Stopped => Sonuc::Durduruldu,
+                Error::Paused => self.hata(x, Asama::Enter),
                 _ => Sonuc::Bitti("Gönderirken kesildi; mesajın gidip gitmediği belli değil. Yeniden göndermeden önce sohbete bak.".into()),
             });
         }
@@ -432,6 +531,19 @@ impl Yol<'_> {
             return Err(Sonuc::Modele(modele(&format!("{ad} içinde yazılacak alan bulunamadı"))));
         };
         let mut metin = metin.to_string();
+        if self.kalan != Asama::Once {
+            if belge {
+                // Belgede bizden once de yazi olabilir: yalniz sonunda metnin tamami duruyorsa kesindir.
+                let var = k.value.as_deref().is_some_and(|v| gorunen(v).trim_end().ends_with(metin.as_str()));
+                return Ok(match var {
+                    true => Sonuc::Bitti(format!("Metin {ad} içinde zaten yazılı.")),
+                    false => Sonuc::Teyit(format!("Metnin bir kısmını {ad} içine yazmış olabilirim. Baştan yazayım mı?")),
+                });
+            }
+            if let Some(s) = self.kaldigi_yerden(h, &o, &k, &metin, &format!("{ad} içerisin"), gonder, bul, None) {
+                return s;
+            }
+        }
         if belge {
             // Var olan yazinin sonuna eklenir; secili metin silinmesin.
             self.yap(&o, Action::Key { combo: "ctrl+end".into() }).map_err(once)?;
@@ -453,6 +565,11 @@ impl Yol<'_> {
         }
         Ok(Sonuc::Bitti(format!("{ad} içine yazdım.")))
     }
+}
+
+/// Ekran onay sirasinda degisti: onay gecersiz sayildi, tek harf bile gonderilmedi.
+fn yazmadan_kaldi(x: &Error) -> bool {
+    matches!(x, Error::Stale(m) if m.starts_with("onay "))
 }
 
 fn modele(neden: &str) -> String {
@@ -558,11 +675,57 @@ fn taslak(k: &Element) -> Option<bool> {
     Some(!v.trim().is_empty() && s != sade_ad(&k.name) && !matches!(s.as_str(), "bir mesaj yazin" | "mesaj yazin" | "type a message"))
 }
 
-/// Liste degeri 200 karakterde keser.
+fn tek_bosluk(s: &str) -> String {
+    gorunen(s).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn ayni_metin(okunan: &str, yazilan: &str) -> bool {
-    let d = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (o, y) = (d(&gorunen(okunan)), d(&gorunen(yazilan)));
-    o == y || o.strip_suffix('…').is_some_and(|b| b.chars().count() >= 150 && y.starts_with(b.trim_end()))
+    tek_bosluk(okunan) == tek_bosluk(yazilan)
+}
+
+/// Liste degeri 200 karakterde keser (`ogeler::secim::deger_kirp`).
+fn kesik_mi(v: &str) -> bool {
+    v.ends_with('…') && v.chars().count() > 200
+}
+
+fn basi_ayni(okunan: &str, yazilan: &str) -> bool {
+    kesik_mi(okunan) && tek_bosluk(okunan).strip_suffix('…').is_some_and(|b| tek_bosluk(yazilan).starts_with(b.trim_end()))
+}
+
+/// Bizden giden son balon bu metin mi? Eski ya da karsi tarafin yazdigi ayni metin gonderildi demek degildir.
+/// Giden balon saga yaslidir; yeri ya da metni kesin degilse false.
+fn sohbette_var(o: &Observation, arama: Rect, kutu: &Element, metin: &str) -> bool {
+    let k = kutu.rect;
+    let giden = |e: &&Element| {
+        let (x, y) = e.rect.center();
+        let (sol, sag) = (e.rect.x - k.x, k.x + k.w - e.rect.x - e.rect.w);
+        // Ustteki sohbet basligi kisi adidir.
+        x > arama.x + arama.w && y > arama.y && y < k.y && e.no != kutu.no && sol - sag > k.w / 5
+    };
+    let son = o.elements.iter().filter(giden).filter(|e| !balon_eki(&e.name).is_empty()).max_by_key(|e| e.rect.y + e.rect.h);
+    let m = sozcukler(metin);
+    !m.is_empty() && son.is_some_and(|e| sozcukler(&e.name) == m || sozcukler(&balon_eki(&e.name)) == m)
+}
+
+/// Balon metninin sonundaki saat ve durum ("14:20 Okundu") atilmis hali; yalniz onlar varsa bos.
+fn balon_eki(ad: &str) -> String {
+    const DURUM: &[&str] = &["okundu", "iletildi", "gonderildi", "beklemede", "duzenlendi", "read", "delivered", "sent", "pending", "edited", "am", "pm"];
+    let ad = gorunen(ad);
+    let mut v: Vec<&str> = ad.split_whitespace().collect();
+    while v.last().is_some_and(|w| {
+        let f = fold(w);
+        DURUM.contains(&f.trim_matches(|c: char| !c.is_alphanumeric())) || f.contains(':') && zaman_mi(&f)
+    }) {
+        v.pop();
+    }
+    v.join(" ")
+}
+
+/// Sohbet satirinin adi son mesajin onizlemesini de tasir: "Ahmet 14:20 selam" -> "Ahmet".
+pub fn onizlemesiz(ad: &str) -> String {
+    let v: Vec<&str> = ad.split_whitespace().collect();
+    let n = v.iter().position(|w| zaman_mi(&fold(w))).filter(|i| *i > 0).unwrap_or(v.len());
+    v[..n].join(" ")
 }
 
 fn zaman_mi(s: &str) -> bool {

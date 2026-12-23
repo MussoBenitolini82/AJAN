@@ -4,7 +4,7 @@
 use guvenlik::fold;
 
 /// Ses taniminin karistirdigi sesler ayni sinifa iner: b/p, d/t, g/k, z/s, v/f, c/ç/j, e/a, i/ı, o/ö/u/ü.
-fn sesler(s: &str) -> Vec<char> {
+pub(crate) fn sesler(s: &str) -> Vec<char> {
     let f = fold(s).replace("sh", "s").replace("ch", "c").replace("ph", "f").replace("th", "t").replace("ck", "k");
     let mut o: Vec<char> = vec![];
     for c in f.chars() {

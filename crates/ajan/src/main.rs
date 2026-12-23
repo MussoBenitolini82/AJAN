@@ -14,6 +14,8 @@ mod bekle;
 mod calis;
 mod cekirdek;
 mod ders;
+mod devam;
+mod dikte;
 mod dogal;
 mod dosya;
 mod dosya_birak;
@@ -24,6 +26,7 @@ mod gpu;
 mod hafiza;
 mod hatirlat;
 mod hazir;
+mod ekran_soz;
 mod okunus;
 mod kasa;
 mod kilit;
@@ -40,6 +43,7 @@ mod pencere_duzen;
 mod rehber;
 mod sabah;
 mod secili;
+mod ses_ayar;
 mod sesli;
 mod sesnot;
 mod sistem;
@@ -132,6 +136,7 @@ const KULLANIM: &str = "kullanim:
   ajan makro <ad> <no> gecmisteki kaydi beceriye cevirir
   ajan baslangic [...] Windows acilisinda otomatik baslatmayi acar/kapatir
   ajan ses-dene   mikrofonu bir kez dinler, duydugunu yazar
+  ajan ses-ayari [olc|atla|sil]  kisa cumleler okutup ses tanimayi senin sesine gore ayarlar
   ajan ayarlar    ayarlar.json dosyasini olusturur ve acar
   ajan kur        Masaustu ve Baslat menusune Ajan kisayolu olusturur
   ajan tani [--hiz] [--uygulama notepad]
@@ -190,18 +195,21 @@ fn tani(s: Secenek) -> Result<()> {
 
 /// Mikrofonu bir kez dinler ve duydugunu yaziya cevirir. Ses kaydedilmez.
 fn ses_dene() -> std::result::Result<(), String> {
-    let (dll, model) = ses::yazi::bul().ok_or("ajan_ses.dll ya da model bulunamadi")?;
     let t = Instant::now();
-    let mut y = ses::yazi::Yazici::yukle(&dll, &model)?;
+    let (ayar, mut yer) = (ses_ayar::secili(), None);
+    let y = ayar.hazirla(&mut yer)?;
     println!("model yuklendi: {} ms. Simdi konus...", t.elapsed().as_millis());
     let Some(pcm) = ses::kayit::dinle(&ses::kayit::Ayar::default(), &|| false)? else {
         println!("ses duyulmadi");
         return Ok(());
     };
     let t = Instant::now();
-    let m = y.yaziya(&pcm)?;
+    let m = ses_ayar::duyuldu(ayar.cevir(y, &pcm, &std::sync::atomic::AtomicBool::new(false))?);
     println!("{:.1} sn konusma, {} ms'de yaziya cevrildi", pcm.len() as f32 / 16000.0, t.elapsed().as_millis());
     println!("duyulan: {m}");
+    if let Some(g) = sesli::duyma_guveni(&m) {
+        println!("en zayif sozcugun guveni: %{:.0}", g * 100.0);
+    }
     Ok(())
 }
 
@@ -476,6 +484,7 @@ fn main() {
             Ok(())
         }
         Some("ses-dene") => ses_dene(),
+        Some("ses-ayari") => ses_ayar::terminal(&args[1..].join(" ")).map(|m| println!("{m}")),
         Some("ayarlar") => ayarlar::Ayarlar::ac().map(|p| println!("Ayarlar açıldı: {}", p.display())),
         Some("kur") => kur_kisayol(),
         Some("tani") => {

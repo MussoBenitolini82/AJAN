@@ -5,7 +5,7 @@ use ortak::*;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-type Hook = Box<dyn FnMut(&mut World) + Send>;
+pub type Hook = Box<dyn FnMut(&mut World) + Send>;
 
 pub struct World {
     pub windows: Vec<WindowInfo>,
@@ -47,6 +47,8 @@ pub struct World {
     pub budgets: Vec<Duration>,
     /// Bu kadar `refind` once "yok" der (arayuz o an tazeleniyor).
     pub refind_misses: usize,
+    /// Kirpilan uzun deger sorulunca verilir mi?
+    pub tam_okunur: bool,
     /// Gosterilen adimlar ve o ana dek gonderilen girdi sayisi; kaldirma "-".
     pub cues: Vec<(String, usize)>,
     /// Gostergenin hedefe varma suresi.
@@ -123,6 +125,7 @@ impl World {
             list_needs: Duration::ZERO,
             budgets: vec![],
             refind_misses: 0,
+            tam_okunur: true,
             cues: vec![],
             glide: Duration::ZERO,
         }
@@ -135,6 +138,14 @@ impl World {
 impl Fake {
     pub fn with<T>(&self, f: impl FnOnce(&mut World) -> T) -> T {
         f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    /// Gercek gibi: uzun deger 200 karakterde kesilir.
+    fn kirpik(e: &Element) -> Element {
+        let mut e = e.clone();
+        if let Some((i, _)) = e.value.as_ref().and_then(|v| v.char_indices().nth(200)) {
+            e.value = e.value.map(|v| format!("{}…", &v[..i]));
+        }
+        e
     }
     fn send(&self, s: String) -> Result<()> {
         let panics = self.with(|w| {
@@ -226,7 +237,7 @@ impl Elements for Fake {
         }
         self.with(|w| {
             w.listed.push(win.hwnd);
-            Ok(w.elements.iter().filter(|e| e.hwnd == win.hwnd).cloned().collect())
+            Ok(w.elements.iter().filter(|e| e.hwnd == win.hwnd).map(Self::kirpik).collect())
         })
     }
     fn refind(&self, e: &Element) -> Result<Element> {
@@ -237,8 +248,11 @@ impl Elements for Fake {
         }) {
             return Err(Error::Stale("oge artik ekranda yok".into()));
         }
-        self.with(|w| w.elements.iter().find(|x| x.runtime_id == e.runtime_id).cloned())
+        self.with(|w| w.elements.iter().find(|x| x.runtime_id == e.runtime_id).map(Self::kirpik))
             .ok_or_else(|| Error::Stale("oge yok".into()))
+    }
+    fn full_value(&self, e: &Element) -> Result<Option<String>> {
+        Ok(self.with(|w| w.elements.iter().find(|x| w.tam_okunur && x.runtime_id == e.runtime_id).and_then(|x| x.value.clone())))
     }
     fn at_point(&self, x: i32, y: i32) -> Result<Option<Element>> {
         // Gercek gibi: en ust pencere, icindeki oge, yoksa pencerenin kendisi.
@@ -259,7 +273,7 @@ impl Elements for Fake {
         }))
     }
     fn focused(&self) -> Result<Option<Element>> {
-        Ok(self.with(|w| w.focused.clone()))
+        Ok(self.with(|w| w.focused.as_ref().map(Self::kirpik)))
     }
     fn focused_document_url(&self) -> Result<Option<(isize, String)>> {
         Ok(self.with(|w| w.doc_url.clone()))

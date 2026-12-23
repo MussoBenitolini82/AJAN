@@ -3,8 +3,8 @@
 use arayuz::Ui;
 use guvenlik::fold;
 use ortak::{GuardState, StopToken};
-use ses::kayit::{dinle_denetimli, Ayar, Denetim};
-use ses::yazi::{bul, Yazici};
+use ses::kayit::{dinle_denetimli, Anlik, Ayar, Denetim};
+use ses::yazi::{Cevrilen, Yazici};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -262,10 +262,16 @@ pub fn ipucu_olustur(ek: &[String]) -> String {
 }
 
 /// Ozel uyandirma sozcugu de taninsin diye kullanici sozcuklerinin basina eklenir.
-fn ses_ipucu() -> String {
+/// `bicim`: `ses_ayar::IPUCU_BICIMLERI`; taninmayan "tam" sayilir.
+pub(crate) fn ses_ipucu(bicim: &str) -> Option<String> {
     let a = crate::ayarlar::Ayarlar::yukle();
     let ek: Vec<String> = a.uyandirma.into_iter().chain(a.ses_kelimeleri).collect();
-    ipucu_olustur(&ek)
+    match bicim {
+        "yok" => None,
+        "terim" => Some(ipucu_birlestir(TEMEL_IPUCU_TERIMLERI, &ek, &crate::sozluk::ipucu_kelimeleri())),
+        "ozel" => Some(ipucu_birlestir(&["Ajan"], &ek, &crate::sozluk::ipucu_kelimeleri()) + IPUCU_CUMLELERI),
+        _ => Some(ipucu_olustur(&ek)),
+    }
 }
 
 fn ipucu_birlestir(temel: &[&str], ek: &[String], sozluk: &[String]) -> String {
@@ -295,6 +301,16 @@ fn ipucu_birlestir(temel: &[&str], ek: &[String], sozluk: &[String]) -> String {
         out.push_str(t);
     }
     out
+}
+
+/// Son yaziya cevrilen `metin`in guveni (0-1, en zayif sozcuk); bilinmiyorsa None.
+pub fn duyma_guveni(metin: &str) -> Option<f32> {
+    crate::ses_ayar::guven(metin)
+}
+
+/// Ayni metnin sade sozcukleri, her biri guveniyle.
+pub fn sozcuk_guvenleri(metin: &str) -> Option<Vec<(String, f32)>> {
+    crate::ses_ayar::sozler(metin)
 }
 
 /// Whisper modeli bu kadar sure bosta kalirsa VRAM bosaltilir (~1,8 GB).
@@ -457,6 +473,40 @@ const ELLE: u64 = 1;
 const SOHBET: u64 = 2;
 const ARKA: u64 = 2;
 
+/// `Ses::mikrofon`un tuttugu mikrofon.
+pub struct Mikrofon<'a>(&'a Ses);
+impl Mikrofon<'_> {
+    pub fn dinle(&self, ayar: &Ayar, iptal: &dyn Fn() -> bool, izle: &dyn Fn(Anlik)) -> Result<Option<Vec<f32>>, String> {
+        let b = &self.0.on;
+        // Yalniz onceki sozun bitisi silinir; birakma istegi mikrofon birakilana dek gecerlidir.
+        b.bitir.store(false, Ordering::SeqCst);
+        dinle_denetimli(
+            ayar,
+            &Denetim {
+                bitir: &|| b.bitir.load(Ordering::SeqCst),
+                iptal: &|| iptal() || b.iptal.load(Ordering::SeqCst),
+                basili: &|| false,
+                izle,
+            },
+        )
+    }
+
+    /// Dinleme disaridan kapatildi mi?
+    pub fn birakildi(&self) -> bool {
+        self.0.on.iptal.load(Ordering::SeqCst)
+    }
+
+    /// Dugmeye yeniden basildi: soylenen alinip bitirilsin.
+    pub fn bitir(&self) -> bool {
+        self.0.on.bitir.load(Ordering::SeqCst)
+    }
+}
+impl Drop for Mikrofon<'_> {
+    fn drop(&mut self) {
+        self.0.sahip.store(BOS, Ordering::SeqCst);
+    }
+}
+
 pub struct Ses {
     sahip: AtomicU64,
     sohbet: Oturum,
@@ -494,12 +544,11 @@ impl Ses {
 
     /// Sesli not icin mikrofonu tek basina alir: surekli dinleme bu sirada soylenenleri komut sanmasin.
     pub fn not_dinle(&self, ayar: &Ayar, iptal: &dyn Fn() -> bool) -> Result<Option<Vec<f32>>, String> {
-        struct Geri<'a>(&'a AtomicU64);
-        impl Drop for Geri<'_> {
-            fn drop(&mut self) {
-                self.0.store(BOS, Ordering::SeqCst);
-            }
-        }
+        self.mikrofon(iptal)?.map_or(Ok(None), |m| m.dinle(ayar, iptal, &|_| {}))
+    }
+
+    /// Mikrofon birakilana dek yalniz cagiranindir. None: beklerken iptal edildi.
+    pub fn mikrofon(&self, iptal: &dyn Fn() -> bool) -> Result<Option<Mikrofon<'_>>, String> {
         let bas = Instant::now();
         while !self.elle_al(false) {
             if self.sahip.load(Ordering::SeqCst) == SOHBET {
@@ -513,16 +562,19 @@ impl Ses {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let _geri = Geri(&self.sahip);
-        dinle_denetimli(
-            ayar,
-            &Denetim {
-                bitir: &|| self.on.bitir.load(Ordering::SeqCst),
-                iptal: &|| iptal() || self.on.iptal.load(Ordering::SeqCst),
-                basili: &|| false,
-                izle: &|_| {},
-            },
-        )
+        Ok(Some(Mikrofon(self)))
+    }
+
+    /// Dikte parcasi; yazilan metinle ayni sozluk ve ipucu kullanilir.
+    pub fn dikte_yaz(&self, pcm: &[f32], iptal: &AtomicBool) -> Result<String, String> {
+        self.yaziya_cevir(pcm, iptal)
+    }
+
+    /// Suren kaydi, soyleneni de alarak bitirir (mikrofon dugmesine ikinci tik gibi).
+    pub fn kaydi_bitir(&self) {
+        if self.sahip.load(Ordering::SeqCst) == ELLE {
+            self.on.bitir.store(true, Ordering::SeqCst);
+        }
     }
 
     pub fn not_yaz(&self, pcm: &[f32]) -> Result<String, String> {
@@ -538,14 +590,7 @@ impl Ses {
     pub fn onceden_yukle(&self) {
         let yuklu = {
             let mut y = self.yazici.lock().unwrap_or_else(|x| x.into_inner());
-            if y.is_none() {
-                if let Some((dll, model)) = bul() {
-                    if let Ok(w) = Yazici::yukle(&dll, &model) {
-                        *y = Some(w);
-                    }
-                }
-            }
-            y.is_some()
+            crate::ses_ayar::secili().hazirla(&mut y).is_ok()
         };
         if yuklu {
             *self.son_kullanim.lock().unwrap_or_else(|x| x.into_inner()) = Some(Instant::now());
@@ -1003,12 +1048,12 @@ impl Ses {
     /// Kayit surerken duraksamalardaki parcalari gecici olarak yaziya cevirir. Kesin metin bundan
     /// uretilmez: kaydin tamami bitince yeniden cevrilir. Sozluk ve komutlar gecici metne uygulanmaz.
     fn onizle(&self, parcalar: Receiver<Vec<f32>>, dur: &AtomicBool, goster: &dyn Fn(&str)) {
-        let ipucu = ses_ipucu();
+        let ayar = crate::ses_ayar::secili();
         onizle_dongusu(parcalar, dur, goster, &|pcm| {
             // Model yuklu degilse ya da yazici doluysa beklenmez, model bunun icin yuklenmez.
             let mut y = self.yazici.try_lock().ok()?;
             let y = y.as_mut().filter(|y| y.yarida_kesilir())?;
-            y.yaziya_iptalli(pcm, Some(&ipucu), dur).ok()
+            ayar.cevir(y, pcm, dur).ok().map(|c| c.metin)
         });
     }
 
@@ -1027,19 +1072,22 @@ impl Ses {
     }
 
     fn yaziya_cevir(&self, pcm: &[f32], iptal: &AtomicBool) -> Result<String, String> {
+        self.ayarla_cevir(pcm, &crate::ses_ayar::secili(), iptal).map(crate::ses_ayar::duyuldu)
+    }
+
+    /// Verilen ayarla cevirir; gerekirse once modelini yukler. Sozluk uygulanmaz.
+    pub fn ayarla_cevir(&self, pcm: &[f32], ayar: &crate::ses_ayar::SesAyari, iptal: &AtomicBool) -> Result<Cevrilen, String> {
         *self.son_kullanim.lock().unwrap_or_else(|x| x.into_inner()) = Some(Instant::now());
-        let ipucu = ses_ipucu();
         let mut y = self.yazici_al(iptal)?;
-        if y.is_none() {
-            let (dll, model) = bul().ok_or("Ses modeli ya da ajan_ses.dll bulunamadı.")?;
-            *y = Some(Yazici::yukle(&dll, &model)?);
-        }
-        let sonuc = y.as_mut().map_or(Ok(String::new()), |y| {
-            y.yaziya_iptalli(pcm, Some(&ipucu), iptal).map(|m| crate::sozluk::duzelt(&m))
-        });
+        let sonuc = ayar.hazirla(&mut y).and_then(|y| ayar.cevir(y, pcm, iptal));
         drop(y);
         *self.son_kullanim.lock().unwrap_or_else(|x| x.into_inner()) = Some(Instant::now());
         sonuc
+    }
+
+    /// Yuklu DLL isin sayisini secebiliyor ve guven veriyor mu?
+    pub fn olculur(&self) -> bool {
+        self.yazici.lock().unwrap_or_else(|x| x.into_inner()).as_ref().is_some_and(Yazici::olculur)
     }
 }
 
@@ -1079,7 +1127,19 @@ fn onizle_dongusu(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ses::kayit::Anlik;
+
+    /// Tutulan mikrofon surekli dinlemeye gecmez; birakinca geri doner.
+    #[test]
+    fn mikrofon_tek_sahipli() {
+        let ses = Ses::new();
+        let m = ses.mikrofon(&|| false).unwrap().unwrap();
+        assert!(ses.dinliyor() && !ses.elle_al(false) && !m.birakildi());
+        assert!(ses.mikrofon(&|| true).unwrap().is_none(), "beklerken iptal");
+        ses.on.iptal.store(true, Ordering::SeqCst);
+        assert!(m.birakildi());
+        drop(m);
+        assert!(!ses.dinliyor() && ses.elle_al(false));
+    }
 
     #[test]
     fn devami_beklenen_cumleler() {
@@ -1577,6 +1637,32 @@ mod tests {
         fn onizleme(&self, m: &str) {
             self.0.lock().unwrap().push(format!("gecici {m}"));
         }
+    }
+
+    #[test]
+    fn mikrofon_tek_elde_kalir_ve_geri_verilir() {
+        let ses = Ses::new();
+        ses.kaydi_bitir();
+        assert!(!ses.on.bitir.load(Ordering::SeqCst), "kayit yokken islemez");
+        let m = ses.mikrofon(&|| false).unwrap().unwrap();
+        assert!(ses.dinliyor() && !m.bitir());
+        assert!(matches!(ses.mikrofon(&|| true), Ok(None)));
+        ses.kaydi_bitir();
+        assert!(m.bitir() && !m.birakildi());
+        drop(m);
+        assert!(!ses.dinliyor());
+        // Surekli dinleme mikrofonu birakana dek beklenir.
+        ses.sahip.store(SOHBET, Ordering::SeqCst);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !ses.on.iptal.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                ses.sahip.store(BOS, Ordering::SeqCst);
+            });
+            let m = ses.mikrofon(&|| false).unwrap().unwrap();
+            assert!(!m.birakildi(), "eski iptal yeni kaydi kapatmaz");
+        });
     }
 
     #[test]

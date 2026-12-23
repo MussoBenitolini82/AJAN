@@ -65,6 +65,11 @@ pub struct Ayarlar {
     pub ilk_izin_soruldu: bool,
     /// Whisper ve modele verilecek ozel adlar/kisi adlari listesi.
     pub ses_kelimeleri: Vec<String>,
+    /// Sesli komuttaki bozuk ad, ondeki pencerenin dugme ve menu adlariyla duzeltilsin mi.
+    pub ekrana_gore: bool,
+    /// Konusma tanima ayari; "sesimi ayarla" kullanicinin kendi kayitlariyla secer.
+    #[serde(default)]
+    pub ses_ayari: crate::ses_ayar::SesAyari,
 }
 
 impl Default for Ayarlar {
@@ -99,6 +104,8 @@ impl Default for Ayarlar {
             onaysiz_calis: false,
             ilk_izin_soruldu: false,
             ses_kelimeleri: Vec::new(),
+            ekrana_gore: false,
+            ses_ayari: Default::default(),
         }
     }
 }
@@ -157,6 +164,17 @@ impl Ayarlar {
     }
 
     pub fn yola_izin_kaydet(yol: &Path, onaysiz: bool) -> std::io::Result<()> {
+        Self::alanlari_kaydet(yol, &[("ilk_izin_soruldu", true.into()), ("onaysiz_calis", onaysiz.into())])
+    }
+
+    /// Dosyadaki ham deger; bu surumun bilmedigi alan da okunur.
+    pub fn ham_alan(yol: &Path, ad: &str) -> Option<serde_json::Value> {
+        let m = std::fs::read_to_string(yol).ok()?;
+        serde_json::from_str::<serde_json::Value>(m.trim_start_matches('\u{feff}')).ok()?.get(ad).cloned()
+    }
+
+    /// Yalniz verilen alanlari yazar; oteki alanlar oldugu gibi kalir. Bozuk dosyanin ustune yazmaz.
+    pub fn alanlari_kaydet(yol: &Path, alanlar: &[(&str, serde_json::Value)]) -> std::io::Result<()> {
         let mut obj = match std::fs::read_to_string(yol) {
             Ok(m) => match serde_json::from_str::<serde_json::Value>(m.trim_start_matches('\u{feff}')) {
                 Ok(serde_json::Value::Object(o)) => o,
@@ -166,8 +184,7 @@ impl Ayarlar {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
             Err(e) => return Err(e),
         };
-        obj.insert("ilk_izin_soruldu".into(), serde_json::Value::Bool(true));
-        obj.insert("onaysiz_calis".into(), serde_json::Value::Bool(onaysiz));
+        obj.extend(alanlar.iter().map(|(a, d)| (a.to_string(), d.clone())));
         let metin = serde_json::to_string_pretty(&serde_json::Value::Object(obj)).map_err(std::io::Error::other)?;
         crate::dosya::atomik_yaz(yol, metin)
     }
@@ -211,6 +228,7 @@ mod tests {
         assert_eq!(a.claude_hizli, "claude-sonnet-5-6");
         assert!(a.piper_kullan);
         assert!(a.ses_kelimeleri.is_empty());
+        assert!(!a.ekrana_gore);
     }
 
     #[test]

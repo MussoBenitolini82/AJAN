@@ -20,6 +20,10 @@ fn dosyadan_yaziya() {
         assert!(!m.is_empty());
         println!("{:.1} sn ses -> {} ms: {m}", ses.len() as f32 / 16000.0, t.elapsed().as_millis());
     }
+    // Secilebilir ayarla ceviri eski DLL'de de calisir; guveni yalniz yenisi verir.
+    let c = y.cevir(&ses, &ses::yazi::Cozme::default(), Some("Ajan."), &Default::default()).unwrap();
+    println!("olculur: {}, {c:?}", y.olculur());
+    assert!(!c.metin.is_empty() && c.sozler.is_empty() != y.olculur());
     // Suren ceviri disaridan hemen birakilabilir.
     if y.yarida_kesilir() {
         let iptal = std::sync::atomic::AtomicBool::new(false);

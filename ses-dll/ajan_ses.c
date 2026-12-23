@@ -17,6 +17,11 @@ typedef int (*fn_n_seg)(struct whisper_context *);
 typedef const char *(*fn_seg_text)(struct whisper_context *, int);
 typedef void (*fn_free)(struct whisper_context *);
 typedef void (*fn_load_all_from)(const char *);
+typedef int (*fn_n_tok)(struct whisper_context *, int);
+typedef const char *(*fn_tok_text)(struct whisper_context *, int, int);
+typedef whisper_token (*fn_tok_id)(struct whisper_context *, int, int);
+typedef float (*fn_tok_p)(struct whisper_context *, int, int);
+typedef whisper_token (*fn_tok_eot)(struct whisper_context *);
 
 static HMODULE g_whisper = NULL;
 static HMODULE g_ggml = NULL;
@@ -30,6 +35,12 @@ static fn_full p_full = NULL;
 static fn_n_seg p_n_seg = NULL;
 static fn_seg_text p_seg_text = NULL;
 static fn_free p_free = NULL;
+/* Yalniz guven icin; biri eksikse ceviri guvensiz surer. */
+static fn_n_tok p_n_tok = NULL;
+static fn_tok_text p_tok_text = NULL;
+static fn_tok_id p_tok_id = NULL;
+static fn_tok_p p_tok_p = NULL;
+static fn_tok_eot p_tok_eot = NULL;
 /* Butun islevler bulundu mu; eksikse NULL cagrilmaz. */
 static int g_hazir = 0;
 
@@ -78,6 +89,11 @@ static int yukle_dll(void) {
     p_n_seg = (fn_n_seg)GetProcAddress(g_whisper, "whisper_full_n_segments");
     p_seg_text = (fn_seg_text)GetProcAddress(g_whisper, "whisper_full_get_segment_text");
     p_free = (fn_free)GetProcAddress(g_whisper, "whisper_free");
+    p_n_tok = (fn_n_tok)GetProcAddress(g_whisper, "whisper_full_n_tokens");
+    p_tok_text = (fn_tok_text)GetProcAddress(g_whisper, "whisper_full_get_token_text");
+    p_tok_id = (fn_tok_id)GetProcAddress(g_whisper, "whisper_full_get_token_id");
+    p_tok_p = (fn_tok_p)GetProcAddress(g_whisper, "whisper_full_get_token_p");
+    p_tok_eot = (fn_tok_eot)GetProcAddress(g_whisper, "whisper_token_eot");
 
     g_hazir = p_ctx_params && p_free_ctx_params && p_init && p_full_params && p_free_params &&
            p_full && p_n_seg && p_seg_text && p_free;
@@ -103,13 +119,15 @@ static int utf8_sinir(const char *t, int k) {
     return k;
 }
 
+/* GPU (CUDA/Metal) uzerinde Beam Search (3) dusuk gecikmeyle calisir ve Turkce+Ingilizce dogrulugu korur. */
+#define VARSAYILAN_ISIN 3
+
 /* istem ve iptal NULL olabilir. dil: "tr" ya da "auto". *iptal sifirdan farkli olunca ceviri birakilir (-1). */
-static int yaz(struct whisper_context *c, const float *ses, int n, int is, char *cikti, int sigar,
+static int yaz(struct whisper_context *c, const float *ses, int n, int is, int isin, char *cikti, int sigar,
                const char *dil, const char *istem, const unsigned char *iptal) {
     if (!c || !ses || n <= 0 || !cikti || sigar <= 0 || !g_hazir) return -1;
-    /* GPU (CUDA/Metal) uzerinde Beam Search (3) dusuk gecikmeyle calisir ve Turkce+Ingilizce dogrulugu korur. */
-    struct whisper_full_params *p = p_full_params(WHISPER_SAMPLING_BEAM_SEARCH);
-    p->beam_search.beam_size = 3;
+    struct whisper_full_params *p = p_full_params(isin > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
+    if (isin > 1) p->beam_search.beam_size = isin > 8 ? 8 : isin;
     p->language = dil;
     p->initial_prompt = istem;
     p->n_threads = is > 0 ? is : 6;
@@ -160,13 +178,13 @@ static const char *VARSAYILAN_ISTEM =
 
 /* 16 kHz tek kanal float ses; istem NULL/bos ise varsayilan komut sozlugu kullanilir. */
 API int ajan_yaziya_ipucu(struct whisper_context *c, const float *ses, int n, int is, const char *istem, char *cikti, int sigar) {
-    return yaz(c, ses, n, is, cikti, sigar, "tr", (istem && istem[0]) ? istem : VARSAYILAN_ISTEM, NULL);
+    return yaz(c, ses, n, is, VARSAYILAN_ISIN, cikti, sigar, "tr", (istem && istem[0]) ? istem : VARSAYILAN_ISTEM, NULL);
 }
 
 /* ajan_yaziya_ipucu; *iptal sifirdan farkli olunca ceviri yarida birakilir ve -1 doner. */
 API int ajan_yaziya_iptalli(struct whisper_context *c, const float *ses, int n, int is, const char *istem,
                             const unsigned char *iptal, char *cikti, int sigar) {
-    return yaz(c, ses, n, is, cikti, sigar, "tr", (istem && istem[0]) ? istem : VARSAYILAN_ISTEM, iptal);
+    return yaz(c, ses, n, is, VARSAYILAN_ISIN, cikti, sigar, "tr", (istem && istem[0]) ? istem : VARSAYILAN_ISTEM, iptal);
 }
 
 /* 16 kHz tek kanal float ses. Donus: yazilan bayt (UTF-8, NUL dahil degil), hata: -1. */
@@ -176,7 +194,40 @@ API int ajan_yaziya(struct whisper_context *c, const float *ses, int n, int is, 
 
 /* Ders/video sesi: dil sesten bulunur, komut sozlugu verilmez (dokume sizar). */
 API int ajan_yaziya_ders(struct whisper_context *c, const float *ses, int n, int is, char *cikti, int sigar) {
-    return yaz(c, ses, n, is, cikti, sigar, "auto", NULL, NULL);
+    return yaz(c, ses, n, is, VARSAYILAN_ISIN, cikti, sigar, "auto", NULL, NULL);
+}
+
+/* Metindeki bir belirtec: ciktida bittigi bayt ve olasiligi (0-1). */
+struct ajan_jeton {
+    int son;
+    float p;
+};
+
+/* Isin sayisi (1: isinsiz) ve ipucu secilir; istem NULL ise ipucu hic verilmez. jetonlar'a en cok jeton_sigar
+   belirtec yazilir, sayisi *jeton_adet'e konur; whisper bilgiyi vermiyorsa 0'dir. Donus ajan_yaziya gibi. */
+API int ajan_yaziya_olculu(struct whisper_context *c, const float *ses, int n, int is, int isin, const char *dil,
+                           const char *istem, const unsigned char *iptal, char *cikti, int sigar,
+                           struct ajan_jeton *jetonlar, int jeton_sigar, int *jeton_adet) {
+    if (jeton_adet) *jeton_adet = 0;
+    int yazilan = yaz(c, ses, n, is, isin, cikti, sigar, dil ? dil : "tr", istem, iptal);
+    if (yazilan <= 0 || !jetonlar || !jeton_adet || !p_n_tok || !p_tok_text || !p_tok_id || !p_tok_p || !p_tok_eot) return yazilan;
+    whisper_token eot = p_tok_eot(c);
+    int son = 0, adet = 0;
+    for (int i = 0; i < p_n_seg(c); i++) {
+        for (int j = 0; j < p_n_tok(c, i); j++) {
+            /* Ozel belirtecler metinde yoktur. */
+            if (p_tok_id(c, i, j) >= eot) continue;
+            const char *t = p_tok_text(c, i, j);
+            son += t ? (int)strlen(t) : 0;
+            if (son > yazilan || adet >= jeton_sigar) goto bitti;
+            jetonlar[adet].son = son;
+            jetonlar[adet].p = p_tok_p(c, i, j);
+            adet++;
+        }
+    }
+bitti:
+    *jeton_adet = adet;
+    return yazilan;
 }
 
 API void ajan_birak(struct whisper_context *c) {

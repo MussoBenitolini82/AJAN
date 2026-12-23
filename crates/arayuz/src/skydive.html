@@ -151,6 +151,12 @@
     animation: msgIn .16s ease-out;
   }
   .mini-bubble.open { display: flex; }
+  .sa-row { display: none; gap: 6px; }
+  .ses-ayari .sa-row { display: flex; }
+  .ses-ayari .mini-bubble { flex-wrap: wrap; }
+  .ses-ayari .mini-bubble .sa-row { flex-basis: 100%; }
+  .ses-ayari .mini-bubble-txt.status { color: var(--text); font-size: 13px; }
+  .sa-row .qchip { padding: 3px 12px; }
   .mini-bubble-txt { flex: 1; min-width: 0; word-wrap: break-word; }
   .mini-bubble-txt.status { color: var(--dim); font-size: 12px; }
   .mini-bubble-close {
@@ -659,6 +665,11 @@
           </div>
         </div>
       </div>
+      <div class="sa-row" style="padding:6px 12px;">
+        <button class="qchip" type="button" data-sa="tekrar" title="Az önceki cümleyi yeniden oku">Tekrar</button>
+        <button class="qchip" type="button" data-sa="atla">Atla</button>
+        <button class="qchip" type="button" data-sa="bitir">Bitir</button>
+      </div>
 
       <div class="hist-pane" id="histPane"></div>
 
@@ -699,6 +710,10 @@
           <input id="sChatAuto" type="checkbox" />
         </div>
         <div class="srow">
+          <label for="sScreenHear">Ekrana göre dinleme (düğme adlarını düzelt)</label>
+          <input id="sScreenHear" type="checkbox" />
+        </div>
+        <div class="srow">
           <label for="sWake">Uyandırma sözcüğü</label>
           <input id="sWake" type="text" placeholder="ör. ajan (boş = kapalı)" />
         </div>
@@ -725,6 +740,11 @@
     <div class="mini-bubble" id="miniBubble" title="Tam sohbeti açmak için tıkla">
       <div class="mini-bubble-txt" id="miniBubbleTxt"></div>
       <button class="mini-bubble-close" id="btnMiniBubbleClose" type="button" title="Kapat">×</button>
+      <div class="sa-row">
+        <button class="qchip" type="button" data-sa="tekrar" title="Az önceki cümleyi yeniden oku">Tekrar</button>
+        <button class="qchip" type="button" data-sa="atla">Atla</button>
+        <button class="qchip" type="button" data-sa="bitir">Bitir</button>
+      </div>
     </div>
 
     <!-- Compact Aesthetic Resting Pill (248x44) -->
@@ -859,6 +879,7 @@ const SLASH_CMDS = [
   { cmd: "/kirp ", desc: "Ekran bölgesi kırpıp yerel Vision'a sor", fill: true },
   { cmd: "/dosya ", desc: "PDF/görsel/kod dosyasını analiz et", fill: true },
   { cmd: "/ciz ", desc: "SolidWorks'te ölçüyle parça çiz (ör. 100x60x10 plaka, köşeler R5)", fill: true },
+  { cmd: "/dikte", desc: "Söylediklerini öndeki yazı alanına yaz (bitince “bitti” de)" },
   { cmd: "/ders", desc: "Bilgisayarda çalan dersi yazıya dök (başlat)" },
   { cmd: "/ders bitir", desc: "Ders dinlemeyi bitir, zaman damgalı not çıkar" },
   { cmd: "/bekle ", desc: "Bitince haber ver/uyut (ör. /bekle indirme bitince uyut)", fill: true },
@@ -884,6 +905,7 @@ const SLASH_CMDS = [
   { cmd: "/youtube ", desc: "YouTube videosunu 5 maddede özetle", fill: true },
   { cmd: "/sayfa ", desc: "Web sayfasını 5 maddede özetle", fill: true },
   { cmd: "/beceri", desc: "Kayıtlı görev becerilerini gör/ekle" },
+  { cmd: "/ses-ayari", desc: "Kısa cümleler oku, seni sesine göre daha iyi duysun" },
   { cmd: "/sozluk", desc: "Kişisel ses sözlüğü & otomatik düzeltme" },
   { cmd: "/panolar", desc: "Son 20 pano geçmişi (geri kopyala)" },
   { cmd: "/baslangic", desc: "Windows açılışta otomatik başlatma" },
@@ -1253,6 +1275,7 @@ $("btnSettingsSave").addEventListener("click", () => {
       claude_guclu: $("sStrong").value,
       claude_acik_tut: $("sWarm").checked,
       sohbet_modu: $("sChatAuto").checked,
+      ekrana_gore: $("sScreenHear").checked,
       uyandirma: wake ? wake : null,
       ollama_model: ollama,
       onaysiz_calis: $("sAutoApprove").checked,
@@ -1264,6 +1287,9 @@ $("btnSettingsSave").addEventListener("click", () => {
 
 document.querySelectorAll(".qchip[data-q]").forEach((el) => {
   el.addEventListener("click", () => sendText(el.getAttribute("data-q")));
+});
+document.querySelectorAll("[data-sa]").forEach((el) => {
+  el.addEventListener("click", () => post({ type: "command", text: "/ses-ayari " + el.dataset.sa }));
 });
 $("msgs").addEventListener("click", (e) => {
   const btn = e.target.closest(".file-link");
@@ -1444,6 +1470,8 @@ window.ajanOnizleme = function(metin) {
 window.ajanSay = function(text, isFinal) {
   if (!text) return;
   onizleme = "";
+  // Okutulan cümlenin altında Tekrar / Atla / Bitir.
+  document.documentElement.classList.toggle("ses-ayari", !isFinal && /^Ses ayarı \d+\/\d+ · /.test(text));
   if (text.startsWith("Duydum: ")) {
     cancelPendingStatus();
     lastSentAt = Date.now();
@@ -1471,6 +1499,7 @@ window.ajanSettings = function(a) {
   setModel("sStrong", a.claude_guclu || "claude-opus-5-6");
   $("sWarm").checked = a.claude_acik_tut !== false;
   $("sChatAuto").checked = !!a.sohbet_modu;
+  $("sScreenHear").checked = !!a.ekrana_gore;
   $("sWake").value = a.uyandirma || "";
   $("sOllama").value = a.ollama_model || "qwen3:4b";
   $("sAutoApprove").checked = !!a.onaysiz_calis;

@@ -1,6 +1,8 @@
 //! Konusmayi yaziya cevirir: whisper.cpp (`ajan_ses.dll` / `libajan_ses.dylib` / `libajan_ses.so`).
 //! Kutuphane yalniz duz C islevleri sunar (bkz. ses-dll/ajan_ses.c).
-use std::ffi::{c_char, c_int, c_void, CString};
+use crate::kayit::{gurultu_temizle, normalize_et};
+use std::cell::RefCell;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +23,7 @@ const DLL: &str = "libajan_ses.dylib";
 const DLL: &str = "libajan_ses.so";
 /// Bir parcanin metni en cok ~220 belirtectir; bu tampon ona boldur.
 const CIKTI: usize = 8192;
+const JETON: usize = 1024;
 const HZ: usize = 16_000;
 const CERCEVE: usize = HZ / 50;
 /// Whisper sesi 30 sn'lik pencerelerle okur, pencereyi sozcuk ortasindan keser ve pencere basina en cok
@@ -36,12 +39,48 @@ type Yaziya = unsafe extern "C" fn(*mut c_void, *const f32, c_int, c_int, *mut c
 type YaziyaIpucu = unsafe extern "C" fn(*mut c_void, *const f32, c_int, c_int, *const c_char, *mut c_char, c_int) -> c_int;
 type YaziyaIptalli =
     unsafe extern "C" fn(*mut c_void, *const f32, c_int, c_int, *const c_char, *const u8, *mut c_char, c_int) -> c_int;
+#[allow(clippy::type_complexity)]
+type YaziyaOlculu = unsafe extern "C" fn(
+    *mut c_void, *const f32, c_int, c_int, c_int, *const c_char, *const c_char, *const u8, *mut c_char, c_int, *mut Jeton, c_int, *mut c_int,
+) -> c_int;
 type Birak = unsafe extern "C" fn(*mut c_void);
 /// GetProcAddress donusu.
 #[cfg(windows)]
 type Ham = unsafe extern "system" fn() -> isize;
 
+/// `ajan_ses.c`deki `ajan_jeton`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct Jeton {
+    son: c_int,
+    p: f32,
+}
+
+/// Sesin nasil cozulecegi. Varsayilan, ses ayarindan onceki davranistir.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cozme {
+    /// Isin sayisi; 1: isinsiz. Eski DLL'de hep 3.
+    pub isin: u8,
+    /// 100 Hz alti ugultu ve sessiz bolum yumusatma.
+    pub gurultu: bool,
+    /// Kisik sesi yukseltme.
+    pub normalize: bool,
+}
+impl Default for Cozme {
+    fn default() -> Self {
+        Cozme { isin: 3, gurultu: false, normalize: true }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cevrilen {
+    pub metin: String,
+    /// Sozcukler ve guvenleri (0-1), modelin yazdigi sirayla. Eski DLL'de bos.
+    pub sozler: Vec<(String, f32)>,
+}
+
 pub struct Yazici {
+    model: PathBuf,
     #[cfg(windows)]
     dll: HMODULE,
     #[cfg(not(windows))]
@@ -54,6 +93,8 @@ pub struct Yazici {
     iptalli: Option<YaziyaIptalli>,
     /// Eski DLL'de yok; o zaman `yaziya` kullanilir.
     ders: Option<Yaziya>,
+    /// Eski DLL'de yok; o zaman isin sayisi secilemez, guven bilinmez.
+    olculu: Option<YaziyaOlculu>,
     birak: Birak,
     is: c_int,
 }
@@ -62,19 +103,54 @@ unsafe impl Send for Yazici {}
 
 /// DLL programin yaninda, model `modeller` klasorunde (ya da AJAN_WHISPER_MODEL).
 pub fn bul() -> Option<(PathBuf, PathBuf)> {
+    bul_tercihli(None)
+}
+
+/// `bul`; `tercih` adli model dosyasi kuruluysa o secilir.
+pub fn bul_tercihli(tercih: Option<&str>) -> Option<(PathBuf, PathBuf)> {
     let exe = std::env::current_exe().ok()?;
     let yer = exe.parent()?;
     let dll = [yer.join(DLL), yer.join("../../../kurulu").join(DLL)].into_iter().find(|p| p.exists())?;
-    let model = std::env::var_os("AJAN_WHISPER_MODEL").map(PathBuf::from).into_iter().chain([
-        yer.join("modeller").join(MODEL),
-        yer.join("../modeller").join(MODEL),
-        yer.join("../../../modeller").join(MODEL),
-        yer.join("modeller").join(MODEL_YEDEK),
-        yer.join("../modeller").join(MODEL_YEDEK),
-        yer.join("../../../modeller").join(MODEL_YEDEK),
-    ]);
-    let model = model.into_iter().find(|p| p.exists())?;
+    let elle = std::env::var_os("AJAN_WHISPER_MODEL").map(PathBuf::from).filter(|p| p.exists());
+    let model = elle.or_else(|| model_sec(&model_klasorleri(yer), tercih))?;
     Some((dll, model))
+}
+
+fn model_klasorleri(yer: &Path) -> [PathBuf; 3] {
+    [yer.join("modeller"), yer.join("../modeller"), yer.join("../../../modeller")]
+}
+
+fn model_sec(klasorler: &[PathBuf], tercih: Option<&str>) -> Option<PathBuf> {
+    // Ayar dosyasindaki ad yalniz bu klasorlerden dosya secebilir.
+    let tercih = tercih.filter(|t| !t.is_empty() && !t.contains(['/', '\\', ':']));
+    tercih
+        .into_iter()
+        .chain([MODEL, MODEL_YEDEK])
+        .find_map(|ad| klasorler.iter().map(|k| k.join(ad)).find(|p| p.is_file()))
+}
+
+/// Diskte bulunan konusma modellerinin dosya adlari.
+pub fn kurulu_modeller() -> Vec<String> {
+    let exe = std::env::current_exe().ok();
+    exe.as_deref().and_then(Path::parent).map(|yer| modeller(&model_klasorleri(yer))).unwrap_or_default()
+}
+
+fn modeller(klasorler: &[PathBuf]) -> Vec<String> {
+    // Daha kucugu konusma modeli degildir (or. sessizlik algilayici) ya da yarim inmistir.
+    const EN_KUCUK: u64 = 50 << 20;
+    let mut v: Vec<String> = klasorler
+        .iter()
+        .filter_map(|k| std::fs::read_dir(k).ok())
+        .flatten()
+        .flatten()
+        .filter(|d| d.metadata().is_ok_and(|m| m.is_file() && m.len() >= EN_KUCUK))
+        .filter_map(|d| d.file_name().into_string().ok())
+        // ".en" modelleri Turkce bilmez.
+        .filter(|a| a.starts_with("ggml-") && a.ends_with(".bin") && !a.contains(".en"))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 #[cfg(not(windows))]
@@ -109,6 +185,7 @@ impl Yazici {
         let ipucu = al(s!("ajan_yaziya_ipucu")).map(|f| unsafe { std::mem::transmute::<Ham, YaziyaIpucu>(f) });
         let iptalli = al(s!("ajan_yaziya_iptalli")).map(|f| unsafe { std::mem::transmute::<Ham, YaziyaIptalli>(f) });
         let ders = al(s!("ajan_yaziya_ders")).map(|f| unsafe { std::mem::transmute::<Ham, Yaziya>(f) });
+        let olculu = al(s!("ajan_yaziya_olculu")).map(|f| unsafe { std::mem::transmute::<Ham, YaziyaOlculu>(f) });
         // Once GPU (CUDA) ile yuklemeyi dener; destek yoksa otomatik CPU'ya duser.
         let mut ctx = unsafe { yukle(yol.as_ptr(), 1) };
         if ctx.is_null() {
@@ -119,7 +196,7 @@ impl Yazici {
             return Err("ses modeli açılamadı".into());
         }
         let is = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)) as c_int;
-        Ok(Yazici { dll: h, ctx, yaziya, ipucu, iptalli, ders, birak, is })
+        Ok(Yazici { model: model.to_path_buf(), dll: h, ctx, yaziya, ipucu, iptalli, ders, olculu, birak, is })
     }
 
     #[cfg(not(windows))]
@@ -149,6 +226,8 @@ impl Yazici {
         let iptalli = (!ia.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, YaziyaIptalli>(ia) });
         let d = al(b"ajan_yaziya_ders\0");
         let ders = (!d.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, Yaziya>(d) });
+        let o = al(b"ajan_yaziya_olculu\0");
+        let olculu = (!o.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, YaziyaOlculu>(o) });
         // Once GPU (Metal) ile yuklemeyi dener; destek yoksa otomatik CPU'ya duser.
         let mut ctx = unsafe { yukle(yol.as_ptr(), 1) };
         if ctx.is_null() {
@@ -159,7 +238,67 @@ impl Yazici {
             return Err("ses modeli acilamadi".into());
         }
         let is = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)) as c_int;
-        Ok(Yazici { dll: h, ctx, yaziya, ipucu, iptalli, ders, birak, is })
+        Ok(Yazici { model: model.to_path_buf(), dll: h, ctx, yaziya, ipucu, iptalli, ders, olculu, birak, is })
+    }
+
+    pub fn model(&self) -> &Path {
+        &self.model
+    }
+
+    /// Isin sayisi secilebilir ve guven olculur mu (yeni DLL)?
+    pub fn olculur(&self) -> bool {
+        self.olculu.is_some()
+    }
+
+    /// Sesi secilen ayarla cevirir. `ipucu` None ise model ipucsuz calisir; eski DLL'de varsayilan ipucu kalir.
+    pub fn cevir(&mut self, ses: &[f32], c: &Cozme, ipucu: Option<&str>, iptal: &AtomicBool) -> Result<Cevrilen, String> {
+        let temiz;
+        let ses = if c.gurultu {
+            let mut v = ses.to_vec();
+            gurultu_temizle(&mut v);
+            temiz = v;
+            &temiz[..]
+        } else {
+            ses
+        };
+        match self.olculu {
+            Some(f) => self.olculu_cevir(f, ses, c, c"tr", ipucu, iptal),
+            None => self.eski_cevir(ses, c.normalize, ipucu, iptal).map(|metin| Cevrilen { metin, sozler: Vec::new() }),
+        }
+    }
+
+    fn olculu_cevir(
+        &mut self,
+        f: YaziyaOlculu,
+        ses: &[f32],
+        c: &Cozme,
+        dil: &CStr,
+        ipucu: Option<&str>,
+        iptal: &AtomicBool,
+    ) -> Result<Cevrilen, String> {
+        let ip = ipucu.and_then(ipucu_c);
+        let ip = ip.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+        let jetonlar = RefCell::new(Vec::new());
+        let mut sozler = Vec::new();
+        let metin = parcala(
+            ses,
+            c.normalize,
+            &mut |p, n, cikti, boy| {
+                if iptal.load(Ordering::SeqCst) {
+                    return -1;
+                }
+                let (mut j, mut adet) = (vec![Jeton::default(); JETON], 0);
+                let r = unsafe {
+                    let iptal = iptal.as_ptr().cast_const().cast();
+                    f(self.ctx, p, n, self.is, c.isin.into(), dil.as_ptr(), ip, iptal, cikti, boy, j.as_mut_ptr(), JETON as c_int, &mut adet)
+                };
+                j.truncate(adet.max(0) as usize);
+                jetonlar.replace(j);
+                r
+            },
+            &mut |ham| sozler.extend(sozlere_ayir(ham, &jetonlar.borrow())),
+        )?;
+        Ok(Cevrilen { metin, sozler })
     }
 
     /// 16 kHz tek kanal ses. Bos metin: anlasilir konusma yok.
@@ -180,18 +319,14 @@ impl Yazici {
 
     /// `yaziya_ipucu`; `iptal` true olunca en kisa surede hata ile doner.
     pub fn yaziya_iptalli(&mut self, ses: &[f32], ipucu: Option<&str>, iptal: &AtomicBool) -> Result<String, String> {
-        let ipucu_c = ipucu.and_then(|s| {
-            let temiz = if s.contains('\0') { s.replace('\0', "") } else { s.to_string() };
-            let t = temiz.trim();
-            if t.is_empty() {
-                None
-            } else {
-                CString::new(t).ok()
-            }
-        });
-        let ip = ipucu_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+        self.eski_cevir(ses, true, ipucu, iptal)
+    }
+
+    fn eski_cevir(&mut self, ses: &[f32], normalize: bool, ipucu: Option<&str>, iptal: &AtomicBool) -> Result<String, String> {
+        let ip = ipucu.and_then(ipucu_c);
+        let ip = ip.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
         let (ctx, is) = (self.ctx, self.is);
-        parcala_ve_cevir(ses, &mut |p, n, c, boy| {
+        parcala(ses, normalize, &mut |p, n, c, boy| {
             if iptal.load(Ordering::SeqCst) {
                 return -1;
             }
@@ -201,26 +336,66 @@ impl Yazici {
                 (None, Some(f)) => unsafe { f(ctx, p, n, is, ip, c, boy) },
                 (None, None) => unsafe { (self.yaziya)(ctx, p, n, is, c, boy) },
             }
-        })
+        }, &mut |_| {})
     }
 
     /// Ders/video sesi: dili sesten bulur, komut sozlugune yatkin degildir.
-    pub fn ders_yaziya(&mut self, ses: &[f32]) -> Result<String, String> {
+    pub fn ders_yaziya(&mut self, ses: &[f32], isin: u8) -> Result<String, String> {
+        if let Some(f) = self.olculu {
+            let c = Cozme { isin, ..Cozme::default() };
+            return self.olculu_cevir(f, ses, &c, c"auto", None, &AtomicBool::new(false)).map(|c| c.metin);
+        }
         let (f, ctx, is) = (self.ders.unwrap_or(self.yaziya), self.ctx, self.is);
-        parcala_ve_cevir(ses, &mut |p, n, c, boy| unsafe { f(ctx, p, n, is, c, boy) })
+        parcala(ses, true, &mut |p, n, c, boy| unsafe { f(ctx, p, n, is, c, boy) }, &mut |_| {})
     }
+}
+
+fn ipucu_c(s: &str) -> Option<CString> {
+    let temiz = s.replace('\0', "");
+    CString::new(temiz.trim()).ok().filter(|c| !c.is_empty())
+}
+
+/// Belirtecleri boslukla ayrilan sozcuklere toplar; sozcugun guveni en zayif belirtecininkidir. Noktalama
+/// belirtecleri sayilmaz: dogru cumlede de nokta mi virgul mu belli olmaz.
+fn sozlere_ayir(ham: &[u8], jetonlar: &[Jeton]) -> Vec<(String, f32)> {
+    let mut v = Vec::new();
+    if jetonlar.is_empty() {
+        return v;
+    }
+    let mut bas = 0;
+    for soz in ham.split(|b| b.is_ascii_whitespace()) {
+        let son = bas + soz.len();
+        let (mut j_bas, mut p) = (0, 1.0f32);
+        for j in jetonlar {
+            let j_son = (j.son.max(0) as usize).min(ham.len());
+            let kesisim = ham.get(j_bas.max(bas)..j_son.min(son)).unwrap_or_default();
+            if kesisim.iter().any(|b| b.is_ascii_alphanumeric() || *b >= 0x80) {
+                p = p.min(j.p);
+            }
+            j_bas = j_son;
+        }
+        if soz.iter().any(|b| b.is_ascii_alphanumeric() || *b >= 0x80) {
+            v.push((String::from_utf8_lossy(soz).into_owned(), p.clamp(0.0, 1.0)));
+        }
+        bas = son + 1;
+    }
+    v
 }
 
 /// Tek DLL cagrisi: (ses, ornek sayisi, cikti, sigar) -> yazilan bayt ya da eksi deger.
 type Cagri<'a> = &'a mut dyn FnMut(*const f32, c_int, *mut c_char, c_int) -> c_int;
 
-fn parcala_ve_cevir(ses: &[f32], cagri: Cagri) -> Result<String, String> {
+/// `kabul`: metne katilan her parcanin ham ciktisi.
+fn parcala(ses: &[f32], normalize: bool, cagri: Cagri, kabul: &mut dyn FnMut(&[u8])) -> Result<String, String> {
     // 450 ms'den kisa tikirti/nefes klipleri Whisper'a gonderilmez (uydurma onlenir).
     if ses.len() < HZ * 45 / 100 {
         return Ok(String::new());
     }
     let mut ses = ses.to_vec();
-    ses_dengele(&mut ses);
+    if normalize {
+        normalize_et(&mut ses);
+        ses_dengele(&mut ses);
+    }
     let bolum = bolumler(&ses);
     // Bastan sona sessiz parca (basili tutarken dusunme arasi) cevrilmez: model ona metin uydurur.
     let esik = if bolum.len() > 1 { en_yuksek_duzey(&ses) * 0.03 } else { 0.0 };
@@ -252,6 +427,7 @@ fn parcala_ve_cevir(ses: &[f32], cagri: Cagri) -> Result<String, String> {
         cikti.truncate(r as usize);
         let t = temizle(&utf8_metin(&cikti));
         if !t.is_empty() {
+            kabul(&cikti);
             if !metin.is_empty() {
                 metin.push(' ');
             }
@@ -447,6 +623,10 @@ fn tekrarsiz(s: &str) -> String {
 mod tests {
     use super::*;
 
+    fn cevir(ses: &[f32], cagri: Cagri) -> Result<String, String> {
+        parcala(ses, true, cagri, &mut |_| {})
+    }
+
     /// `sn` saniye ton, ardindan `ara_ms` sessizlik.
     fn soz(sn: f32, ara_ms: usize) -> Vec<f32> {
         let mut v: Vec<f32> = (0..(sn * HZ as f32) as usize).map(|i| 0.5 * (i as f32 * 0.17).sin()).collect();
@@ -483,7 +663,7 @@ mod tests {
         ses.extend((0..10).flat_map(|_| soz(0.9, 250)));
         let mut no = 0;
         let metinler = ["Birinci ğ.", " Teşekkürler.", " İkinci parça", " üçüncü"];
-        let m = parcala_ve_cevir(&ses, &mut |p, n, c, boy| {
+        let m = cevir(&ses, &mut |p, n, c, boy| {
             let s = unsafe { std::slice::from_raw_parts(p, n as usize) };
             assert!(en_yuksek_duzey(s) > 0.1, "sessiz parca cevrildi");
             assert!(s[s.len() - HZ / 2..].iter().all(|x| *x == 0.0));
@@ -495,11 +675,11 @@ mod tests {
         })
         .unwrap();
         assert!(m.starts_with("Birinci ğ. İkinci parça"), "{m}");
-        assert_eq!(parcala_ve_cevir(&ses, &mut |_, _, _, _| -1), Err("konuşma yazıya çevrilemedi".into()));
+        assert_eq!(cevir(&ses, &mut |_, _, _, _| -1), Err("konuşma yazıya çevrilemedi".into()));
         // Ikinci parca bir kez duserse yeniden denenir; hep duserse cevrilen kisim kaybolmaz.
         for (kalici, bekle) in [(false, "Ok"), (true, "Err")] {
             let mut n = 0;
-            let r = parcala_ve_cevir(&ses, &mut |_, _, c, _| {
+            let r = cevir(&ses, &mut |_, _, c, _| {
                 n += 1;
                 if n == 2 || kalici && n > 2 {
                     return -1;
@@ -510,7 +690,56 @@ mod tests {
             assert!(format!("{r:?}").starts_with(bekle), "{r:?}");
             assert!(format!("{r:?}").contains("Ilk."), "{r:?}");
         }
-        assert_eq!(parcala_ve_cevir(&[0.1; 4000], &mut |_, _, _, _| unreachable!()), Ok(String::new()));
+        assert_eq!(cevir(&[0.1; 4000], &mut |_, _, _, _| unreachable!()), Ok(String::new()));
+    }
+
+    #[test]
+    fn sozcuk_guveni_en_zayif_belirtectir() {
+        // " Ş" iki belirtece bolunmus; "." ve "'" guveni dusurmez.
+        let ham = " Şu yeri aç, Ali'ye.".as_bytes();
+        let j: Vec<Jeton> = [(2, 0.9), (4, 0.7), (9, 0.95), (13, 0.4), (14, 0.1), (18, 0.8), (19, 0.2), (21, 0.6), (22, 0.05)]
+            .map(|(son, p)| Jeton { son, p })
+            .into();
+        let v = sozlere_ayir(ham, &j);
+        assert_eq!(v, [("Şu".into(), 0.7), ("yeri".into(), 0.95), ("aç,".into(), 0.4), ("Ali'ye.".into(), 0.6)]);
+        assert!(sozlere_ayir(ham, &[]).is_empty());
+        // Yarim kalan belirtec listesi sozcuk dusurmez.
+        assert_eq!(sozlere_ayir(ham, &j[..3]).len(), 4);
+    }
+
+    #[test]
+    fn uydurma_parcanin_sozcugu_katilmaz_ses_ham_kalabilir() {
+        let ses: Vec<f32> = (0..40).flat_map(|_| soz(0.9, 250)).map(|x| x * 0.1).collect();
+        let (mut no, mut gelen, mut tepeler) = (0, Vec::new(), Vec::new());
+        let m = parcala(&ses, false, &mut |p, n, c, _| {
+            tepeler.push(tepe(unsafe { std::slice::from_raw_parts(p, n as usize) }));
+            let t: &[u8] = if no == 0 { b" Tamam." } else { "Teşekkürler.".as_bytes() };
+            no += 1;
+            unsafe { std::ptr::copy_nonoverlapping(t.as_ptr(), c.cast(), t.len()) };
+            t.len() as c_int
+        }, &mut |h| gelen.push(h.to_vec())).unwrap();
+        assert_eq!((m.as_str(), gelen), ("Tamam.", vec![b" Tamam.".to_vec()]));
+        assert!(no >= 2 && tepeler.iter().all(|t| *t < 0.06), "{tepeler:?}");
+    }
+
+    #[test]
+    fn model_tercihi_yalniz_kurulu_dosyadan() {
+        let k = std::env::temp_dir().join(format!("ajan-model-{}", std::process::id()));
+        std::fs::create_dir_all(&k).unwrap();
+        let buyuk = |ad: &str, mb: u64| std::fs::File::create(k.join(ad)).unwrap().set_len(mb << 20).unwrap();
+        for (ad, mb) in [(MODEL, 60), (MODEL_YEDEK, 60), ("ggml-silero.bin", 1), ("ggml-small.en.bin", 60), ("not.txt", 60)] {
+            buyuk(ad, mb);
+        }
+        let kl = [k.join("yok"), k.clone()];
+        assert_eq!(modeller(&kl), [MODEL_YEDEK, MODEL]);
+        assert_eq!(model_sec(&kl, None), Some(k.join(MODEL)));
+        assert_eq!(model_sec(&kl, Some(MODEL_YEDEK)), Some(k.join(MODEL_YEDEK)));
+        for kotu in ["", "ggml-yok.bin", "../x.bin", "C:\\x.bin", "a/b.bin"] {
+            assert_eq!(model_sec(&kl, Some(kotu)), Some(k.join(MODEL)), "{kotu}");
+        }
+        std::fs::remove_file(k.join(MODEL)).unwrap();
+        assert_eq!(model_sec(&kl, Some(MODEL)), Some(k.join(MODEL_YEDEK)));
+        std::fs::remove_dir_all(&k).unwrap();
     }
 
     #[test]

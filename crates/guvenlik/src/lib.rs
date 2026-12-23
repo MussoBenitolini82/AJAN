@@ -276,6 +276,11 @@ pub fn is_banking_or_checkout(w: &WindowInfo) -> bool {
     is_banking_or_checkout_window(w)
 }
 
+/// Enter'in gonderdigi sohbet, e-posta ya da yapay zeka penceresi mi?
+pub fn is_messaging(w: &WindowInfo) -> bool {
+    is_messaging_window(w) || is_chat_or_mail_window(w)
+}
+
 /// Bilinen sohbet ve e-posta sitesinin adi. Alan adinin icinde gecen sozcuk yetmez: "whatsapp.kotu.com" degildir.
 pub fn messaging_host(host: &str) -> Option<&'static str> {
     const SITELER: &[(&str, &str)] = &[

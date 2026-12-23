@@ -84,6 +84,8 @@ pub(super) enum Arg<'a> {
     /// Cikis parametresi.
     Cikis(&'a mut f64),
     CikisT(&'a mut i32),
+    CikisM(&'a mut i16),
+    CikisY(&'a mut BSTR),
 }
 
 impl Arg<'_> {
@@ -99,6 +101,8 @@ impl Arg<'_> {
             Arg::Bos => VARIANT::default(),
             Arg::Cikis(d) => ham(VT_BYREF | VT_R8, d as *mut f64 as u64),
             Arg::CikisT(t) => ham(VT_BYREF | VT_I4, t as *mut i32 as u64),
+            Arg::CikisM(b) => ham(VT_BYREF | VT_BOOL, b as *mut i16 as u64),
+            Arg::CikisY(y) => ham(VT_BYREF | VT_BSTR, y as *mut BSTR as u64),
         }
     }
 }

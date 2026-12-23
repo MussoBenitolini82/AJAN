@@ -37,8 +37,9 @@ pub struct Kulak<'a> {
 pub const TEK: Kulak<'static> = Kulak {
     dinle: &|ayar, iptal| ses::kayit::dinle(ayar, iptal),
     cevir: &|pcm| {
-        let (dll, model) = ses::yazi::bul().ok_or("Ses tanıma modeli bulunamadı.")?;
-        ses::yazi::Yazici::yukle(&dll, &model)?.yaziya(pcm)
+        let ayar = crate::ses_ayar::secili();
+        let mut yer = None;
+        ayar.cevir(ayar.hazirla(&mut yer)?, pcm, &std::sync::atomic::AtomicBool::new(false)).map(crate::ses_ayar::duyuldu)
     },
 };
 
@@ -66,7 +67,7 @@ pub fn kaydet_sesli_not(
     if iptal() {
         return Err("Sesli not iptal edildi.".into());
     }
-    if ses::yazi::bul().is_none() {
+    if crate::ses_ayar::secili().bul().is_none() {
         return Err("Ses tanıma modeli (ajan_ses.dll / Whisper) bulunamadı.".into());
     }
 

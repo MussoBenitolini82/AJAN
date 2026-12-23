@@ -140,6 +140,19 @@ fn depo() -> &'static Mutex<PanoDeposu> {
     DEPO.get_or_init(|| Mutex::new(PanoDeposu::yeni(varsayilan_dosya_yolu())))
 }
 
+static KAYDETME: AtomicBool = AtomicBool::new(false);
+pub(crate) struct Kaydetme;
+impl Drop for Kaydetme {
+    fn drop(&mut self) {
+        KAYDETME.store(false, Ordering::SeqCst);
+    }
+}
+/// Dönen değer yaşadıkça panoya düşen metin geçmişe alınmaz (dikte denetimi).
+pub(crate) fn kaydetme() -> Kaydetme {
+    KAYDETME.store(true, Ordering::SeqCst);
+    Kaydetme
+}
+
 /// Arka planda Windows pano değişikliklerini izleyen servis.
 /// `Drop` edildiğinde iş parçacığını temiz biçimde durdurur.
 pub struct PanoIzleyici {
@@ -167,7 +180,7 @@ impl PanoIzleyici {
                     let yeni_sira = pano_sira_no();
                     if yeni_sira != son_sira {
                         son_sira = yeni_sira;
-                        if !crate::kilit::arka_plan_gorevlisi() {
+                        if KAYDETME.load(Ordering::SeqCst) || !crate::kilit::arka_plan_gorevlisi() {
                             continue;
                         }
                         if let Some(metin) = pano_metin_oku() {

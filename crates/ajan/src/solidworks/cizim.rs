@@ -3,10 +3,11 @@
 //! COM ayri bir is parcaciginda (MTA) kosar: SolidWorks bir pencerede takilirsa cagiran beklemez,
 //! geride kalan parcacik cagri dondugunde kendi belgesini kapatip ayari geri yukler.
 
-use super::com::Arg::{self, Bos, Cikis, CikisT, Yok, M, S, T, Y};
+use super::adim::{Adim, Arac, BelgeTuru, Duzlem};
+use super::com::Arg::{self, Bos, Cikis, CikisM, CikisT, CikisY, Yok, M, S, T, Y};
 use super::com::{Com, Nesne};
 use super::parca::{beklenen, Delik, Govde, Hangi, KenarTip, Kenar, Parca, Yer};
-use super::{farklar, Kimlik, Sonuc, Surucu, IPTAL};
+use super::{farklar, Kimlik, Sonuc, Surucu, HANGI_DUZLEM, IPTAL};
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,9 +20,11 @@ const ACILIS_SURE: Duration = Duration::from_secs(120);
 /// Bu kadar suredir haber gelmiyorsa SolidWorks bir pencerede takilmistir.
 const SESSIZLIK: Duration = Duration::from_secs(125);
 const IPTAL_BEKLE: Duration = Duration::from_secs(15);
+/// Acik SolidWorks'te tek adim (duzlem sec, eskiz ac) bundan uzun surmez.
+const ADIM_SURE: Duration = Duration::from_secs(8);
+const ARAC_SURE: Duration = Duration::from_secs(4);
 
 const INPUT_DIM_VAL: i32 = 10; // swInputDimValOnCreate
-const PARCA_SABLONU: i32 = 8; // swDefaultTemplatePart
 const SABLON_KLASORLERI: i32 = 6; // swFileLocationsDocumentTemplates
 const TAM_TANIMLI: f64 = 3.0; // swFullyConstrained
 /// mm
@@ -57,22 +60,29 @@ pub(super) struct SolidWorks;
 impl Surucu for SolidWorks {
     fn cizdir(&self, p: &Parca, eski: Option<&Kimlik>, iptal: &dyn Fn() -> bool, durum: &dyn Fn(&str)) -> Result<Sonuc, String> {
         let (p, eski) = (p.clone(), eski.cloned());
-        yurut(iptal, durum, move |dur, gonder| calis(&p, eski.as_ref(), dur, gonder))
+        yurut(SESSIZLIK, iptal, durum, move |dur, gonder| calis(&p, eski.as_ref(), dur, gonder))
     }
 
     fn kapat(&self, k: &Kimlik, iptal: &dyn Fn() -> bool) -> Result<bool, String> {
         let k = k.clone();
-        yurut(iptal, &|_| {}, move |_, _| Ok(Nesne::etkin(PROGID)?.is_some_and(|app| dokunulmamisi_kapat(&app, &k))))
+        yurut(SESSIZLIK, iptal, &|_| {}, move |_, _| Ok(Nesne::etkin(PROGID)?.is_some_and(|app| dokunulmamisi_kapat(&app, &k))))
     }
 
     fn kaydet(&self, k: &Kimlik, yol: &Path, iptal: &dyn Fn() -> bool) -> Result<Kimlik, String> {
         let (k, yol) = (k.clone(), yol.to_path_buf());
-        yurut(iptal, &|_| {}, move |_, _| disa_yaz(&k, &yol))
+        yurut(SESSIZLIK, iptal, &|_| {}, move |_, _| disa_yaz(&k, &yol))
+    }
+
+    fn adim(&self, a: Adim, iptal: &dyn Fn() -> bool, durum: &dyn Fn(&str)) -> Result<String, String> {
+        // Yeni belge SolidWorks'u de baslatabilir.
+        let sure = if matches!(a, Adim::Yeni(_)) { SESSIZLIK } else { ADIM_SURE };
+        yurut(sure, iptal, durum, move |dur, gonder| adim_at(a, dur, gonder))
     }
 }
 
-/// `is`i COM'lu ayri is parcaciginda kosar.
+/// `is`i COM'lu ayri is parcaciginda kosar; `sessizlik` boyunca haber gelmezse beklemeyi birakir.
 fn yurut<T: Send + 'static>(
+    sessizlik: Duration,
     iptal: &dyn Fn() -> bool,
     durum: &dyn Fn(&str),
     is: impl FnOnce(&AtomicBool, &Sender<Haber>) -> Result<T, String> + Send + 'static,
@@ -113,7 +123,7 @@ fn yurut<T: Send + 'static>(
         if iptal_ani.is_some_and(|a| a.elapsed() > IPTAL_BEKLE) {
             return Err(format!("{IPTAL} SolidWorks yanıt vermediği için yarım parça açık kalmış olabilir."));
         }
-        if son.elapsed() > SESSIZLIK {
+        if son.elapsed() > sessizlik {
             dur.store(true, Ordering::Relaxed);
             return Err("SolidWorks yanıt vermiyor. Lisans, giriş ya da başka bir iletişim penceresi açık olabilir; \
                         ona bakıp yeniden dene."
@@ -144,6 +154,10 @@ fn calis(p: &Parca, eski: Option<&Kimlik>, dur: &AtomicBool, gonder: &Sender<Hab
             if farklar(&beklenen(p), &s).is_empty() {
                 // Zaten acik olmayan belge icin bir sey soylenmez.
                 s.eski_kapandi = eski.filter(|k| !matches!(bul(&app, k), Ok(None))).map(|k| dokunulmamisi_kapat(&app, k));
+                // Belge kapaninca SolidWorks one kullanicinin baska belgesini getirebilir.
+                if s.eski_kapandi == Some(true) {
+                    let _ = belge.one_al();
+                }
             }
             Ok(s)
         }
@@ -154,6 +168,109 @@ fn calis(p: &Parca, eski: Option<&Kimlik>, dur: &AtomicBool, gonder: &Sender<Hab
             Err(_) => Err(format!("{e} Yarım kalan \"{}\" kapatılamadı; kaydedilmedi.", belge.baslik)),
         },
     }
+}
+
+/// Kullanicinin etkin belgesinde tek adim. Yeni belge disinda SolidWorks baslatilmaz: calisacak belge olmazdi.
+fn adim_at(a: Adim, dur: &AtomicBool, gonder: &Sender<Haber>) -> Result<String, String> {
+    if !matches!(a, Adim::Yeni(_)) && Nesne::etkin(PROGID)?.is_none() {
+        return Err("SolidWorks açık değil. “SolidWorks'te yeni parça aç” dersen açarım.".into());
+    }
+    let app = baglan(dur, gonder)?;
+    if let Adim::Yeni(t) = a {
+        let ad = ["parça", "montaj", "teknik resim"][t as usize];
+        return Ok(format!("Yeni {ad} açıldı: \"{}\".", yeni_belge(&app, t)?.1));
+    }
+    let doc = app.nesne_varsa("ActiveDoc", vec![])?.ok_or("SolidWorks'te açık belge yok. Önce “yeni parça aç” de.")?;
+    let resim = doc.sayi("GetType", vec![])? == 3.0;
+    let eskiz = doc.nesne("SketchManager", vec![])?;
+    let etkin = || eskiz.nesne_varsa("ActiveSketch", vec![]);
+    let duzlem_sec = |d: Duzlem| {
+        if resim {
+            return Err("Teknik resimde ana düzlem yok; parça ya da montaj belgesine geç.".to_string());
+        }
+        sec(&duzlemler(&doc)?[d as usize], false, 0)
+    };
+    match a {
+        Adim::Yeni(_) => {}
+        Adim::Duzlem(d) => duzlem_sec(d)?,
+        Adim::Eskiz(d) => {
+            // InsertSketch acik eskizi kapatir.
+            if etkin()?.is_some() {
+                return Err("Zaten açık bir eskiz var; önce “sketch'i bitir” de.".into());
+            }
+            match d {
+                Some(d) => duzlem_sec(d)?,
+                None if resim => return Err("Teknik resimde eskiz açmaya gerek yok; doğrudan çizim aracını seç.".into()),
+                None if doc.nesne("SelectionManager", vec![])?.sayi("GetSelectedObjectCount2", vec![T(-1)])? == 0.0 => {
+                    return Err(HANGI_DUZLEM.into());
+                }
+                None => {}
+            }
+            eskiz.cagir("InsertSketch", vec![M(true)])?;
+            if etkin()?.is_none() {
+                return Err("SolidWorks burada eskiz açamadı; bir düzlem ya da düz yüzey seçili olmalı.".into());
+            }
+        }
+        Adim::Arac(a) => {
+            if !resim && etkin()?.is_none() {
+                return Err("Önce eskiz açılmalı. Ör. “ön düzlemde sketch aç”.".into());
+            }
+            dur_mu(dur)?;
+            arac_sec(&app, arac_komutu(a))?;
+        }
+        Adim::Bitir => {
+            let Some(e) = etkin()? else { return Err("Açık eskiz yok.".into()) };
+            let komut = if e.mantik("Is3D", vec![])? { "Insert3DSketch" } else { "InsertSketch" };
+            eskiz.cagir(komut, vec![M(true)])?;
+            if etkin()?.is_some() {
+                return Err("SolidWorks eskizi kapatmadı; açık bir komut varsa bitirip yeniden dene.".into());
+            }
+        }
+    }
+    Ok(match a {
+        Adim::Eskiz(Some(d)) => format!("{} düzlemde eskiz açıldı.", d.ad()),
+        Adim::Duzlem(d) => format!("{} düzlem seçildi.", d.ad()),
+        Adim::Arac(a) => format!("{} aracı seçildi.", ["Çizgi", "Daire", "Dikdörtgen", "3 noktalı yay"][a as usize]),
+        Adim::Bitir => "Eskiz bitirildi.".into(),
+        _ => "Eskiz açıldı.".into(),
+    })
+}
+
+/// Ekranda etkin olan komutun numarasi.
+fn etkin_komut(app: &Nesne) -> Result<Option<i32>, String> {
+    let (mut no, mut baslik, mut etkin) = (0, Default::default(), 0);
+    app.cagir("GetRunningCommandInfo", vec![CikisT(&mut no), CikisY(&mut baslik), CikisM(&mut etkin)])?;
+    Ok((etkin != 0).then_some(no))
+}
+
+/// RunCommand bir denemede hic donmedi: ayri is parcaciginda calisir, sonuc etkin komuttan okunur.
+fn arac_sec(app: &Nesne, no: i32) -> Is {
+    // Etkin arac yeniden calistirilirsa kapanir.
+    if etkin_komut(app)? == Some(no) {
+        return Ok(());
+    }
+    std::thread::Builder::new()
+        .name("solidworks-arac".into())
+        .spawn(move || {
+            let _ = Com::ac().and_then(|_com| match Nesne::etkin(PROGID)? {
+                Some(app) => app.mantik("RunCommand", vec![T(no), Y("")]),
+                None => Ok(false),
+            });
+        })
+        .map_err(|e| format!("Araç seçilemedi: {e}"))?;
+    let bas = Instant::now();
+    while bas.elapsed() < ARAC_SURE {
+        std::thread::sleep(Duration::from_millis(100));
+        if etkin_komut(app)? == Some(no) {
+            return Ok(());
+        }
+    }
+    Err("SolidWorks aracı seçemedi; açık bir komut varsa bitirip yeniden dene.".into())
+}
+
+/// swCommands_e: Line, Circle, Rectangle, 3PointArc.
+fn arac_komutu(a: Arac) -> i32 {
+    [43, 46, 79, 80][a as usize]
 }
 
 /// Belgenin icerik izi: kullanici bir sey degistirdiyse tutmaz. Okunamayan alan hatadir; iz yoksa belge kapatilmaz.
@@ -349,15 +466,7 @@ struct Belge<'a> {
 
 impl<'a> Belge<'a> {
     fn yeni(app: &'a Nesne) -> Result<Self, String> {
-        let sablon = sablon_bul(app)?;
-        let doc = app
-            .nesne_varsa("NewDocument", vec![Y(&sablon.to_string_lossy()), T(0), S(0.0), S(0.0)])?
-            .ok_or("SolidWorks yeni parça açamadı.")?;
-        let baslik = doc.metin("GetTitle", vec![])?;
-        // Kaydedilmis bir belge asla bizim degildir.
-        if baslik.is_empty() || !doc.metin("GetPathName", vec![])?.is_empty() {
-            return Err("SolidWorks yeni parça belgesi vermedi.".into());
-        }
+        let (doc, baslik) = yeni_belge(app, BelgeTuru::Parca)?;
         Ok(Self { app, doc, baslik })
     }
 
@@ -386,25 +495,40 @@ impl<'a> Belge<'a> {
     }
 }
 
-fn sablonlar(k: &Path, derin: usize) -> Vec<PathBuf> {
+fn yeni_belge(app: &Nesne, tur: BelgeTuru) -> Result<(Nesne, String), String> {
+    let sablon = sablon_bul(app, tur)?;
+    let doc = app
+        .nesne_varsa("NewDocument", vec![Y(&sablon.to_string_lossy()), T(0), S(0.0), S(0.0)])?
+        .ok_or("SolidWorks yeni belge açamadı.")?;
+    let baslik = doc.metin("GetTitle", vec![])?;
+    // Kaydedilmis bir belge asla bizim degildir.
+    if baslik.is_empty() || !doc.metin("GetPathName", vec![])?.is_empty() {
+        return Err("SolidWorks yeni belge vermedi.".into());
+    }
+    Ok((doc, baslik))
+}
+
+fn sablonlar(k: &Path, derin: usize, uzanti: &str) -> Vec<PathBuf> {
     let (mut dosya, mut alt) = (vec![], vec![]);
     for g in std::fs::read_dir(k).into_iter().flatten().flatten() {
         let y = g.path();
         if y.is_dir() {
             alt.push(y);
-        } else if y.extension().is_some_and(|u| u.eq_ignore_ascii_case("prtdot")) {
+        } else if y.extension().is_some_and(|u| u.eq_ignore_ascii_case(uzanti)) {
             dosya.push(y);
         }
     }
     dosya.sort();
     if derin > 0 {
-        dosya.extend(alt.iter().flat_map(|a| sablonlar(a, derin - 1)));
+        dosya.extend(alt.iter().flat_map(|a| sablonlar(a, derin - 1, uzanti)));
     }
     dosya
 }
 
-fn sablon_bul(app: &Nesne) -> Result<PathBuf, String> {
-    let varsayilan = PathBuf::from(app.metin("GetUserPreferenceStringValue", vec![T(PARCA_SABLONU)])?);
+fn sablon_bul(app: &Nesne, tur: BelgeTuru) -> Result<PathBuf, String> {
+    // swDefaultTemplatePart, swDefaultTemplateAssembly, swDefaultTemplateDrawing
+    let (ayar, uzanti, ad) = [(8, "prtdot", "parça"), (9, "asmdot", "montaj"), (10, "drwdot", "teknik resim")][tur as usize];
+    let varsayilan = PathBuf::from(app.metin("GetUserPreferenceStringValue", vec![T(ayar)])?);
     if varsayilan.is_file() {
         return Ok(varsayilan);
     }
@@ -413,10 +537,10 @@ fn sablon_bul(app: &Nesne) -> Result<PathBuf, String> {
     klasorler
         .split(';')
         .filter(|k| !k.trim().is_empty())
-        .map(|k| sablonlar(Path::new(k.trim()), 1))
-        .chain(std::iter::once_with(|| sablonlar(&kok, 2)))
+        .map(|k| sablonlar(Path::new(k.trim()), 1, uzanti))
+        .chain(std::iter::once_with(|| sablonlar(&kok, 2, uzanti)))
         .find_map(|s| s.into_iter().next())
-        .ok_or_else(|| "SolidWorks parça şablonu bulunamadı; Seçenekler > Varsayılan Şablonlar'dan bir tane seç.".into())
+        .ok_or_else(|| format!("SolidWorks {ad} şablonu bulunamadı; Seçenekler > Varsayılan Şablonlar'dan bir tane seç."))
 }
 
 struct Moduller {
@@ -459,6 +583,22 @@ fn sec(n: &Nesne, ekle: bool, isaret: i32) -> Is {
 /// Ozellik: cekme/kesme girdisi. None: boydan.
 fn uc_kosul(derin: Option<f64>) -> (i32, f64) {
     derin.map_or((1, 0.0), |d| (0, d))
+}
+
+/// Agacta en ustteki uc duzlem: on, ust, sag. Ad dile bagli, tur degil.
+fn duzlemler(doc: &Nesne) -> Result<Vec<Nesne>, String> {
+    let mut o = vec![];
+    let mut f = doc.nesne_varsa("FirstFeature", vec![])?;
+    while let Some(n) = f {
+        f = n.nesne_varsa("GetNextFeature", vec![])?;
+        if n.metin("GetTypeName2", vec![])? == "RefPlane" {
+            o.push(n);
+            if o.len() == 3 {
+                return Ok(o);
+            }
+        }
+    }
+    Err("Belgede ana düzlemler bulunamadı.".into())
 }
 
 impl Cizici<'_> {
@@ -512,22 +652,6 @@ impl Cizici<'_> {
         Ok(s)
     }
 
-    /// Agacta en ustteki uc duzlem: on, ust, sag. Ad dile bagli, tur degil.
-    fn duzlemler(&self) -> Result<Vec<Nesne>, String> {
-        let mut o = vec![];
-        let mut f = self.doc().nesne_varsa("FirstFeature", vec![])?;
-        while let Some(n) = f {
-            f = n.nesne_varsa("GetNextFeature", vec![])?;
-            if n.metin("GetTypeName2", vec![])? == "RefPlane" {
-                o.push(n);
-                if o.len() == 3 {
-                    return Ok(o);
-                }
-            }
-        }
-        Err("Parça şablonunda ana düzlemler bulunamadı.".into())
-    }
-
     fn son_ozellik(&self) -> Result<Nesne, String> {
         self.doc().nesne("FeatureByPositionReverse", vec![T(0)])
     }
@@ -537,7 +661,7 @@ impl Cizici<'_> {
         self.doc().cagir("ClearSelection2", vec![M(true)])?;
         match yuz {
             Some(y) => sec(y, false, 0)?,
-            None => sec(&self.duzlemler()?[0], false, 0)?,
+            None => sec(&duzlemler(self.doc())?[0], false, 0)?,
         }
         self.m.eskiz.cagir("InsertSketch", vec![M(true)])?;
         let etkin = self.m.eskiz.nesne("ActiveSketch", vec![]).map_err(|_| "SolidWorks eskiz açamadı.".to_string())?;
@@ -767,7 +891,7 @@ impl Cizici<'_> {
                 self.cap_olcusu(&c, merkezler[0], d.cap)
             })?;
             let kesme = self.kes(&e, d.kor())?;
-            let duz = self.duzlemler()?;
+            let duz = duzlemler(self.doc())?;
             self.doc().cagir("ClearSelection2", vec![M(true)])?;
             sec(&duz[1], false, 0)?;
             sec(&duz[2], true, 0)?;
@@ -1021,6 +1145,23 @@ mod testler {
     ];
 
     /// Gercek SolidWorks ister: `cargo test ... gercek_cizimler -- --ignored --nocapture`.
+    /// SolidWorks'e gitmez: takilan cagri kullaniciyi suresinden cok bekletmez.
+    #[test]
+    fn takilan_adim_kisa_surede_birakilir() {
+        let bas = Instant::now();
+        let r = yurut(Duration::from_millis(300), &|| false, &|_| {}, |_, _| {
+            std::thread::sleep(Duration::from_millis(1500));
+            Ok(())
+        });
+        assert!(r.unwrap_err().contains("yanıt vermiyor") && bas.elapsed() < Duration::from_millis(1200));
+        // Geride kalan cagri bitmeden ikincisi baslamaz.
+        assert!(yurut(ADIM_SURE, &|| false, &|_| {}, |_, _| Ok(())).unwrap_err().contains("sürüyor"));
+        while SURUYOR.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(yurut(ADIM_SURE, &|| false, &|_| {}, |_, _| Ok(7)), Ok(7));
+    }
+
     /// CIZ_NO: yalniz o parcalar (virgullu), CIZ_RESIM: SaveBMP klasoru.
     #[test]
     #[ignore = "SolidWorks acar ve yeni belgelerde cizer"]
@@ -1081,19 +1222,25 @@ mod testler {
         let bizim = Nesne::etkin(PROGID).unwrap().is_none();
         let app = baglan(&AtomicBool::new(false), &channel().0).unwrap();
         let adet = || app.sayi("GetDocumentCount", vec![]).unwrap();
+        // Kullanicinin acik baska belgesi: hic degismemeli, one de gecmemeli.
+        let baska = Belge::yeni(&app).unwrap();
+        let baska_iz = imza(&baska.doc).unwrap();
         let ilk = adet();
         let h = Mutex::new(Hafiza::bos());
         let de = |t: &str| {
             let bas = Instant::now();
             let r = ciz_ile(&h, &SolidWorks, t, &|_| panic!("model"), &|_| panic!("onay"), &|| false, &|_| {});
             println!("{t} -> {r:?} | {:.1} sn", bas.elapsed().as_secs_f32());
+            let onde = app.nesne("ActiveDoc", vec![]).unwrap().metin("GetTitle", vec![]).unwrap();
+            assert_eq!(onde, kilit(&h).belge.baslik, "{t}: çizilen parça önde değil");
             r.unwrap()
         };
         de("100'e 60, 10 kalınlıkta plaka");
         // Hangi alan okunamiyorsa burada gorunur.
         println!("imza {:?}", imza(&app.nesne("ActiveDoc", vec![]).unwrap()).unwrap());
         assert!(kilit(&h).belge.surec != 0 && kilit(&h).belge.imza.is_some());
-        for t in ["ortasına 8'lik delik aç", "köşelere 6 mm delik, kenardan 10", "üst kenarlara 1 pah", "delikleri 7 yap", "geri al"] {
+        for t in ["ortasına 8'lik delik aç", "köşelere 6 mm delik, kenardan 10", "üst kenarlara 1 pah",
+            "delikleri 7 yap ve kalınlığını 11 yap, köşeleri 5 yuvarla", "geri al"] {
             assert!(!de(t).contains("açık bıraktım"), "{t}");
             assert_eq!(adet(), ilk + 1.0, "{t}");
         }
@@ -1113,6 +1260,8 @@ mod testler {
         assert!(!de("kalınlığını 12 yap").contains("açık bıraktım"));
         let doc = app.nesne("ActiveDoc", vec![]).unwrap();
         doc.nesne("SketchManager", vec![]).unwrap().cagir("Insert3DSketch", vec![M(true)]).unwrap();
+        println!("degisen {:?}", imza(&doc));
+        assert_ne!(imza(&doc).ok(), kilit(&h).belge.imza, "3B eskiz eklenmedi");
         let degisen = Belge { app: &app, baslik: kilit(&h).belge.baslik.clone(), doc };
         assert!(de("kalınlığını 14 yap").contains("açık bıraktım"));
         assert_eq!(adet(), ilk + 2.0);
@@ -1127,7 +1276,91 @@ mod testler {
         let son = kilit(&h).belge.clone();
         assert!(dokunulmamisi_kapat(&app, &son));
         assert_eq!(adet(), ilk);
+        assert_eq!(imza(&baska.doc).unwrap(), baska_iz);
+        baska.kapat().unwrap();
         std::fs::remove_dir_all(&klasor).unwrap();
+        if bizim {
+            app.cagir("ExitApp", vec![]).unwrap();
+        }
+    }
+
+    /// Temel adimlar: yeni belgeler, duzlem, eskiz, araclar. Yalniz bu testin actigi belgeler kapatilir.
+    #[test]
+    #[ignore = "SolidWorks acar, yeni belgelerde eskiz acar"]
+    fn gercek_temel_adimlar() {
+        let _com = Com::ac().unwrap();
+        let bizim = Nesne::etkin(PROGID).unwrap().is_none();
+        let yap = |m: &str| {
+            let (a, _) = super::super::adim::coz(m).unwrap_or_else(|| panic!("{m}"));
+            let bas = Instant::now();
+            let r = SolidWorks.adim(a, &|| false, &|_| {});
+            println!("{m} -> {r:?} | {:.2} sn", bas.elapsed().as_secs_f32());
+            r
+        };
+        if bizim {
+            assert!(yap("sketch aç").unwrap_err().contains("açık değil"));
+            assert!(Nesne::etkin(PROGID).unwrap().is_none());
+        }
+        let app = baglan(&AtomicBool::new(false), &channel().0).unwrap();
+        let adet = || app.sayi("GetDocumentCount", vec![]).unwrap();
+        let ilk = adet();
+        let etkin = |tur: f64| {
+            let doc = app.nesne("ActiveDoc", vec![]).unwrap();
+            assert_eq!(doc.sayi("GetType", vec![]).unwrap(), tur);
+            Belge { app: &app, baslik: doc.metin("GetTitle", vec![]).unwrap(), doc }
+        };
+        let eskizde = |b: &Belge| b.doc.nesne("SketchManager", vec![]).unwrap().nesne_varsa("ActiveSketch", vec![]).unwrap().is_some();
+        // Secili duzlemin agactaki adi.
+        let secili = |b: &Belge| {
+            let s = b.doc.nesne("SelectionManager", vec![]).unwrap();
+            assert_eq!(s.sayi("GetSelectedObjectCount2", vec![T(-1)]).unwrap(), 1.0);
+            s.nesne("GetSelectedObject6", vec![T(1), T(-1)]).unwrap().metin("Name", vec![]).unwrap()
+        };
+
+        yap("yeni parça aç").unwrap();
+        let parca = etkin(1.0);
+        assert!(yap("sketch'i bitir").is_err());
+        assert!(yap("çizgi aracını seç").unwrap_err().contains("eskiz"));
+        parca.doc.cagir("ClearSelection2", vec![M(true)]).unwrap();
+        assert_eq!(yap("sketch aç").unwrap_err(), HANGI_DUZLEM);
+        let adlar: Vec<String> = duzlemler(&parca.doc).unwrap().iter().map(|d| d.metin("Name", vec![]).unwrap()).collect();
+        println!("duzlemler {adlar:?}");
+        for (i, m) in ["ön düzlemi seç", "üst düzlemi seç", "sağ düzlemi seç"].into_iter().enumerate() {
+            yap(m).unwrap();
+            assert_eq!(secili(&parca), adlar[i], "{m}");
+        }
+        // Secili duzlemde acilir.
+        yap("sketch aç").unwrap();
+        assert!(eskizde(&parca));
+        assert!(yap("ön düzlemde sketch aç").unwrap_err().contains("Zaten") && eskizde(&parca));
+        for m in ["çizgi aracını seç", "line'a geç", "daire aracını seç", "dikdörtgen aracını seç", "yay aracını seç"] {
+            yap(m).unwrap();
+            let (Adim::Arac(a), _) = super::super::adim::coz(m).unwrap() else { panic!("{m}") };
+            assert_eq!(etkin_komut(&app).unwrap(), Some(arac_komutu(a)), "{m}");
+            // Secili kalir, kendiliginden kapanmaz.
+            std::thread::sleep(Duration::from_millis(1500));
+            assert_eq!(etkin_komut(&app).unwrap(), Some(arac_komutu(a)), "{m}");
+        }
+        // Arac secmek bir sey cizmez.
+        let e = parca.doc.nesne("SketchManager", vec![]).unwrap().nesne("ActiveSketch", vec![]).unwrap();
+        assert!(e.nesneler("GetSketchSegments", vec![]).unwrap().is_empty());
+        yap("sketch'i bitir").unwrap();
+        assert!(!eskizde(&parca));
+        for m in ["ön düzlemde sketch aç", "sketch'ten çık"] {
+            yap(m).unwrap();
+        }
+
+        yap("yeni montaj aç").unwrap();
+        let montaj = etkin(2.0);
+        yap("üst düzlemi seç").unwrap();
+        yap("yeni teknik resim aç").unwrap();
+        let resim = etkin(3.0);
+        assert!(yap("ön düzlemi seç").is_err());
+        assert_eq!(adet(), ilk + 3.0);
+        for b in [&resim, &montaj, &parca] {
+            b.kapat().unwrap();
+        }
+        assert_eq!(adet(), ilk);
         if bizim {
             app.cagir("ExitApp", vec![]).unwrap();
         }

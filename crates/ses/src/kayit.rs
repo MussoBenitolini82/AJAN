@@ -785,16 +785,13 @@ pub fn normalize_et(pcm: &mut [f32]) {
 }
 
 /// `dinle` ile aynıdır; kayıt sürerken dışarıdan bitirilebilir, basılı tutulabilir ve izlenebilir.
+/// Ses ham verilir: kısık sesi yükseltmek ses ayarına bağlıdır, onu `Yazici` yapar.
 pub fn dinle_denetimli(ayar: &Ayar, denetim: &Denetim) -> Result<Option<Vec<f32>>, String> {
     #[cfg(windows)]
     {
         // COM bekcisi en son birakilir: tum COM nesneleri dinle_ic icinde dusurulur.
         let _com = wasapi::Com::baslat()?;
-        let mut r = wasapi::dinle_ic(ayar, denetim)?;
-        if let Some(ref mut pcm) = r {
-            normalize_et(pcm);
-        }
-        Ok(r)
+        wasapi::dinle_ic(ayar, denetim)
     }
     #[cfg(not(windows))]
     {
@@ -850,9 +847,6 @@ pub fn dinle_denetimli(ayar: &Ayar, denetim: &Denetim) -> Result<Option<Vec<f32>
             }
             let _ = child.kill();
             let _ = child.wait();
-            if let Some(ref mut v) = sonuc {
-                normalize_et(v);
-            }
             Ok(sonuc)
         }
         #[cfg(not(target_os = "macos"))]

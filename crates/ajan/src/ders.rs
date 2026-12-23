@@ -356,11 +356,12 @@ impl Ders {
 
     /// `kok`: kasa klasoru. `durum` yalniz kopma ve kendiliginden durma gibi olaylarda cagrilir.
     pub fn baslat(&self, kok: Option<PathBuf>, ad: Option<&str>, durum: Durum) -> Result<String, String> {
-        let (dll, model) =
-            ses::yazi::bul().ok_or("Ses tanıma modeli (ajan_ses.dll / Whisper) bulunamadı.")?;
+        // Gurultu ve ipucu secimi mikrofon icindir; derse yalniz model ve isin sayisi gecer.
+        let ayar = crate::ses_ayar::secili();
+        let (dll, model) = ayar.bul().ok_or("Ses tanıma modeli (ajan_ses.dll / Whisper) bulunamadı.")?;
         let ac: CeviriciAc = Box::new(move || {
             let mut y = ses::yazi::Yazici::yukle(&dll, &model)?;
-            Ok(Box::new(move |s: &[f32]| y.ders_yaziya(s)) as Cevirici)
+            Ok(Box::new(move |s: &[f32]| y.ders_yaziya(s, ayar.isin)) as Cevirici)
         });
         self.baslat_kaynakla(kok, ad, durum, Box::new(|dur, ver| ses::sistem_sesi::dinle(dur, ver)), ac, EN_UZUN_DERS)
     }
@@ -899,7 +900,7 @@ mod testler {
         let d = Ders::yeni();
         let ac: CeviriciAc = Box::new(move || {
             let mut y = ses::yazi::Yazici::yukle(&dll, &model)?;
-            Ok(Box::new(move |s: &[f32]| y.ders_yaziya(s)) as Cevirici)
+            Ok(Box::new(move |s: &[f32]| y.ders_yaziya(s, 3)) as Cevirici)
         });
         d.baslat_kaynakla(Some(k.clone()), None, sessiz(), kaynak(s), ac, EN_UZUN_DERS).unwrap();
         let yol = kilit(&d.ic.oturum).as_ref().unwrap().yol.clone();

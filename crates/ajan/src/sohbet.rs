@@ -273,6 +273,7 @@ mod tests {
     fn kirli_cevaplar_ayrilir() {
         for m in [
             "Fareyi ya da klavyeyi kullandığın için işi bıraktım; hazır olunca yeniden iste.",
+            crate::devam::DURDUM,
             "Durduruldu.",
             "İsteğini anlayamadım.",
             "ANLAMADIM, tekrar söyler misin?",

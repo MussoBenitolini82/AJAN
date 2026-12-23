@@ -1372,6 +1372,14 @@ window.ajanState({ status: "working", dinleme: false, chat_mode: true });
 E(balon() && el("miniBubbleTxt").textContent === "Dosya açılıyor…" && !giden.length, "is yazisi kalir");
 E(el("miniLabel").textContent === "Çalışıyor…" && el("btnMiniChat").title.includes("dur"), "is surerken dinleme");
 
+// Tekrar / Atla / Bitir yalniz okutulan cumlenin altinda.
+const sa = () => document.documentElement.classList.contains("ses-ayari");
+window.ajanSay("Ses ayarı 3/25 · Şunu oku: “Dosya menüsüne tıkla.”", false); kareyiCiz(); kareyiCiz();
+E(sa() && balon() && el("miniBubbleTxt").textContent.startsWith("Ses ayarı 3/25"), "okutulan cumle");
+window.ajanSay("Sesine göre ayarlar deneniyor… 2/9", false); E(!sa(), "olcumde dugme yok");
+window.ajanSay("Ses ayarı 4/25 · Şunu oku: “Line aracını seç.”", false); E(sa(), "siradaki cumle");
+window.ajanSay("Ses ayarı 4/25 · alıntı", true); E(!sa(), "yanitta dugme yok");
+
 // Ipuclari dugmenin yaptigini soyler.
 E(el("btnMic").title.startsWith("Konuş"), "konus ipucu");
 durum({ chat_mode: false }); E(el("btnMiniMic").title.includes("yazıya çevir"), "bitir ipucu");

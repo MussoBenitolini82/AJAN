@@ -204,6 +204,13 @@ impl Engine {
         s.latest.as_ref()?.elements.iter().find(|e| e.no == no).map(|e| e.name.clone())
     }
 
+    /// Son bakista degeri okunmus bir ogenin kesilmemis degeri; okunamazsa None.
+    pub fn full_value(&self, no: u32) -> Option<String> {
+        self.not_stopped().ok()?;
+        let e = lock(&self.state).latest.as_ref()?.elements.iter().find(|e| e.no == no && !e.password && e.value.is_some()).cloned()?;
+        self.parts.elements.full_value(&e).ok().flatten()
+    }
+
     /// NOCA korumali terminal/dosya islemleri icin kip + durdurma + kesin onay (Exact-Call Approval) kapisi.
     pub fn confirm_shell(&self, title: &str, detail: &str, needs_confirm: bool, cancel: &Cancel) -> Result<()> {
         self.not_stopped()?;

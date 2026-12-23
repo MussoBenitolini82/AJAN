@@ -99,7 +99,8 @@ pub enum ApiTur {
     GeminiApi,
 }
 
-pub fn yurut_api(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn yurut_api(
     tur: ApiTur,
     engine: &Engine,
     stop: &StopToken,
@@ -107,6 +108,7 @@ pub fn yurut_api(
     istem: &str,
     arac_kullan: bool,
     soyle: &dyn Fn(&str),
+    iz: &crate::model::Iz,
 ) -> Son {
     match tur {
         ApiTur::Ollama if !arac_kullan => {
@@ -119,7 +121,7 @@ pub fn yurut_api(
         }
         ApiTur::Ollama => {
             let url = format!("{}/chat/completions", ayar.ollama_url.trim_end_matches('/'));
-            openai_dongu(engine, stop, &url, None, &ayar.ollama_model, istem, arac_kullan)
+            openai_dongu(engine, stop, &url, None, &ayar.ollama_model, istem, arac_kullan, iz)
         }
         ApiTur::OpenAi => {
             let taban = ayar.api_taban_url.trim().trim_end_matches('/');
@@ -137,7 +139,7 @@ pub fn yurut_api(
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string)
                 .or_else(|| std::env::var("OPENAI_API_KEY").ok().filter(|s| !s.trim().is_empty()));
-            openai_dongu(engine, stop, &url, anahtar.as_deref(), &ayar.api_model, istem, arac_kullan)
+            openai_dongu(engine, stop, &url, anahtar.as_deref(), &ayar.api_model, istem, arac_kullan, iz)
         }
         ApiTur::GeminiApi => {
             let anahtar = ayar
@@ -151,7 +153,7 @@ pub fn yurut_api(
                     "Gemini API anahtarı yok. `ayarlar.json` içine `gemini_api_anahtar` ekle ya da GEMINI_API_KEY tanımla.".into(),
                 );
             };
-            gemini_dongu(engine, stop, &anahtar, &ayar.gemini_api_model, istem)
+            gemini_dongu(engine, stop, &anahtar, &ayar.gemini_api_model, istem, iz)
         }
     }
 }
@@ -390,6 +392,7 @@ fn openai_govde(model: &str, mesajlar: &[Value], araclar: Option<&Value>, yerel_
     govde
 }
 
+#[allow(clippy::too_many_arguments)]
 fn openai_dongu(
     engine: &Engine,
     stop: &StopToken,
@@ -398,6 +401,7 @@ fn openai_dongu(
     model: &str,
     istem: &str,
     arac_kullan: bool,
+    iz: &crate::model::Iz,
 ) -> Son {
     let yerel_mi = url.contains("11434");
     let araclar = if arac_kullan { Some(openai_araclar(yerel_mi)) } else { None };
@@ -451,7 +455,12 @@ fn openai_dongu(
             let ad = c["function"]["name"].as_str().unwrap_or_default();
             let ham_arg = c["function"]["arguments"].as_str().unwrap_or("{}");
             let args: Map<String, Value> = serde_json::from_str(ham_arg).unwrap_or_default();
+            iz.basladi(ad, &Value::Object(args.clone()), &|n| engine.element_name(n));
             let sonuc = arac_calistir(engine, stop, ad, args);
+            // Kullanici elini cekse de is kendiliginden surmez.
+            if let Some(son) = iz.bitti(stop, sonuc["isError"] == true) {
+                return son;
+            }
             arac_calisti = true;
             sonuclar.push((id.to_string(), sonuc));
         }
@@ -466,6 +475,7 @@ fn gemini_dongu(
     anahtar: &str,
     model: &str,
     istem: &str,
+    iz: &crate::model::Iz,
 ) -> Son {
     let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
     let basliklar = vec![
@@ -516,7 +526,12 @@ fn gemini_dongu(
             let fc = &p["functionCall"];
             let ad = fc["name"].as_str().unwrap_or_default();
             let args = fc["args"].as_object().cloned().unwrap_or_default();
+            iz.basladi(ad, &Value::Object(args.clone()), &|n| engine.element_name(n));
             let sonuc = arac_calistir(engine, stop, ad, args);
+            // Kullanici elini cekse de is kendiliginden surmez.
+            if let Some(son) = iz.bitti(stop, sonuc["isError"] == true) {
+                return son;
+            }
             arac_calisti = true;
             sonuclar.push((ad.to_string(), sonuc));
         }

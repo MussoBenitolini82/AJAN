@@ -22,7 +22,8 @@ AJAN ÖZELLİKLERİ: <istek> aşağıdakilerden biriyle tam karşılanıyorsa ar
 /bekle indirme bitince haber ver | /bekle <program> kapanınca uyut | /bekle render bitince kapat (eylem: haber ver, uyut, kapat)
 /hatirlat <25 dk | 2 saat | 18:30> <mesaj>; /hatirlat: listeler; /hatirlat sil <no>
 /not <metin>: not dosyasına ekler
-/ciz <ölçülü parça tarifi>: SolidWorks'te parça çizer; son çizimi değiştirir (ölçüleri kullanıcının dediği gibi yaz): /ciz ortasına 8 mm delik aç | /ciz köşelere 6 mm delik, kenardan 10 | /ciz kalınlığını 15 yap | /ciz geri al | /ciz STL olarak kaydet
+/ciz <ölçülü parça tarifi>: SolidWorks'te parça çizer; son çizimi değiştirir (ölçüleri kullanıcının dediği gibi yaz): /ciz ortasına 8 mm delik aç | /ciz köşelere 6 mm delik, kenardan 10 | /ciz kalınlığını 15 yap ve köşeleri 5 yuvarla | /ciz geri al | /ciz STL olarak kaydet
+/ciz <adım>: SolidWorks'te tek temel adım, yalnız istek SolidWorks içinse ve şu kalıplardan biriyse: yeni parça aç | yeni montaj aç | yeni teknik resim aç | ön düzlemi seç | ön düzlemde sketch aç | çizgi aracını seç (daire, dikdörtgen, yay) | sketch'i bitir
 /ara <konu>: bilgisayardaki dosya ve notlarda arar; /ac <no>: bulunan dosyayı açar
 /oku: ekrandaki yazıyı metne çevirir
 /cevir, /ozetle, /acikla: yalnız SEÇİLİ metin için
@@ -124,7 +125,7 @@ pub fn komut(metin: &str) -> Option<String> {
     if metin.starts_with('/') || metin.contains('\n') || metin.chars().count() > 300 {
         return None;
     }
-    if let Some(k) = not_al(metin) {
+    if let Some(k) = not_al(metin).or_else(|| crate::ses_ayar::cumle(metin)) {
         return Some(k);
     }
     let v = ayir(metin);
@@ -189,6 +190,9 @@ fn sabit(t: &str) -> Option<&'static str> {
         "son ogrendigini unut" | "ogrendigini unut" => "/sozluk unut",
         "ogrendiklerin" | "ogrendiklerini goster" | "neler ogrendin" => "/sozluk",
         "ajani kapat" | "ajan'i kapat" | "ajandan cik" | "ajan'dan cik" | "kendini kapat" | "programi kapat ajan" => "/cikis",
+        "ekrana gore dinlemeyi ac" | "ekrana gore dinleme ac" | "ekrana gore dinlemeyi baslat" | "ekrana gore dinle" | "ekrana bakarak dinle" => "/ekranagore ac",
+        "ekrana gore dinlemeyi kapat" | "ekrana gore dinleme kapat" | "ekrana gore dinlemeyi durdur" | "ekrana gore dinlemeyi birak" => "/ekranagore kapat",
+        "ekrana gore dinleme acik mi" => "/ekranagore",
         "neyi bekliyorsun" | "beklemeleri goster" => "/bekle",
         _ => return None,
     })
@@ -413,6 +417,9 @@ mod tests {
     fn net_cumleler_komuta_cevrilir() {
         for (m, k) in [
             ("Bugün ne var?", "/sabah"),
+            ("Ekrana göre dinlemeyi aç.", "/ekranagore ac"),
+            ("ekrana göre dinlemeyi kapat", "/ekranagore kapat"),
+            ("ekrana göre dinleme açık mı?", "/ekranagore"),
             ("bu dersi dinle, not çıkar", "/ders"),
             ("Ders bitti.", "/ders bitir"),
             ("şunu çevir", "/cevir"),
