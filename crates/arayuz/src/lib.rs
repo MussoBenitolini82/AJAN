@@ -196,6 +196,8 @@ pub struct UiConfig {
     pub ada: bool,
     /// Ada bosta kucuk hap olarak dursun.
     pub ada_hap: bool,
+    /// Ada siyah yerine yari saydam cam gorunsun.
+    pub ada_cam: bool,
     /// Sag Ctrl ile konusma.
     pub sag_ctrl: bool,
     /// Testler icin: pencereler ekranin disinda acilir.
@@ -214,6 +216,7 @@ impl Default for UiConfig {
             mode: Mode::DryRun,
             ada: false,
             ada_hap: false,
+            ada_cam: false,
             sag_ctrl: false,
             offscreen: false,
         }

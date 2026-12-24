@@ -140,6 +140,10 @@
     box-shadow: none;
     animation: none;
   }
+  /* Arkasi pencerenin kendi buzlu cami; ton yazilari acik zeminde de okutur. */
+  .ada.cam .shell, .ada.cam .frame.working .shell, .ada.cam .frame.listening .shell, .ada.cam .frame.stopped .shell {
+    background: linear-gradient(135deg, rgba(23, 35, 59, .62), rgba(39, 31, 66, .62) 55%, rgba(20, 51, 47, .62));
+  }
 
   .mini-bubble {
     display: none;
@@ -716,8 +720,12 @@
           <input id="sChatAuto" type="checkbox" />
         </div>
         <div class="srow">
-          <label for="sIsland">Dinamik ada (kapalıysa eski çubuk)</label>
-          <input id="sIsland" type="checkbox" />
+          <label for="sLook">Görünüm</label>
+          <select id="sLook">
+            <option value="ada">Dinamik ada · siyah</option>
+            <option value="cam">Dinamik ada · cam</option>
+            <option value="cubuk">Eski çubuk</option>
+          </select>
         </div>
         <div class="srow">
           <label for="sIslandPill">Ada boştayken de küçük görünsün</label>
@@ -1296,7 +1304,7 @@ $("btnSettingsSave").addEventListener("click", () => {
       claude_acik_tut: $("sWarm").checked,
       sohbet_modu: $("sChatAuto").checked,
       ekrana_gore: $("sScreenHear").checked,
-      gorunum: $("sIsland").checked ? "ada" : "cubuk",
+      gorunum: $("sLook").value,
       ada_hap: $("sIslandPill").checked,
       uyandirma: wake ? wake : null,
       ollama_model: ollama,
@@ -1368,6 +1376,7 @@ window.ajanState = function(s) {
   const dinliyordu = state.status === "listening";
   state = Object.assign(state, s);
   document.documentElement.setAttribute("data-theme", state.dark ? "dark" : "light");
+  document.documentElement.classList.toggle("cam", !!state.ada_cam);
   if (document.documentElement.classList.toggle("ada", !!state.ada) !== adaydi) {
     adaydi = !!state.ada;
     setView(adaydi ? "drawer" : "mini");
@@ -1526,7 +1535,7 @@ window.ajanSettings = function(a) {
   $("sWarm").checked = a.claude_acik_tut !== false;
   $("sChatAuto").checked = !!a.sohbet_modu;
   $("sScreenHear").checked = !!a.ekrana_gore;
-  $("sIsland").checked = a.gorunum !== "cubuk";
+  $("sLook").value = ["cam", "cubuk"].includes(a.gorunum) ? a.gorunum : "ada";
   $("sIslandPill").checked = !!a.ada_hap;
   $("sWake").value = a.uyandirma || "";
   $("sOllama").value = a.ollama_model || "qwen3:4b";

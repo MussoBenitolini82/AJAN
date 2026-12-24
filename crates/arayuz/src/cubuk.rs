@@ -437,6 +437,7 @@ impl Bar {
             "dinleme": app.dinleme.get().is_some(),
             "dark": app.tema().dark,
             "ada": app.ada.get(),
+            "ada_cam": app.ada_cam.get(),
             "active_app": active_app,
             "chips": chips,
         });
@@ -550,7 +551,7 @@ impl Bar {
             Ok(()) => {
                 self.push_web_say("Ayarlar kaydedildi (sonraki komutta geçerli).", true);
                 if let (Some(g), Some(h)) = (patch.get("gorunum").and_then(|g| g.as_str()), patch.get("ada_hap").and_then(|h| h.as_bool())) {
-                    app.gorunum(g != "cubuk", h);
+                    app.gorunum(g, h);
                 }
             }
             Err(e) => self.push_web_say(&format!("Ayarlar kaydedilmedi: {e}."), true),

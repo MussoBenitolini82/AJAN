@@ -64,6 +64,8 @@ pub(crate) const LIGHT: Theme = Theme {
 };
 /// Adanin siyahi.
 pub(crate) const ADA: Theme = Theme { bg: 0x000000, fill: 0x16181F, hover: 0x242732, line: 0x2A2D38, accent: 0x38BDF8, ..DARK };
+/// Cam ada: soru karti da ayni lacivert tonda.
+pub(crate) const CAM: Theme = Theme { bg: 0x161D31, fill: 0x222B45, hover: 0x2E3957, line: 0x46527A, accent: 0x38BDF8, dim: 0xB4BACB, ..DARK };
 pub(crate) fn theme() -> Theme {
     let (mut light, mut len) = (1u32, 4u32);
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
@@ -299,6 +301,24 @@ impl Pen<'_> {
             windows::core::Result::Ok(())
         };
         let _ = run();
+    }
+    /// Yari saydam cam govde (x, y, en, boy): soldan saga renk gecisi, ustte isik, ince acik kenar.
+    pub(crate) fn cam(&self, (x, y, w, h): (f32, f32, f32, f32), radius: f32, unit: f32) {
+        let i = 0.5 * unit;
+        let rr = |i: f32| D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: x + i, top: y + i, right: x + w - i, bottom: y + h - i },
+            radiusX: (radius - i).max(0.0),
+            radiusY: (radius - i).max(0.0),
+        };
+        let dolgu = |from: (f32, f32), to: (f32, f32), renk: &[(f32, Color, f32)]| unsafe {
+            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(from), endPoint: pt(to) };
+            let b = self.t.CreateLinearGradientBrush(&p, None, &self.stops(renk)?)?;
+            self.t.FillRoundedRectangle(&rr(0.0), &b);
+            windows::core::Result::Ok(())
+        };
+        let _ = dolgu((x, y), (x + w, y + h), &[(0.0, 0x17233B, 0.78), (0.55, 0x271F42, 0.78), (1.0, 0x14332F, 0.78)]);
+        let _ = dolgu((x, y), (x, y + h), &[(0.0, 0xFFFFFF, 0.13), (0.5, 0xFFFFFF, 0.02), (1.0, 0xFFFFFF, 0.0)]);
+        unsafe { self.t.DrawRoundedRectangle(&rr(i), self.ink(0xFFFFFF, 0.26), unit, None) };
     }
     /// Saydam cember.
     pub(crate) fn ripple(&self, center: (f32, f32), r: f32, c: Color, a: f32, width: f32) {

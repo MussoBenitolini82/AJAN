@@ -32,6 +32,8 @@ const MOR: Color = 0xC084FC;
 const KIRMIZI: Color = 0xFB7185;
 const YAZI: Color = 0xF5F6FA;
 const SOLUK: Color = 0xA1A6B4;
+/// Cam ada acik zemin ustunde de okunsun.
+const SOLUK_CAM: Color = 0xD3D7E2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Yuz {
@@ -182,7 +184,7 @@ struct Hal {
     yer: (i32, i32),
     seviye: f32,
     /// Durgun yuzun son cizimi; degismedikce yeniden cizilmez.
-    cizildi: Option<(Yuz, bool, f32)>,
+    cizildi: Option<(Yuz, bool, bool, f32)>,
 }
 impl Hal {
     fn oynuyor(&self) -> bool {
@@ -506,7 +508,7 @@ impl Ada {
             return;
         }
         let durgun = matches!(h.yuz, Yuz::Cizgi | Yuz::Hap | Yuz::Bitti) && !h.oynuyor() && self.basis.get().is_none();
-        let hali = durgun.then_some((h.yuz, app.view() == Status::Stopped, h.isik));
+        let hali = durgun.then_some((h.yuz, app.view() == Status::Stopped, app.ada_cam.get(), h.isik));
         if hali.is_some() && h.cizildi == hali {
             return;
         }
@@ -662,9 +664,15 @@ fn ciz(app: &App, p: &Pen, h: &Hal, t: f32, dolum: f32, suren: Option<(u32, f32)
         let g = i as f32 * 1.6 * u;
         p.fill_f((x - g, y - g + 2.0 * u, en + 2.0 * g, boy + 2.0 * g), r + g, 0, 0.035);
     }
-    // Koyu zeminde de kenari secilsin.
-    p.fill_f((x - 0.8 * u, y - 0.8 * u, en + 1.6 * u, boy + 1.6 * u), r + 0.8 * u, 0x2A2D38, 0.9);
-    p.fill_f((x, y, en, boy), r, 0, 1.0);
+    let cam = app.ada_cam.get();
+    let soluk = if cam { SOLUK_CAM } else { SOLUK };
+    if cam {
+        p.cam((x, y, en, boy), r, u);
+    } else {
+        // Koyu zeminde de kenari secilsin.
+        p.fill_f((x - 0.8 * u, y - 0.8 * u, en + 1.6 * u, boy + 1.6 * u), r + 0.8 * u, 0x2A2D38, 0.9);
+        p.fill_f((x, y, en, boy), r, 0, 1.0);
+    }
     let a = h.yeni.map_or(1.0, |n| ((n.elapsed().as_secs_f32() - 0.07) / 0.17).clamp(0.0, 1.0));
     let orta = y + boy / 2.0;
     let dugme = |c: Color| {
@@ -732,7 +740,7 @@ fn ciz(app: &App, p: &Pen, h: &Hal, t: f32, dolum: f32, suren: Option<(u32, f32)
                 let ty = if h.genis { y + 14.0 * u } else { orta - s.h / 2.0 };
                 // Acilirken yazi hapin disina tasmaz.
                 let kirp = Rect { x: x as i32, y: y as i32, w: en as i32, h: (boy - 6.0 * u) as i32 };
-                p.clip(kirp, || p.text_a(s, x + 44.0 * u, ty.round(), if bilgi { SOLUK } else { YAZI }, a));
+                p.clip(kirp, || p.text_a(s, x + 44.0 * u, ty.round(), if bilgi { soluk } else { YAZI }, a));
             }
         }
         Yuz::Gizli | Yuz::Cizgi => {}
@@ -861,14 +869,19 @@ mod tests {
         app.sync();
         oynat(1500, "kapandi");
         assert!(!pencere(a.hwnd) && !pencere(bar.hwnd));
-        app.gorunum(false, false);
+        app.gorunum("cubuk", false);
         oynat(2000, "eski cubuk");
         let r = bar.rect();
         println!("eski cubuk {r:?}");
         assert!(pencere(bar.hwnd) && r.w <= px(340, s.dpi), "eski gorunume doner");
-        app.gorunum(true, false);
-        oynat(1500, "yeniden ada");
+        app.gorunum("cam", false);
+        oynat(3500, "cam ada, sohbet");
         assert_eq!(bar.rect().w, px(540, s.dpi));
+        bar.hide();
+        app.handle(Cmd::Is(true));
+        app.handle(Cmd::Say("Cam görünüm deneniyor…".into()));
+        oynat(3500, "cam ada, calisiyor");
+        app.handle(Cmd::Is(false));
     }
     /// Kendi cizimimizi dosyaya yazar: ARAYUZ_RESIM=klasor, `--ignored`.
     #[test]
@@ -878,6 +891,7 @@ mod tests {
         let Some(dir) = std::env::var_os("ARAYUZ_RESIM").map(std::path::PathBuf::from) else { return };
         let app = crate::canli::local_app();
         app.ada.set(true);
+        app.ada_cam.set(std::env::var_os("ARAYUZ_CAM").is_some());
         let a = app.ada_pencere.get().unwrap();
         let cek = |ad: &str, kare: usize| {
             for _ in 0..kare {
@@ -886,10 +900,12 @@ mod tests {
             }
             let h = a.hal.borrow();
             let d = h.dib.as_ref().unwrap();
+            // Duz renk zeminde: ARAYUZ_ZEMIN (0-255).
+            let zemin = std::env::var("ARAYUZ_ZEMIN").ok().and_then(|z| z.parse().ok()).unwrap_or(210u32);
             let mut out = format!("P6\n{} {}\n255\n", d.w, d.h).into_bytes();
             for p in d.pixels().chunks(4) {
                 let k = 255 - u32::from(p[3]);
-                out.extend([p[2], p[1], p[0]].map(|c| (u32::from(c) + 210 * k / 255).min(255) as u8));
+                out.extend([p[2], p[1], p[0]].map(|c| (u32::from(c) + zemin * k / 255).min(255) as u8));
             }
             std::fs::write(dir.join(format!("ada_{ad}.ppm")), out).unwrap();
         };

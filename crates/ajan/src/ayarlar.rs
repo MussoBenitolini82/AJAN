@@ -67,7 +67,7 @@ pub struct Ayarlar {
     pub ses_kelimeleri: Vec<String>,
     /// Sesli komuttaki bozuk ad, ondeki pencerenin dugme ve menu adlariyla duzeltilsin mi.
     pub ekrana_gore: bool,
-    /// "ada": dinamik ada; "cubuk": eski gorunum.
+    /// "ada": siyah dinamik ada; "cam": yari saydam ada; "cubuk": eski gorunum.
     pub gorunum: String,
     /// Ada bosta da kucuk hap olarak dursun mu.
     pub ada_hap: bool,

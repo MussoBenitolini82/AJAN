@@ -19,6 +19,25 @@ Yerel GPU (Ollama + Whisper), sıfır-disk RAM içi OCR, hızlı masaüstü otom
   - `/sistem`, `/vram`, `/vram bosalt`, `/zaman`, `/geri`, `/hiz`
 - **Cam Arayüz & MCP:** Windows 11 Acrylic WebView2 komut çubuğu, mini sohbet balonu, akıllı bağlam çipleri ve `ajan mcp` ile harici istemci (Claude Code vb.) desteği.
 
+## Görünüm
+
+Windows'ta Ajan, işi yokken ekranda durmaz. Çağrılınca ya da çalışırken üst kenardan küçük bir **dinamik ada** olarak iner.
+
+![Dinamik ada: dinliyor, çalışıyor, bitti ve cevap halleri; solda siyah, sağda cam görünüm](belgeler/gorsel/ada.png)
+
+![Sohbet penceresi; solda siyah, sağda cam görünüm](belgeler/gorsel/sohbet.png)
+
+Görseller örnek yazılarla, Ajan'ın kendi çiziminden hazırlandı; cam görünümün tonu arkasındaki pencereye göre değişir.
+
+| Tuş | Ne yapar |
+|---|---|
+| Sağ Ctrl'yi yarım saniye tut | Dinler; bırakınca ya da susunca işe başlar |
+| Sağ Ctrl'ye iki kez bas | Sürekli dinlemeyi açar, kapatır |
+| Ctrl+Alt+Boşluk | Sohbeti açar |
+| Esc | Dinlemekten vazgeçer |
+
+Ayarlar → Görünüm: **siyah ada**, **cam ada** ya da **eski çubuk**.
+
 ## Kurulum ve Derleme
 
 ### Gereksinimler

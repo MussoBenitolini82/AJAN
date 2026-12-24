@@ -97,6 +97,8 @@ pub(crate) struct App {
     /// Dinamik ada gorunumu acik mi.
     pub ada: Cell<bool>,
     pub ada_hap: Cell<bool>,
+    /// Ada siyah degil, yari saydam cam.
+    pub ada_cam: Cell<bool>,
     pub ada_pencere: OnceCell<Ada>,
     pub sag: RefCell<SagCtrl>,
     /// Sag Ctrl'nin baslattigi dinleme suruyor.
@@ -443,6 +445,7 @@ impl App {
             konustu: Cell::new(false),
             ada: Cell::new(p.cfg.ada),
             ada_hap: Cell::new(p.cfg.ada_hap),
+            ada_cam: Cell::new(p.cfg.ada_cam),
             ada_pencere: OnceCell::new(),
             sag: RefCell::default(),
             tutuldu: Cell::new(false),
@@ -530,7 +533,11 @@ impl App {
     }
     /// Kullanicinin gordugu tema: adada pencereler hep siyahtir.
     pub(crate) fn tema(&self) -> Theme {
-        if self.ada.get() { ADA } else { self.theme.get() }
+        match (self.ada.get(), self.ada_cam.get()) {
+            (true, true) => CAM,
+            (true, false) => ADA,
+            _ => self.theme.get(),
+        }
     }
     pub(crate) fn ms(&self) -> u64 {
         self.dogum.elapsed().as_millis() as u64
@@ -619,9 +626,11 @@ impl App {
         };
         self.sag_yap(istek);
     }
-    /// Gorunum ayari degisti.
-    pub(crate) fn gorunum(&self, ada: bool, hap: bool) {
+    /// Gorunum ayari degisti: "ada", "cam" ya da "cubuk".
+    pub(crate) fn gorunum(&self, ad: &str, hap: bool) {
+        let ada = ad != "cubuk";
         self.ada_hap.set(hap);
+        self.ada_cam.set(ad == "cam");
         if self.ada.replace(ada) != ada {
             if let Some(b) = self.bar.get() {
                 b.hide();
@@ -629,6 +638,7 @@ impl App {
                 b.show(self, true);
             }
         }
+        self.refresh();
         self.sync();
     }
     pub(crate) fn say(&self, text: &str) {
