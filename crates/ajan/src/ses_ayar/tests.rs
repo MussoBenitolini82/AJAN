@@ -443,7 +443,7 @@ fn konusma_diliyle_acilir() {
         assert_eq!(cumle_durumla(m, true), None, "{m}");
     }
     // Model bu isi kendiliginden baslatamaz.
-    assert_eq!(crate::dogal::izin("/ses-ayari", "sesimi ayarla"), crate::dogal::Izin::Yok);
+    assert_eq!(crate::dogal::izin("/ses-ayari", "sesimi ayarla"), crate::dogal::Izin::Onay);
     assert_eq!(crate::dogal::izin("/ses-ayari sil", "x"), crate::dogal::Izin::Yok);
 }
 

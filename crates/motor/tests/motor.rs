@@ -965,6 +965,63 @@ fn hep_oynayan_ekranda_yeni_sayfanin_ogeleri_durulunca_biter() {
     });
 }
 
+/// Zamana (ms) gore ogeleri de degisen sayfa: model `eski` sayfayi gormus, sonra beklemistir.
+fn sayfa_bekle(eski: usize, f: impl Fn(u128) -> (u64, Vec<Element>) + Send + 'static) -> ActOutcome {
+    let k = kit(Mode::Drive);
+    k.fake.with(|w| (w.hash, w.elements) = (5, ogeler("Eski", eski)));
+    k.look();
+    let bas = std::time::Instant::now();
+    k.fake.with(|w| w.on_capture = Some(Box::new(move |w| (w.hash, w.elements) = f(bas.elapsed().as_millis()))));
+    wait(&k, 6000)
+}
+fn ogeler(ad: &str, n: usize) -> Vec<Element> {
+    (1..=n as u32).map(|i| element(i, "link", &format!("{ad} {}", char::from(b'a' + i as u8)), 10 + i as i32, &[])).collect()
+}
+
+#[test]
+fn yeni_icerik_gelince_bekleme_erken_biter() {
+    let sure = |o: ActOutcome| {
+        assert!(early(&o), "{o:?}");
+        o.steps[0].ms
+    };
+    // Eski sureler en az 1500 ms, oynayan ekranda en az 2000 ms beklerdi.
+    let hazir = sure(sayfa_bekle(20, |t| if t < 200 { (5, ogeler("Eski", 20)) } else { (6, ogeler("Yeni", 20)) }));
+    let oynayan = sure(sayfa_bekle(20, |t| (1000 + t as u64, ogeler(if t < 200 { "Eski" } else { "Yeni" }, 20))));
+    println!("bekleme: hazir sayfa {hazir} ms (eski en az 1500), oynayan sayfa {oynayan} ms (eski en az 2000)");
+    assert!((900..1400).contains(&hazir) && (1200..1900).contains(&oynayan), "{hazir} {oynayan}");
+}
+
+#[test]
+fn yarim_yuklenmis_sayfa_erken_bitirmez() {
+    // Iskelet 200 ms'de, icerik ondan 600-800 ms sonra gelir.
+    let iskeletler: [(&str, fn() -> Vec<Element>); 5] = [
+        ("bos", Vec::new),
+        ("az oge", || ogeler("Menü", 8)),
+        ("ayni ogeler", || ogeler("Eski", 20)),
+        ("birkac yeni", || [ogeler("Eski", 17), ogeler("Menü", 3)].concat()),
+        ("yukleniyor", || [ogeler("Menü", 19), vec![element(30, "text", "YÜKLENİYOR…", 5, &[])]].concat()),
+    ];
+    std::thread::scope(|s| {
+        for (ad, iskelet) in iskeletler {
+            for icerik in [800, 1000] {
+                s.spawn(move || {
+                    let o = sayfa_bekle(20, move |t| match t {
+                        0..200 => (5, ogeler("Eski", 20)),
+                        t if t < icerik => (6, iskelet()),
+                        _ => (7, ogeler("Yeni", 20)),
+                    });
+                    let son = &o.observation.as_ref().unwrap().elements;
+                    assert!(early(&o) && son[0].name.starts_with("Yeni") && o.steps[0].ms >= icerik as u64 + 500, "{ad} {icerik}: {o:?}");
+                });
+            }
+        }
+    });
+    // Hic degismeyen ve hep iskelet kalan ekran.
+    assert!(!early(&sayfa_bekle(20, |_| (5, ogeler("Eski", 20)))));
+    let o = sayfa_bekle(20, |t| if t < 200 { (5, ogeler("Eski", 20)) } else { (6, ogeler("Menü", 8)) });
+    assert!(early(&o) && o.steps[0].ms >= 1500, "{o:?}");
+}
+
 #[test]
 fn one_gelen_pencere_degisim_sayilir() {
     let k = kit(Mode::Drive);
@@ -983,8 +1040,8 @@ fn one_gelen_pencere_degisim_sayilir() {
 #[test]
 fn kisa_bekleme_ekrana_bakmadan_uyur() {
     let k = kit(Mode::Drive);
-    let o = wait(&k, 1000);
-    assert!(!early(&o) && (1000..1500).contains(&o.steps[0].ms), "{o:?}");
+    let o = wait(&k, 900);
+    assert!(!early(&o) && (900..1400).contains(&o.steps[0].ms), "{o:?}");
     // Tek yakalama sondaki bakistir.
     assert_eq!(k.fake.with(|w| w.captured.len()), 1);
 }

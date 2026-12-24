@@ -5,6 +5,7 @@ use crate::devam::{self, Kalan, Sakli, Yarim};
 use crate::mesaj::{emin, Asama};
 use crate::model::{self, Gorev, Saglayici, Son};
 use crate::sesli::Ses;
+use crate::soru::AcikSoru;
 use arayuz::{Status, Ui, UiConfig, UiEvent, UiParts};
 use giris::{GdiScreen, Guard, InputConfig, SendInputDevice};
 use guvenlik::fold;
@@ -463,7 +464,7 @@ fn isi_keser(m: &str) -> bool {
     !matches!(
         crate::aninda::sinifla(m),
         Some(SesAc | SesKis | SesSustur | MedyaOynatDuraklat | MedyaDurdur | MedyaBaslat | MedyaSonraki | MedyaOnceki)
-    )
+    ) && !crate::ogrenilen::is_degil(m)
 }
 
 /// Zamanlayicidan gelen isin basligi: acik sinav sorusunun cevabi sayilmaz, suren isi kesmez.
@@ -482,8 +483,8 @@ struct Cubuk {
     numarali: Option<u64>,
     /// Son akis kaydindan beri yapilanlar; None: tekrarlanamayan bir adim var.
     kayit: Option<Vec<Action>>,
-    /// Sorulan soruyu bekleyen istek; sonraki cumle (en gec 25 sn icinde) onu tamamlar.
-    yarim: Arc<Mutex<Option<(String, Instant)>>>,
+    /// Cevap bekleyen istek ve sorusu; kisa cevap bunu tamamlar.
+    yarim: Arc<Mutex<Option<AcikSoru>>>,
     /// "“Kankam” mi demek istedin?" sorusunu bekleyen mesaj.
     mesaj_sorusu: Arc<Mutex<Option<MesajSorusu>>>,
     /// Modelde suren gorev var.
@@ -618,7 +619,7 @@ impl Cubuk {
         let Yarim { istek, sesli, kalan } = y;
         self.istek = istek.clone();
         Some(match kalan {
-            Kalan::Hazir(is) => self.hazir_is(e, &istek, is),
+            Kalan::Hazir(is) => self.hazir_is(e, &istek, is, sesli),
             Kalan::Mesaj { is, asama, teyit } => self.mesajla(e, &istek, is, sesli, asama, teyit),
             Kalan::Model { saglayici, seviye, ekran, adimlar, teyit } => {
                 let (mut y, bitir) = self.gorev_ac(sesli);
@@ -737,6 +738,9 @@ impl Cubuk {
 
     /// Duzeltmeyi ("hayır, … dedim"), acik soruya evet'i ve bozuk duyulmus uygulama adini cozer.
     fn okunustan(&mut self, e: &Arc<Engine>, metin: &str, sesli: bool) -> Option<String> {
+        if let Some(yanit) = crate::ogrenilen::soz(metin) {
+            return Some(yanit);
+        }
         const SURE: Duration = Duration::from_secs(120);
         let once = self.duyulan.take().filter(|(_, t)| t.elapsed() < SURE).map(|(m, _)| m);
         let soru = self.tahmin.take().filter(|(_, t)| t.elapsed() < MESAJ_SORU_SURESI).map(|(m, _)| m);
@@ -796,6 +800,10 @@ impl Cubuk {
     /// Soylenen adi ondeki pencerenin dugmeleriyle cozer (`ekrana_gore` ayari).
     fn ekrandan(&mut self, e: &Arc<Engine>, metin: &str) -> Option<String> {
         use crate::ekran_soz::{coz, ekran_adlari, eyleme_cevir, olabilir, Cozum};
+        // Sorunun cevabi ekrandaki bir dugme sanilmasin.
+        if kilit(&self.yarim).as_ref().is_some_and(|s| s.cevabi_mi(metin)) {
+            return None;
+        }
         if !olabilir(metin) || !Ayarlar::yukle().ekrana_gore || crate::ogret::is_cumlesi(metin, &self.ogret.adlar()).is_some() {
             return None;
         }
@@ -874,6 +882,9 @@ impl Cubuk {
             return self.sorarak(e, "calis", move |sor, iptal, durum| c.isle(&m, sor, iptal, durum));
         }
         if let Some(k) = crate::dogal::komut(trim) {
+            if !zamanli && isi_keser(trim) {
+                *kilit(&self.yarim) = None;
+            }
             // Uretilen komut `/` ile baslar; ikinci kez buraya girmez.
             return self.isle(e, &k, zamanli, sesli);
         }
@@ -888,6 +899,9 @@ impl Cubuk {
         }
         if kok == "/cikis" {
             return if crate::kilit::kapat_isaretle() { "Kapanıyorum.".into() } else { "Kapatamadım; tepsi simgesinden Çıkış'ı seç.".into() };
+        }
+        if kok == "/ogrenilen" {
+            return if zamanli { "Öğrendiklerime zamanlanmış iş dokunamaz.".into() } else { crate::ogrenilen::komut_isle(&arg) };
         }
         if kok == "/ogret" {
             return self.ogret_komutu(e, arg);
@@ -1299,6 +1313,10 @@ impl Cubuk {
             return MESGUL.into();
         }
         if let Some(yanit) = crate::aninda::dene_calistir(metin, engel) {
+            // Araya baska is girdi: eski sorunun cevabi artik beklenmez.
+            if !zamanli && isi_keser(metin) {
+                *kilit(&self.yarim) = None;
+            }
             return yanit;
         }
         if self.modelsiz_olur(e) {
@@ -1306,7 +1324,7 @@ impl Cubuk {
                 return self.mesaj_iste(e, metin, is, sesli);
             }
             if let Some(is) = crate::hazir::coz(metin) {
-                return self.hazir_is(e, metin, is);
+                return self.hazir_is(e, metin, is, sesli);
             }
         }
         let p = self.parser.parse(metin, self.basla.elapsed().as_millis() as u64);
@@ -1539,20 +1557,29 @@ impl Cubuk {
             ek: self.ek.clone(),
             yapilan: None,
             teyit: false,
+            cevaplanan: None,
         };
         (y, Birak(self.mesgul.clone()))
     }
 
     /// Kalibi net mesaji ya da yaziyi modelsiz yapar; dogrulayamazsa hicbir sey yazmadan modele birakir.
-    fn hazir_is(&mut self, e: &Arc<Engine>, metin: &str, is: crate::hazir::Is) -> String {
+    fn hazir_is(&mut self, e: &Arc<Engine>, metin: &str, is: crate::hazir::Is, sesli: bool) -> String {
         if let Some(m) = self.yol_ac() {
             return m;
+        }
+        if matches!(is, crate::hazir::Is::TamEkran(_)) {
+            return self.tam_ekran(e, metin, is, sesli);
+        }
+        if !self.zamanlanmis {
+            *kilit(&self.yarim) = None;
         }
         let (e, istek, sohbet, sakli, zamanli) = (e.clone(), metin.to_string(), self.sohbet.clone(), self.sakli.clone(), self.zamanlanmis);
         self.uzun_is("hazir", move |stop, durum| {
             devam::hazir_bekle(stop, ELINI_CEK);
             let (bas, once) = (Instant::now(), stop.epoch());
-            let r = crate::hazir::yap(&e, stop, &is, durum);
+            let r = crate::hazir::yap(&e, stop, &is, durum).map(|s| match s {
+                crate::hazir::Son::Bitti(m) | crate::hazir::Son::Modele(m) => m,
+            });
             if r.is_err() && devam::araya_girdi(stop, once) {
                 let m = sakli.kesildi(Yarim { istek: istek.clone(), sesli: false, kalan: Kalan::Hazir(is) }, zamanli);
                 crate::gecmis::kaydet("hazir", &istek, m, bas.elapsed(), &[]);
@@ -1565,6 +1592,49 @@ impl Cubuk {
             kilit(&sohbet).ekle(&istek, m);
             r
         })
+    }
+
+    /// Ondeki pencereye yapilir; pencere taninmazsa ya da tus ise yaramazsa istek modele gecer.
+    fn tam_ekran(&mut self, e: &Arc<Engine>, metin: &str, is: crate::hazir::Is, sesli: bool) -> String {
+        use crate::hazir::Son as Hazir;
+        if !self.zamanlanmis {
+            *kilit(&self.yarim) = None;
+        }
+        let (y, bitir) = self.gorev_ac(sesli);
+        let (e, istek) = (e.clone(), metin.to_string());
+        let sonuc = baslat("tam-ekran", move || {
+            devam::hazir_bekle(&y.stop, ELINI_CEK);
+            let (bas, once) = (Instant::now(), y.stop.epoch());
+            let r = crate::hazir::yap(&e, &y.stop, &is, &|m| y.ui.say(m));
+            let bitti = matches!(r, Ok(Hazir::Bitti(_)));
+            let m = match r {
+                _ if !bitti && devam::araya_girdi(&y.stop, once) => {
+                    y.sakli.kesildi(Yarim { istek: istek.clone(), sesli, kalan: Kalan::Hazir(is) }, y.zamanli).into()
+                }
+                _ if !bitti && y.stop.state() == GuardState::Stopped => {
+                    if y.genel.state() != GuardState::Stopped {
+                        return crate::gecmis::kaydet("hazir", &istek, "Yeni isteğe geçildi.", bas.elapsed(), &[]);
+                    }
+                    DURDU.into()
+                }
+                Ok(Hazir::Modele(bilgi)) => {
+                    yol_yaz("hazir-devir");
+                    y.ui.say("Doğrudan yapamadım, modele geçiyor…");
+                    let (seviye, ekran) = match sorusuz(karar_ver(&istek)) {
+                        Karar::Model { seviye, ekran, .. } => (seviye, ekran),
+                        Karar::Sor(_) => (Seviye::Zor, karar::Ekran::Liste),
+                    };
+                    return y.model(&e, istek, None, seviye, ekran, Some(bilgi), bitir);
+                }
+                Ok(Hazir::Bitti(m)) | Err(m) => m,
+            };
+            yol_yaz(if bitti { "hazir" } else { "hazir-hata" });
+            kilit(&y.sohbet).ekle(&istek, &m);
+            crate::gecmis::kaydet("hazir", &istek, &m, bas.elapsed(), &[]);
+            y.ui.notify(&m);
+            drop(bitir);
+        });
+        sonuc.map_or_else(|x| x.to_string(), |_| String::new())
     }
 
     /// `asama`: yarida kalmis mesajin durumu. `teyit`: is modele kalirsa gonderim ayrica sorulsun.
@@ -1596,7 +1666,7 @@ impl Cubuk {
                 Sonuc::Sor { soru: m, adaylar } => {
                     if !y.zamanli {
                         if adaylar.is_empty() {
-                            *kilit(&y.yarim) = Some((istek.clone(), Instant::now()));
+                            *kilit(&y.yarim) = Some(AcikSoru::yeni(istek.clone(), &m, None));
                         } else {
                             *kilit(&soru) = Some(MesajSorusu { is, adaylar, zaman: Instant::now() });
                         }
@@ -1646,14 +1716,27 @@ impl Cubuk {
             return m;
         }
         let zamanli = self.zamanlanmis;
-        let (istek, karar) = if zamanli {
+        let onceki = if zamanli { None } else { kilit(&self.yarim).take().filter(|s| s.cevabi_mi(metin) && !bagimsiz_komut_mu(metin)) };
+        if onceki.is_some() && crate::soru::vazgec_mi(metin) {
+            *kilit(&self.ek) = None;
+            return "Tamam, bıraktım.".into();
+        }
+        if onceki.as_ref().is_some_and(|s| s.reddi_mi(metin)) {
+            return "Tamam.".into();
+        }
+        if onceki.is_none() && !zamanli && crate::soru::kesin_mi(metin) {
+            if crate::soru::kapatir_mi(metin) {
+                return "Tamam.".into();
+            }
+            if kilit(&self.sohbet).adet() == 0 {
+                return "Bunun hangi sorunun cevabı olduğunu bilemedim; ne yapmamı istediğini baştan söyler misin?".into();
+            }
+        }
+        // Sorusu saklanmamis "evet"i model sohbet gecmisinden baglar.
+        let (istek, karar) = if zamanli || onceki.is_none() && crate::soru::kesin_mi(metin) {
             (metin.to_string(), sorusuz(karar_ver(metin)))
         } else {
-            let onceki = kilit(&self.yarim)
-                .take()
-                .filter(|(s, t)| t.elapsed() < Duration::from_secs(25) && !s.contains(": "))
-                .map(|(s, _)| s);
-            tamamla(onceki, metin)
+            tamamla(onceki.as_ref().map(|s| s.istek.clone()), metin)
         };
         let ek = if zamanli { None } else { kilit(&self.ek).take().filter(|e| e.uyar(&istek)) }.unwrap_or_default();
         let teyit = ek.teyit || sesli && !emin::emin_mi(self.duyma.as_deref().map(emin::en_zayif), metin);
@@ -1663,12 +1746,13 @@ impl Cubuk {
         match karar {
             Karar::Sor(soru) => {
                 *kilit(&self.ek) = Some(devam::Ek { istek: istek.clone(), yapilan: ek.yapilan, teyit });
-                *kilit(&self.yarim) = Some((istek, Instant::now()));
+                *kilit(&self.yarim) = Some(AcikSoru::yeni(istek, soru, None));
                 soru.into()
             }
             Karar::Model { seviye, ekran, .. } => {
                 let (mut y, bitir) = self.gorev_ac(sesli);
                 (y.yapilan, y.teyit) = (ek.yapilan, teyit);
+                y.cevaplanan = onceki.map(|s| (s, metin.to_string()));
                 let e = e.clone();
                 let is = baslat("gorev", move || {
                     let bilgi = onden_ac(&e, &y.stop, &istek, &|m| y.ui.say(m));
@@ -1769,7 +1853,7 @@ struct Yurutucu {
     ui: Ui,
     stop: StopToken,
     genel: StopToken,
-    yarim: Arc<Mutex<Option<(String, Instant)>>>,
+    yarim: Arc<Mutex<Option<AcikSoru>>>,
     isler: Sender<(String, bool)>,
     havuz: Arc<model::Havuz>,
     sohbet: Arc<Mutex<crate::sohbet::Sohbet>>,
@@ -1780,12 +1864,17 @@ struct Yurutucu {
     /// Surdurulen isin onceki adimlari.
     yapilan: Option<String>,
     teyit: bool,
+    /// Bu istek hangi soruya verilen cevapla tamamlandi?
+    cevaplanan: Option<(AcikSoru, String)>,
 }
 impl Yurutucu {
     #[allow(clippy::too_many_arguments)]
     fn model(self, e: &Arc<Engine>, istek: String, saglayici: Option<Saglayici>, seviye: Seviye, ekran: karar::Ekran, bilgi: Option<String>, bitir: Birak) {
-        let Yurutucu { ui, stop, genel, yarim, isler, havuz, sohbet, zamanli, sesli, sakli, ek, yapilan, teyit } = self;
-        let gecmis = kilit(&sohbet).baglam_metni();
+        let Yurutucu { ui, stop, genel, yarim, isler, havuz, sohbet, zamanli, sesli, sakli, ek, yapilan, teyit, cevaplanan } = self;
+        let mut gecmis = kilit(&sohbet).baglam_metni();
+        if let Some((s, c)) = &cevaplanan {
+            gecmis.push_str(&s.istem_notu(c));
+        }
         let g = Gorev { istek, gecmis, saglayici, seviye, ekran, akan: true, sesli, bilgi, yapilan, teyit };
         let bas = Instant::now();
         let son = model::yurut_havuzla(&havuz, e, &stop, &g, &|m| ui.say(m));
@@ -1826,13 +1915,23 @@ impl Yurutucu {
         }
         let temiz = !matches!(son, Son::Durduruldu | Son::Kesildi(_) | Son::Olmadi(_));
         let (metin, soru) = cevap(e, son);
+        // Model soruyu `SORU:` demeden de sorabiliyor: "… açayım mı?"
+        let sorulan = crate::soru::sorusu(&metin).filter(|_| !soru && temiz).map(String::from);
+        let gevsek = sorulan.is_some();
+        let soru = soru || gevsek;
+        let metin = crate::ogrenilen::cevaptan(&g.istek, metin, sesli && temiz && !soru && e.mode() == Mode::Drive);
         if temiz && !crate::sohbet::kirli_cevap_mi(&metin) {
             kilit(&sohbet).ekle(&g.istek, &metin);
         }
         crate::gecmis::kaydet("model", &g.istek, &metin, bas.elapsed(), &[]);
         if soru && !zamanli {
-            *kilit(&ek) = Some(devam::Ek { istek: g.istek.clone(), yapilan: g.yapilan, teyit });
-            *kilit(&yarim) = Some((g.istek, Instant::now()));
+            // Is yapildiktan sonra sorulduysa "evet" onu yinelemesin: istek artik yalniz sorulan seydir, gonderilmis olan da hatirlanir.
+            let (istek, yapilan) = match sorulan {
+                Some(s) if e.kanit().arac > 0 => (s, Some(devam::SORULDU.to_string())),
+                _ => (g.istek, g.yapilan),
+            };
+            *kilit(&ek) = Some(devam::Ek { istek: istek.clone(), yapilan, teyit });
+            *kilit(&yarim) = Some(AcikSoru::yeni(istek, &metin, cevaplanan.as_ref().map(|(s, _)| s)).gevsek(gevsek));
         }
         ui.notify(&metin);
         drop(bitir);
@@ -1910,7 +2009,7 @@ fn bagimsiz_komut_mu(metin: &str) -> bool {
         "ac", "acsana", "acar", "acilir", "aciliyor",
         "kapat", "kapa", "gir", "yaz", "gonder", "sil",
         "baslat", "bul", "ara", "goster", "oynat", "durdur",
-        "ozetle", "cevir",
+        "ozetle", "cevir", "cal", "olustur", "indir", "kaydet",
     ];
     kelimeler.iter().any(|k| FIILLER.contains(k))
 }
@@ -2114,6 +2213,10 @@ mod tests {
         assert!(!i2.contains("uzdogan"), "{i2}");
         let (i3, _) = tamamla(Some("bunu sil".into()), "eski rapor dosyasını");
         assert_eq!(i3, "bunu sil: eski rapor dosyasını");
+        // "Evet" ikinci sorunun da cevabidir; tek basina yeni istek sayilip "bununla ne yapayım" sorulmaz.
+        let (i4, k4) = tamamla(Some("temayı değiştir: koyuyu".into()), "Evet.");
+        assert_eq!(i4, "temayı değiştir: koyuyu: Evet.");
+        assert!(matches!(k4, Karar::Model { .. }));
         assert!(!bagimsiz_komut_mu("evet"));
         assert!(!bagimsiz_komut_mu("hayır"));
         assert!(!bagimsiz_komut_mu("Ahmet'e"));

@@ -15,6 +15,7 @@ pub struct World {
     pub doc_url: Option<(isize, String)>,
     pub hash: u64,
     pub size: (u32, u32),
+    pub monitors: Vec<Rect>,
     /// Gonderilen her sey.
     pub sent: Vec<String>,
     pub captured: Vec<Target>,
@@ -102,6 +103,7 @@ impl World {
             doc_url: None,
             hash: 100,
             size: (1000, 800),
+            monitors: vec![],
             sent: vec![],
             captured: vec![],
             listed: vec![],
@@ -193,7 +195,7 @@ impl Screen for Fake {
         })
     }
     fn monitors(&self) -> Result<Vec<Rect>> {
-        Ok(vec![])
+        Ok(self.with(|w| w.monitors.clone()))
     }
 }
 impl Input for Fake {

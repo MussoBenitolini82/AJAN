@@ -15,19 +15,24 @@ const FOCUS_LAG: Duration = Duration::from_millis(20);
 /// Onay penceresi kapaninca hedefin yeniden one gelmesi icin.
 const FRONT_WAIT: Duration = Duration::from_millis(600);
 /// Bu kadar ve daha kisa bekleme aynen uyunur; daha uzunu da bundan once bitmez.
-const WAIT_MIN: Duration = Duration::from_millis(1500);
+const WAIT_MIN: Duration = Duration::from_millis(900);
+/// Yeni icerigin geldigi ogelerden anlasilmiyorsa (`dolu`) bundan once bitmez.
+const WAIT_MIN_SLOW: Duration = Duration::from_millis(1500);
 /// Hedef yeniden aranmadan once tazelenen arayuzun oturmasi icin.
 const RENEW_WAIT: Duration = Duration::from_millis(100);
 /// Beklerken ekrana bakma araligi.
 const WAIT_STEP: Duration = Duration::from_millis(150);
 /// Degisen ekran bu kadar sabit kalinca durulmus sayilir (imlec ~530 ms'de bir yanip soner).
-const WAIT_CALM: Duration = Duration::from_millis(700);
+const WAIT_CALM: Duration = Duration::from_millis(500);
+const WAIT_CALM_SLOW: Duration = Duration::from_millis(700);
 /// Imlecin tam bir yanip sonmesi bu sureye sigar.
 const WAIT_BLINK: Duration = Duration::from_millis(1200);
 /// Video gibi hic durulmayan ekranda ogeler de izlenir: yeni sayfanin ogeleri bu kadar ayni kalirsa
 /// yuklenmis sayilir.
-const LIST_CALM: Duration = Duration::from_millis(900);
-const LIST_FROM: Duration = Duration::from_millis(1100);
+const LIST_CALM: Duration = Duration::from_millis(600);
+const LIST_FROM: Duration = Duration::from_millis(600);
+const LIST_CALM_SLOW: Duration = Duration::from_millis(900);
+const LIST_FROM_SLOW: Duration = Duration::from_millis(1100);
 const LIST_BUDGET: Duration = Duration::from_millis(250);
 /// Yakalama yavassa iki ornek yetmez: aradaki degisim kacmis olabilir.
 const WAIT_SAMPLES: u32 = 3;
@@ -78,6 +83,11 @@ impl Calm {
     fn new(before: Option<Look>) -> Self {
         Calm { old: before.into_iter().collect(), recent: VecDeque::new(), last: None, count: 0 }
     }
+    /// Son ekran, yeni bir ekran olarak ne kadardir sabit?
+    fn still(&self, now: Instant) -> Duration {
+        let Some(k) = self.last.filter(|_| self.count >= WAIT_SAMPLES) else { return Duration::ZERO };
+        self.recent.iter().rev().take_while(|(_, x)| *x == k).last().map_or(Duration::ZERO, |(t, _)| now - *t)
+    }
     /// Yeni ornek; `None` yakalanamadi demektir ve sabit kalma suresini sifirlar.
     fn add(&mut self, look: Option<Look>) -> bool {
         self.add_at(look, Instant::now())
@@ -105,8 +115,7 @@ impl Calm {
         while self.recent.get(1).is_some_and(|(t, _)| now - *t >= WAIT_BLINK) {
             self.recent.pop_front();
         }
-        let same = self.recent.iter().rev().take_while(|(_, x)| *x == k).last();
-        if self.count >= WAIT_SAMPLES && same.is_some_and(|(t, _)| now - *t >= WAIT_CALM) {
+        if self.still(now) >= WAIT_CALM_SLOW {
             return true;
         }
         // Yalniz iki hal arasinda gidip geliyorsa imlectir, ekran durulmustur.
@@ -128,6 +137,25 @@ fn signature(list: &[Element]) -> Option<u64> {
     }
     (!list.is_empty()).then(|| h.finish())
 }
+
+/// Yeni icerik gelmis gorunuyor mu? Iskelette oge azdir ya da eskisiyle aynidir; o zaman uzun sureler gecer.
+fn dolu(eski: &[Element], yeni: &[Element]) -> bool {
+    const YUKLENIYOR: &[&str] = &["yükleniyor", "yüklenmesini durdur", "loading", "lütfen bekle", "please wait"];
+    /// Baslik ve adres gibi birkac degisiklik icerik sayilmaz.
+    const YENI: usize = 5;
+    let bilinen: std::collections::HashSet<_> = eski.iter().map(|e| (&e.role, &e.name)).collect();
+    let fark = yeni.iter().filter(|e| !e.name.trim().is_empty() && !bilinen.contains(&(&e.role, &e.name))).count();
+    fark >= YENI
+        && yeni.len() * 4 >= eski.len() * 3
+        && !yeni.iter().any(|e| {
+            // "YÜKLENİYOR" kuculunce i'nin noktasi ayri karakter kalir.
+            let ad = e.name.to_lowercase().replace('\u{307}', "");
+            YUKLENIYOR.iter().any(|y| ad.contains(y))
+        })
+}
+
+/// Beklerken bakilan ogeler: ozetleri ve `dolu` olup olmadiklari.
+type Bakis = Option<(u64, bool)>;
 
 struct Run<'a> {
     snap: Option<Arc<Snapshot>>,
@@ -716,7 +744,6 @@ impl Engine {
     /// En cok `max` bekler. Ekran beklerken degisip durulursa gecen sureyi dondurur, yoksa `None`.
     fn wait(&self, run: &mut Run, max: Duration) -> Result<Option<Duration>> {
         let start = Instant::now();
-        let watch = (max > WAIT_MIN).then(|| self.watcher());
         let pick = self.next_pick(run.snap.as_deref());
         // Sondaki beklemede olcu modelin son gordugu ekrandir: yukleme model dusunurken bitmis olabilir.
         let seen = match &run.snap {
@@ -724,6 +751,7 @@ impl Engine {
             None if !run.sent => self.son_bakis(),
             s => s.clone(),
         };
+        let watch = (max > WAIT_MIN).then(|| self.watcher(seen.clone()));
         let before = seen.as_deref().and_then(|s| s.window.as_ref().map(|w| w.hwnd).zip(s.hash));
         let mut calm = Calm::new(before);
         let eski_liste = seen.as_deref().and_then(|s| signature(&s.elements));
@@ -736,18 +764,24 @@ impl Engine {
                 if let Some(hwnd) = asked {
                     if let Ok((hash, ogeler)) = got.try_recv() {
                         asked = None;
+                        let hizli = matches!(ogeler, Some(Some((_, true))));
                         if let Some(ogeler) = ogeler {
-                            liste = match (ogeler, liste) {
+                            liste = match (ogeler.map(|o| o.0), liste) {
                                 (Some(k), Some((x, t, n))) if x == k => Some((k, t, n + 1)),
                                 (Some(k), _) => Some((k, Instant::now(), 1)),
                                 (None, _) => None,
                             };
-                            if liste.is_some_and(|(k, t, n)| n >= WAIT_SAMPLES && t.elapsed() >= LIST_CALM && Some(k) != eski_liste) {
+                            // Ozet ayniysa `dolu` da aynidir.
+                            let sure = |t: Instant| if hizli { t.elapsed() >= LIST_CALM } else { t.max(start + LIST_FROM_SLOW).elapsed() >= LIST_CALM_SLOW };
+                            if liste.is_some_and(|(k, t, n)| n >= WAIT_SAMPLES && sure(t) && Some(k) != eski_liste) {
                                 run.izlendi = run.last.then_some(true);
                                 return Ok(Some(start.elapsed()));
                             }
                         }
-                        if calm.add(hash.map(|h| (hwnd, h))) && start.elapsed() >= WAIT_MIN {
+                        let durgun = calm.add(hash.map(|h| (hwnd, h)));
+                        let hizli = hizli && liste.is_some_and(|l| l.2 >= 2);
+                        let bitti = if hizli { durgun || calm.still(Instant::now()) >= WAIT_CALM } else { durgun };
+                        if bitti && start.elapsed() >= if hizli { WAIT_MIN } else { WAIT_MIN_SLOW } {
                             run.izlendi = run.last.then_some(false);
                             return Ok(Some(start.elapsed()));
                         }
@@ -778,9 +812,9 @@ impl Engine {
 
     /// Ozeti ayri parcacikta alir: donmus pencerenin yakalanmasi durdurmayi ve sureyi geciktirmez.
     /// Parcacik acilmaz ya da cokerse kanal kapanir, bekleme sureye doner.
-    /// `true` istenirse ogelerin ozeti de alinir.
+    /// `true` istenirse ogelerin ozeti de alinir; `eski` modelin gordugu ekrandir.
     #[allow(clippy::type_complexity)]
-    fn watcher(&self) -> (Sender<(Target, bool)>, Receiver<(Option<u64>, Option<Option<u64>>)>) {
+    fn watcher(&self, eski: Option<Arc<Snapshot>>) -> (Sender<(Target, bool)>, Receiver<(Option<u64>, Option<Bakis>)>) {
         let (ask, targets) = channel::<(Target, bool)>();
         let (give, got) = channel();
         let (screen, elements) = (self.parts.screen.clone(), self.parts.elements.clone());
@@ -788,7 +822,9 @@ impl Engine {
             for (t, ogeler) in targets {
                 let hash = screen.capture_hash(&t).ok().flatten().map(|(_, h)| h);
                 let ogeler = ogeler.then(|| match &t {
-                    Target::Window(w) => elements.list(w, ELEMENT_LIMIT, LIST_BUDGET).ok().and_then(|l| signature(&l)),
+                    Target::Window(w) => elements.list(w, ELEMENT_LIMIT, LIST_BUDGET).ok().and_then(|l| {
+                        signature(&l).map(|k| (k, eski.as_deref().is_some_and(|e| dolu(&e.elements, &l))))
+                    }),
                     _ => None,
                 });
                 if give.send((hash, ogeler)).is_err() {

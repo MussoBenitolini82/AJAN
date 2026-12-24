@@ -124,8 +124,18 @@ pub fn iz_birlestir(once: &str, yeni: &str) -> String {
     format!("- (önceki adımlar kısaltıldı)\n{}", &t[bas..])
 }
 
+/// Izin sonunda: is yapildi, cevabin sonunda soru soruldu.
+pub const SORULDU: &str = "- (araçlar kullanıldı, sonunda soru soruldu)\n";
+
 /// Modele verilen aciklama; `iz` guvenilmez ad icerebilir.
 pub fn istem_notu(iz: &str) -> String {
+    if iz.ends_with(SORULDU) {
+        return format!(
+            "Bu istekte araçları zaten kullandın ve cevabının sonunda kullanıcıya soru sordun:\n<yapilan>\n{iz}</yapilan>\n\
+             Yapılmış işi YİNELEME, gönderilmiş ya da gönderilmiş olabilecek mesajı yeniden gönderme; yalnız sorduğun şeyi cevaba göre yap. \
+             Belirsizse önce ekrandan doğrula; doğrulayamazsan SORU: ile sor.\n"
+        );
+    }
     let adimlar = if iz.trim().is_empty() { "- (kayıtlı adım yok)\n" } else { iz };
     format!(
         "Bu iş daha önce başladı; kullanıcı fareye ya da klavyeye dokununca yarıda kaldı, şimdi sürdürmeni istiyor. \

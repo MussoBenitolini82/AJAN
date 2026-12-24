@@ -162,8 +162,8 @@ pub fn duzeltme(metin: &str) -> Option<String> {
     (!olumsuz).then_some(ic)
 }
 
-/// Duyulan ve dogru cumlenin ayrilan ortasi: ogrenilecek kural. Okunusu ilgisizse ya da kisaysa None.
-pub fn kural(duyulan: &str, dogru: &str) -> Option<(String, String)> {
+/// Bastaki ve sondaki ortak sozcukler atilinca kalan ortalar.
+fn farkli(duyulan: &str, dogru: &str) -> (String, String) {
     let ayir = |s: &str| -> Vec<String> {
         s.split_whitespace().map(|w| w.trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ':' | '"')).to_string()).filter(|w| !w.is_empty()).collect()
     };
@@ -171,10 +171,27 @@ pub fn kural(duyulan: &str, dogru: &str) -> Option<(String, String)> {
     let ayni = |x: &String, y: &String| fold(x) == fold(y);
     let bas = a.iter().zip(&b).take_while(|(x, y)| ayni(x, y)).count();
     let son = a[bas..].iter().rev().zip(b[bas..].iter().rev()).take_while(|(x, y)| ayni(x, y)).count();
-    let (x, y) = (a[bas..a.len() - son].join(" "), b[bas..b.len() - son].join(" "));
+    (a[bas..a.len() - son].join(" "), b[bas..b.len() - son].join(" "))
+}
+
+/// Duyulan ve dogru cumlenin ayrilan ortasi: ogrenilecek kural. Okunusu ilgisizse ya da kisaysa None.
+pub fn kural(duyulan: &str, dogru: &str) -> Option<(String, String)> {
+    let (x, y) = farkli(duyulan, dogru);
     // Kisa sozcuk ("aç", "yaz") kural olursa baska cumleleri bozar.
     let uzun = sesler(&x).len() >= 5 && !y.is_empty() && x.split_whitespace().count() <= 4;
     (uzun && benzerlik(&sesler(&x), &sesler(&y)) >= 0.5).then_some((x, y))
+}
+
+/// Modelin verdigi duzeltme ayni sozun okunusu mu? Farki kisa olan obek ("Fark dosyası" = "Part dosyası")
+/// tek basina kural olamaz; tamami icin daha siki bakilir.
+pub(crate) fn ayni_soz(duyulan: &str, dogru: &str) -> bool {
+    if kural(duyulan, dogru).is_some() {
+        return true;
+    }
+    let (x, y) = farkli(duyulan, dogru);
+    let (x, y) = (sesler(&x), sesler(&y));
+    let obek = |s: &str| s.split_whitespace().count() >= 2;
+    obek(duyulan) && obek(dogru) && x.len() >= 3 && y.len() >= 3 && benzerlik(&x, &y) >= 0.5 && benzerlik(&sesler(duyulan), &sesler(dogru)) >= 0.8
 }
 
 #[cfg(test)]

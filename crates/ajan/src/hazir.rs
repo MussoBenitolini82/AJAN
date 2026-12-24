@@ -21,6 +21,15 @@ pub enum Is {
     Hesap(String, f64),
     HesapMakinesi { tuslar: String, islem: String, sonuc: f64 },
     Cozunurluk,
+    /// Ondeki pencere; `false` tam ekrandan cikar.
+    TamEkran(bool),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Son {
+    Bitti(String),
+    /// Istek modele kalir; modele verilecek bilgi.
+    Modele(String),
 }
 
 struct Soz<'a> {
@@ -134,6 +143,7 @@ pub fn coz(metin: &str) -> Option<Is> {
         .or_else(|| klasor(v))
         .or_else(|| hesap(v))
         .or_else(|| cozunurluk(v))
+        .or_else(|| tam_ekran_sozu(v).map(Is::TamEkran))
 }
 
 const YOUTUBE: &[&str] = &["youtube", "yutub", "yutup"];
@@ -451,6 +461,32 @@ fn cozunurluk(v: &[Soz]) -> Option<Is> {
 }
 
 /// En cok 6 ondalik, virgullu.
+/// Yalin "büyüt" ve "YouTube'da tam ekran aç" belirsizdir; onlar modele kalir.
+fn tam_ekran_sozu(v: &[Soz]) -> Option<bool> {
+    const AC: &[&str] = &[
+        "tam ekran yap", "tam ekran yapsana", "tam ekran yapar misin", "tam ekran yapabilir misin", "tam ekran ac", "tam ekran acsana",
+        "tam ekran acar misin", "tam ekrana al", "tam ekrana alsana", "tam ekrana alir misin", "tam ekrana gec", "tam ekrana gecer misin",
+        "ekranda buyut", "ekranda buyutsene", "ekranda buyutur musun",
+    ];
+    const CIK: &[&str] = &[
+        "tam ekrandan cik", "tam ekrandan ciksana", "tam ekrandan cikar misin", "tam ekrandan cikar", "tam ekrani kapat", "tam ekrani kapatsana",
+        "tam ekrani kapatir misin",
+    ];
+    let s: Vec<&str> = v.iter().map(|x| x.sade.as_str()).collect();
+    let s = s.strip_prefix(&["bu"]).unwrap_or(&s);
+    let video = matches!(s.first(), Some(&("videoyu" | "filmi" | "diziyi")));
+    if !video && s.len() != v.len() {
+        return None;
+    }
+    let is = s[usize::from(video)..].join(" ");
+    match is.as_str() {
+        "buyut" | "buyutsene" | "buyutur musun" if video => Some(true),
+        k if AC.contains(&k) => Some(true),
+        k if CIK.contains(&k) => Some(false),
+        _ => None,
+    }
+}
+
 fn yaz(n: f64) -> String {
     let s = format!("{n:.6}");
     let s = s.trim_end_matches('0').trim_end_matches('.').replace('.', ",");
@@ -482,10 +518,11 @@ fn ilk_video(sayfa: &str) -> Option<(String, Option<String>)> {
     Some((id.to_string(), ad.map(|a| a.chars().filter(|c| !c.is_control()).take(80).collect())))
 }
 
-pub fn yap(e: &motor::Engine, stop: &StopToken, is: &Is, durum: &dyn Fn(&str)) -> Result<String, String> {
+pub fn yap(e: &motor::Engine, stop: &StopToken, is: &Is, durum: &dyn Fn(&str)) -> Result<Son, String> {
     use crate::aninda::adres_ac;
     let dur = || stop.check().map_err(|x| x.to_string());
-    Ok(match is {
+    Ok(Son::Bitti(match is {
+        Is::TamEkran(ac) => return tam_ekran(e, stop, *ac).map_err(|x| x.to_string()),
         Is::YoutubeOynat(q) => {
             durum(&format!("YouTube'da “{q}” aranıyor…"));
             let ara = format!("https://www.youtube.com/results?search_query={}", kodla(q));
@@ -551,6 +588,148 @@ pub fn yap(e: &motor::Engine, stop: &StopToken, is: &Is, durum: &dyn Fn(&str)) -
                 cok => format!("Ekranların: {}.", cok.join(", ")),
             }
         }
+    }))
+}
+
+/// Site, basliktaki adlari ve videonun acik oldugu yollar (bos: sayfadan anlasilmaz).
+type VideoSitesi = (&'static [&'static str], &'static [&'static str], &'static [&'static str]);
+const VIDEO: &[VideoSitesi] = &[
+    (&["youtube.com"], &["youtube"], &["/watch", "/live/", "/embed/"]),
+    (&["netflix.com"], &["netflix"], &["/watch"]),
+    (&["primevideo.com"], &["prime video"], &[]),
+    (&["amazon.com", "amazon.com.tr", "amazon.co.uk", "amazon.de"], &["prime video"], &["/gp/video", "/video"]),
+    (&["disneyplus.com"], &["disney+", "disney plus"], &["/play", "/video", "/tr-tr/play", "/tr-tr/video"]),
+    (&["twitch.tv"], &["twitch"], &[]),
+    (&["blutv.com", "hbomax.com", "max.com"], &["blutv", "hbo max"], &[]),
+    (&["exxen.com"], &["exxen"], &[]),
+    (&["gain.tv"], &["gain", "gain tv"], &[]),
+    (&["tabii.com", "trtizle.com"], &["tabii", "trt izle"], &[]),
+    (&["udemy.com"], &["udemy"], &["/course"]),
+];
+
+/// Adres cubugu okunduysa o belirler; yoksa pencere basligi.
+fn video_sayfasi(exe: &str, baslik: &str, adres: Option<&str>) -> bool {
+    if let Some(a) = adres {
+        let a = a.split_once("://").map_or(a, |(_, k)| k);
+        let (site, yol) = a.split_at(a.find(['/', '?', '#']).unwrap_or(a.len()));
+        return VIDEO.iter().any(|(siteler, _, yollar)| {
+            siteler.iter().any(|s| site == *s || site.strip_suffix(s).is_some_and(|b| b.ends_with('.')))
+                && (yollar.is_empty() || yollar.iter().any(|y| yol.starts_with(y)))
+        });
+    }
+    let b = fold(baslik).replace([':', '|', '–', '—'], " - ");
+    let mut p: Vec<&str> = b.split(" - ").map(str::trim).filter(|s| !s.is_empty()).collect();
+    if p.last().is_some_and(|s| ["chrome", "edge", "firefox", "opera", "brave", "vivaldi"].iter().any(|t| s.contains(t))) {
+        p.pop();
+    }
+    let ad_mi = |s: &str, ad: &str| s == ad || s.strip_prefix(ad).is_some_and(|k| k.starts_with(" ve ") || k.starts_with(" and "));
+    // Edge sonda profil adini da yazar. Prime Video adini basa yazar.
+    let sondan = if exe == "msedge.exe" { 2 } else { 1 };
+    p.iter().enumerate().any(|(i, s)| {
+        VIDEO.iter().flat_map(|v| v.1).any(|ad| {
+            let yerinde = i + sondan >= p.len() || *ad == "prime video" && i == 0;
+            // "YouTube" tek basina ana sayfadir.
+            yerinde && ad_mi(s, ad) && (*ad != "youtube" || i > 0)
+        })
+    })
+}
+
+fn tarayici_mi(exe: &str) -> bool {
+    ["chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "vivaldi.exe"].contains(&exe)
+}
+
+/// Sirayla denenecek tuslar; `None`: pencere taninmiyor.
+fn tam_tuslari(ac: bool, exe: &str, baslik: &str, adres: Option<&str>) -> Option<&'static [&'static str]> {
+    Some(match (exe, ac) {
+        (x, true) if tarayici_mi(x) => if video_sayfasi(x, baslik, adres) { &["f"] } else { &["f11"] },
+        // F11 ile acilan tam ekran Esc ile kapanmaz.
+        (x, false) if tarayici_mi(x) => &["esc", "f11"],
+        ("vlc.exe", true) if fold(baslik).contains("vlc") => &["f"],
+        ("microsoft.media.player.exe" | "video.ui.exe", true) => &["f11"],
+        ("wmplayer.exe", true) => &["alt+enter"],
+        ("vlc.exe" | "microsoft.media.player.exe" | "video.ui.exe" | "wmplayer.exe", false) => &["esc"],
+        _ => return None,
+    })
+}
+
+fn kaplar(p: ortak::Rect, ekranlar: &[ortak::Rect]) -> bool {
+    ekranlar.iter().any(|m| m.w > 0 && p.x <= m.x && p.y <= m.y && p.x + p.w >= m.x + m.w && p.y + p.h >= m.y + m.h)
+}
+
+/// Tek harf buraya yazi olarak gider.
+fn yazi_alani(x: &ortak::Element) -> bool {
+    let yazilir = x.acts.contains(&ortak::ElementAct::SetValue) && !matches!(x.role.as_str(), "document" | "slider");
+    x.focused && (x.password || yazilir || matches!(x.role.as_str(), "field" | "combobox"))
+}
+
+fn adres_cubugu(o: &[ortak::Element]) -> Option<&str> {
+    const ADLAR: &[&str] = &["adres ve arama", "address and search", "adres girin", "enter address", "adres cubugu", "address bar", "address field"];
+    let x = o.iter().find(|x| matches!(x.role.as_str(), "field" | "combobox") && ADLAR.iter().any(|a| fold(&x.name).contains(a)))?;
+    x.value.as_deref().map(str::trim).filter(|v| v.contains('.') && !v.contains(' '))
+}
+
+fn tam_ekran(e: &motor::Engine, stop: &StopToken, ac: bool) -> ortak::Result<Son> {
+    use ortak::{Action, Error};
+    let modele = |s: &str| Ok(Son::Modele(s.into()));
+    crate::mesaj::iptalli(stop, |c| {
+        let bas = Instant::now();
+        let w = loop {
+            stop.check()?;
+            // Odak Ajan'dan onceki pencereye donuyor olabilir.
+            if let Some(w) = e.windows()?.into_iter().find(|w| w.foreground) {
+                break w;
+            }
+            if bas.elapsed() > Duration::from_millis(800) {
+                return modele("Önde bir pencere bulunamadı; tam ekran için hiçbir tuşa basılmadı.");
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        };
+        if tam_tuslari(ac, &w.exe, &w.title, None).is_none() {
+            return modele("Öndeki pencerenin tam ekran tuşu bilinmiyor; hiçbir tuşa basılmadı.");
+        }
+        let ekranlar = e.monitors()?;
+        // Gorev cubugu gizliyken buyutulmus pencere de ekrani kaplar; onun basligi durur.
+        let baslikli = |h| (tarayici_mi(&w.exe) || w.exe == "vlc.exe") && crate::pencere_duzen::baslik_cubuklu(h);
+        let tam = |r| kaplar(r, &ekranlar) && !baslikli(w.hwnd);
+        if tam(w.rect) == ac {
+            return Ok(Son::Bitti(if ac { "Zaten tam ekran." } else { "Tam ekranda değil." }.into()));
+        }
+        let bak = || e.observe(&motor::ObserveOptions { image: false, window: Some(w.hwnd), ..Default::default() });
+        let mut o = match bak() {
+            Err(Error::Stale(_) | Error::NotFound(_)) => return modele("Pencere değişti; tam ekran için hiçbir tuşa basılmadı."),
+            o => o?,
+        };
+        let tuslar = tam_tuslari(ac, &w.exe, &w.title, adres_cubugu(&o.elements)).unwrap_or_default();
+        // Ogeleri okunamayan sayfada odagin nerede oldugu bilinmez.
+        if tuslar == ["f"] && (o.elements.iter().any(yazi_alani) || o.elements.is_empty() && tarayici_mi(&w.exe)) {
+            return modele("Odak yazı alanında olabilir; f tuşuna basılmadı.");
+        }
+        for (i, t) in tuslar.iter().enumerate() {
+            if i > 0 {
+                o = bak()?;
+            }
+            match crate::mesaj::eyle(e, Some(o.id), vec![Action::Key { combo: t.to_string() }], c) {
+                Err(Error::Stale(_) | Error::NotFound(_) | Error::Unsupported(_)) if i == 0 => {
+                    return modele("Pencere değişti; tam ekran için hiçbir tuşa basılmadı.");
+                }
+                r => r?,
+            };
+            let bas = Instant::now();
+            loop {
+                stop.check()?;
+                let Some(p) = e.windows()?.into_iter().find(|p| p.hwnd == w.hwnd) else { break };
+                if tam(p.rect) == ac {
+                    return Ok(Son::Bitti(if ac { "Tam ekran yaptım." } else { "Tam ekrandan çıktım." }.into()));
+                }
+                if bas.elapsed() > Duration::from_millis(1500) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        // Ayni tus yinelenirse gec gelen degisimi geri cevirir.
+        let sonuc = if ac { "tam ekran olmadı" } else { "tam ekrandan çıkmadı" };
+        Ok(Son::Modele(format!("{} tuşuna basıldı ama pencere {sonuc}. Aynı tuşa yeniden basmadan önce ekrana bak.", tuslar.join(", "))))
     })
 }
 
@@ -653,8 +832,146 @@ fn hesap_makinesi(e: &motor::Engine, stop: &StopToken, tuslar: &str) -> ortak::R
 }
 
 #[cfg(test)]
+#[path = "../../motor/tests/ortam/mod.rs"]
+mod ortam;
+
+#[cfg(test)]
 mod testler {
     use super::*;
+    use ortak::{ElementAct, Rect};
+
+    const EKRAN: Rect = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+    const PENCERE: Rect = Rect { x: 0, y: 0, w: 1920, h: 1032 };
+
+    /// Sahte pencere; `tuslar` tam ekrani ceviren tuslardir.
+    fn tam_dene(ac: bool, exe: &str, baslik: &str, tam: bool, tuslar: &'static [&'static str], oge: Vec<ortak::Element>) -> (Son, Vec<String>) {
+        let k = ortam::guvenli_kit();
+        k.fake.with(|w| {
+            let mut p = ortam::window(1, exe, baslik);
+            (p.foreground, p.rect) = (true, if tam { EKRAN } else { PENCERE });
+            (w.windows, w.monitors, w.focused, w.elements) = (vec![p], vec![EKRAN], oge.iter().find(|x| x.focused).cloned(), oge);
+            w.on_send = Some(Box::new(move |w| {
+                let s = w.sent.last().unwrap().clone();
+                if tuslar.iter().any(|t| s == format!("tus {t}")) {
+                    let r = w.win(1).rect;
+                    w.win(1).rect = if r == EKRAN { PENCERE } else { EKRAN };
+                }
+            }));
+        });
+        let son = yap(&k.engine, &k.stop, &Is::TamEkran(ac), &|_| {}).unwrap();
+        (son, k.fake.sent())
+    }
+    fn sayfa(adres: &str) -> Vec<ortak::Element> {
+        let mut a = ortam::element(1, "field", "Adres ve arama çubuğu", 10, &[ElementAct::SetValue]);
+        a.value = Some(adres.into());
+        vec![a, ortam::element(2, "button", "Oynat", 90, &[ElementAct::Invoke])]
+    }
+    const YT: &str = "Lofi - YouTube - Google Chrome";
+    fn bitti(s: &str) -> Son {
+        Son::Bitti(s.into())
+    }
+
+    #[test]
+    fn tam_ekran_cumleleri() {
+        for (m, ac) in [
+            ("tam ekran yap", true), ("Tam ekrana al.", true), ("videoyu tam ekran yap", true), ("filmi tam ekran yap", true),
+            ("diziyi tam ekran yapar mısın", true), ("videoyu büyüt", true), ("ekranda büyüt", true), ("tam ekran aç", true),
+            ("bu videoyu tam ekran yap lütfen", true), ("tam ekrandan çık", false), ("tam ekranı kapat", false),
+        ] {
+            assert_eq!(coz(m), Some(Is::TamEkran(ac)), "{m}");
+            // Daha once bakan cozuculer cumleyi kapmasin.
+            assert!(crate::aninda::sinifla(m).is_none() && crate::pencere_duzen::coz(m).is_none() && crate::mesaj::coz(m).is_none(), "{m}");
+        }
+        for m in [
+            "büyüt", "küçült", "ekranı büyüt", "yazıyı büyüt", "resmi büyüt", "videoyu küçült", "pencereyi büyüt", "YouTube'da tam ekran aç", "tam ekran", "tam ekran yapma",
+            "videoyu tam ekran yapma", "tam ekrandan çıkma", "tam ekran nasıl yapılır", "videoyu tam ekran yap ve sesi aç", "bu tam ekran yap", "videoyu kapat",
+            "pencereyi tam ekran yap", "Chrome'u tam ekran yap", "PowerPoint sunumunu tam ekran oynat",
+        ] {
+            assert_eq!(coz(m), None, "{m}");
+        }
+    }
+
+    #[test]
+    fn tam_ekran_tusu_pencereye_gore_secilir() {
+        let t = |exe: &str, b: &str, adres: Option<&str>| tam_tuslari(true, exe, b, adres).map(|t| t[0]);
+        for (exe, b) in [
+            ("chrome.exe", YT), ("chrome.exe", "(3) Lofi - YouTube"), ("firefox.exe", "Lofi - YouTube — Mozilla Firefox"),
+            ("msedge.exe", "Lofi - YouTube ve 3 sayfa daha - Kişisel - Microsoft\u{200b} Edge"), ("chrome.exe", "Netflix - Google Chrome"),
+            ("chrome.exe", "Prime Video: Yüzüklerin Efendisi - Google Chrome"), ("opera.exe", "Kanal - Twitch - Opera"), ("chrome.exe", "Loki | Disney+ - Google Chrome"),
+            ("chrome.exe", "Kurs: Python | Udemy - Google Chrome"), ("vlc.exe", "film.mkv - VLC medya oynatıcısı"),
+        ] {
+            assert_eq!(t(exe, b, None), Some("f"), "{b}");
+        }
+        for b in ["YouTube - Google Chrome", "Ödev - Google Docs - Google Chrome", "netflix - Google'da Ara - Google Chrome", "YouTube tarihi - Vikipedi - Google Chrome", ""] {
+            assert_eq!(t("chrome.exe", b, None), Some("f11"), "{b}");
+        }
+        // Arama sonuclarinin basligi video sayfasininkine benzer; adres ayirir.
+        assert_eq!(t("chrome.exe", YT, Some("youtube.com/results?search_query=lofi")), Some("f11"));
+        assert_eq!(t("chrome.exe", YT, Some("https://www.youtube.com/watch?v=1")), Some("f"));
+        assert_eq!(t("chrome.exe", YT, Some("sahteyoutube.com/watch?v=1")), Some("f11"));
+        assert_eq!(t("microsoft.media.player.exe", "Medya Oynatıcı", None), Some("f11"));
+        assert_eq!(t("wmplayer.exe", "Windows Media Player", None), Some("alt+enter"));
+        assert_eq!(tam_tuslari(false, "chrome.exe", YT, None), Some(&["esc", "f11"][..]));
+        for exe in ["notepad.exe", "explorer.exe", "powerpnt.exe", ""] {
+            assert!(tam_tuslari(true, exe, "Lofi - YouTube", None).is_none() && tam_tuslari(false, exe, "", None).is_none(), "{exe}");
+        }
+    }
+
+    #[test]
+    fn ekrani_kaplama() {
+        let sol = Rect { x: -2560, y: -200, w: 2560, h: 1440 };
+        assert!(kaplar(EKRAN, &[sol, EKRAN]) && kaplar(sol, &[EKRAN, sol]) && kaplar(Rect { x: -8, y: -8, w: 1936, h: 1096 }, &[EKRAN]));
+        assert!(!kaplar(PENCERE, &[EKRAN, sol]) && !kaplar(Rect { x: 1, ..EKRAN }, &[EKRAN]) && !kaplar(EKRAN, &[]));
+    }
+
+    #[test]
+    fn tam_ekran_yapilir_ve_cikilir() {
+        let y = || sayfa("youtube.com/watch?v=1");
+        assert_eq!(tam_dene(true, "chrome.exe", YT, false, &["f"], y()), (bitti("Tam ekran yaptım."), vec!["tus f".into()]));
+        assert_eq!(tam_dene(true, "chrome.exe", "Vikipedi - Google Chrome", false, &["f11"], sayfa("tr.wikipedia.org")), (bitti("Tam ekran yaptım."), vec!["tus f11".into()]));
+        assert_eq!(tam_dene(false, "chrome.exe", YT, true, &["esc"], y()), (bitti("Tam ekrandan çıktım."), vec!["tus esc".into()]));
+        // F11 ile acilmis.
+        assert_eq!(tam_dene(false, "chrome.exe", YT, true, &["f11"], y()), (bitti("Tam ekrandan çıktım."), vec!["tus esc".into(), "tus f11".into()]));
+        // Zaten istenen halde: tusa basilmaz.
+        assert_eq!(tam_dene(true, "chrome.exe", YT, true, &["f"], y()), (bitti("Zaten tam ekran."), vec![]));
+        assert_eq!(tam_dene(false, "vlc.exe", "a - VLC", false, &["esc"], vec![]), (bitti("Tam ekranda değil."), vec![]));
+        assert_eq!(tam_dene(true, "vlc.exe", "a - VLC", false, &["f"], vec![]).0, bitti("Tam ekran yaptım."));
+    }
+
+    #[test]
+    fn tam_ekran_emin_degilse_modele_kalir() {
+        let modele = |(son, giden): (Son, Vec<String>), beklenen: &[&str]| {
+            assert!(matches!(son, Son::Modele(_)), "{son:?}");
+            assert_eq!(giden, beklenen);
+        };
+        // Tus ise yaramadi: bir kez basilir.
+        modele(tam_dene(true, "chrome.exe", YT, false, &[], sayfa("youtube.com/watch?v=1")), &["tus f"]);
+        modele(tam_dene(true, "notepad.exe", "Not", false, &["f11"], vec![]), &[]);
+        // Odak yazi alaninda ya da bilinmiyor.
+        for (rol, acts) in [("field", &[][..]), ("combobox", &[]), ("group", &[ElementAct::SetValue])] {
+            let mut o = sayfa("youtube.com/watch?v=1");
+            o.push(ortak::Element { focused: true, ..ortam::element(3, rol, "Yorum ekle", 300, acts) });
+            modele(tam_dene(true, "chrome.exe", YT, false, &["f"], o), &[]);
+        }
+        modele(tam_dene(true, "chrome.exe", YT, false, &["f"], vec![]), &[]);
+        let mut o = sayfa("youtube.com/watch?v=1");
+        o.push(ortak::Element { focused: true, ..ortam::element(3, "document", "Lofi", 100, &[ElementAct::Focus]) });
+        assert_eq!(tam_dene(true, "chrome.exe", YT, false, &["f"], o).0, bitti("Tam ekran yaptım."));
+    }
+
+    #[test]
+    fn tam_ekran_kullanici_dokununca_durur() {
+        let k = ortam::guvenli_kit();
+        let s = k.stop.clone();
+        k.fake.with(|w| {
+            let mut p = ortam::window(1, "chrome.exe", YT);
+            (p.foreground, p.rect) = (true, EKRAN);
+            (w.windows, w.monitors, w.elements) = (vec![p], vec![EKRAN], sayfa("youtube.com/watch?v=1"));
+            w.on_send = Some(Box::new(move |_| s.pause()));
+        });
+        assert!(yap(&k.engine, &k.stop, &Is::TamEkran(false), &|_| {}).is_err());
+        assert_eq!(k.fake.sent(), ["tus esc"], "ikinci tusa gecilmez");
+    }
 
     #[test]
     fn taninan_cumleler() {

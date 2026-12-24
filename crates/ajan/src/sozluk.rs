@@ -22,6 +22,13 @@ const KULLANIM: &str = "Kullanım:\n\
 pub struct Kural {
     pub yanlis: String,
     pub dogru: String,
+    /// Ogrenildigi an (ms); eski dosyada yoktur.
+    #[serde(default, skip_serializing_if = "sifir_mi")]
+    pub zaman: u64,
+}
+
+fn sifir_mi(z: &u64) -> bool {
+    *z == 0
 }
 
 /// Yaygın Türkçe Whisper yanlış duymaları için yerleşik düzeltme kuralları.
@@ -91,7 +98,7 @@ fn tr_kucuk_char(c: char) -> char {
     }
 }
 
-fn tr_kucuk(s: &str) -> String {
+pub(crate) fn tr_kucuk(s: &str) -> String {
     s.chars().map(tr_kucuk_char).collect()
 }
 
@@ -236,11 +243,24 @@ pub fn duzelt_kurallarla(metin: &str, kullanici_kurallari: &[Kural]) -> String {
 
 /// Kullanıcının düzeltmesinden öğrenilen kuralı kaydeder; olmazsa `false`.
 pub fn ogren(yanlis: &str, dogru: &str) -> bool {
+    dosya_yolu().is_some_and(|y| ogren_yola(yanlis, dogru, &y, true))
+}
+
+/// `ez`: aynı söz için var olan kural değişebilir.
+pub(crate) fn ogren_yola(yanlis: &str, dogru: &str, yol: &Path, ez: bool) -> bool {
     // Ayraçlar `ekle` biçimini bozar.
     let temiz = |s: &str| !s.contains(['=', '>', '\n']);
-    let Some(yol) = dosya_yolu().filter(|_| temiz(yanlis) && temiz(dogru)) else { return false };
-    let m = ekle_isle(&format!("{yanlis} = {dogru}"), &yol);
-    m.starts_with("Sözlük kuralı")
+    temiz(yanlis) && temiz(dogru) && ekle_isle(&format!("{yanlis} = {dogru}"), yol, ez).starts_with("Sözlük kuralı")
+}
+
+/// Kullanıcının bu söz için kuralı var mı? Okunamayan sözlükte de `true`: üstüne yazılmasın.
+pub(crate) fn kural_var(yanlis: &str, yol: &Path) -> bool {
+    yukle_yoldan(yol).map_or(true, |v| v.iter().any(|k| tr_kucuk(&k.yanlis) == tr_kucuk(yanlis)))
+}
+
+/// En son öğrenilen kural; eski kayıtlarda dosyadaki son sıra geçerlidir.
+pub(crate) fn son_kural(yol: &Path) -> Result<Option<Kural>, String> {
+    Ok(yukle_yoldan(yol)?.into_iter().max_by_key(|k| k.zaman))
 }
 
 /// `/sozluk` komutunu varsayılan dosya yoluyla işler.
@@ -264,10 +284,10 @@ pub fn komut_isle_yolla(arg: &str, yol: &Path) -> String {
     };
 
     match alt.as_str() {
-        "ekle" => ekle_isle(kalan, yol),
+        "ekle" => ekle_isle(kalan, yol, true),
         "sil" => sil_isle(kalan, yol),
-        "unut" => match yukle_yoldan(yol).ok().and_then(|k| k.last().map(|k| k.yanlis.clone())) {
-            Some(y) => sil_isle(&y, yol),
+        "unut" => match son_kural(yol).ok().flatten() {
+            Some(k) => sil_isle(&k.yanlis, yol),
             None => "Öğrendiğim bir düzeltme yok.".into(),
         },
         _ => KULLANIM.into(),
@@ -291,7 +311,7 @@ fn ayir_ekle(girdi: &str) -> Option<(&str, &str)> {
     Some((yanlis, dogru))
 }
 
-fn ekle_isle(kalan: &str, yol: &Path) -> String {
+fn ekle_isle(kalan: &str, yol: &Path, ez: bool) -> String {
     let Some((yanlis, dogru)) = ayir_ekle(kalan) else {
         return "Biçim: `/sozluk ekle <yanlış> = <doğru>` veya `/sozluk ekle <yanlış> -> <doğru>`"
             .into();
@@ -306,11 +326,15 @@ fn ekle_isle(kalan: &str, yol: &Path) -> String {
     };
     let hedef = tr_kucuk(yanlis);
     let guncellendi = if let Some(mevcut) = kurallar.iter_mut().find(|k| tr_kucuk(&k.yanlis) == hedef) {
+        if !ez {
+            return format!("`{yanlis}` için zaten bir kural var.");
+        }
         mevcut.yanlis = yanlis.to_string();
         mevcut.dogru = dogru.to_string();
+        mevcut.zaman = crate::ogrenilen::simdi();
         true
     } else {
-        kurallar.push(Kural { yanlis: yanlis.to_string(), dogru: dogru.to_string() });
+        kurallar.push(Kural { yanlis: yanlis.to_string(), dogru: dogru.to_string(), zaman: crate::ogrenilen::simdi() });
         false
     };
 
@@ -441,7 +465,7 @@ mod tests {
             let is = s.spawn(|| komut_isle_yolla("ekle kod = Code", &yol));
             std::thread::sleep(std::time::Duration::from_millis(150));
             assert!(!is.is_finished(), "kilit beklenmedi");
-            kaydet_kilitsiz(&yol, &[Kural { yanlis: "disko".into(), dogru: "Discord".into() }]).unwrap();
+            kaydet_kilitsiz(&yol, &[Kural { yanlis: "disko".into(), dogru: "Discord".into(), zaman: 0 }]).unwrap();
             drop(kilit);
             assert!(is.join().unwrap().contains("eklendi"));
         });
@@ -513,7 +537,7 @@ mod tests {
         let _ = komut_isle_yolla("ekle dıskort = discord", &yol);
         let _ = komut_isle_yolla("ekle ahmed = Ahmet", &yol);
         let mut kurallar = yukle_yoldan(&yol).unwrap();
-        kurallar.push(Kural { yanlis: "bos".into(), dogru: "   ".into() });
+        kurallar.push(Kural { yanlis: "bos".into(), dogru: "   ".into(), zaman: 0 });
         let kelimeler = ipucu_kelimeleri_kurallardan(&kurallar);
         assert_eq!(kelimeler, vec!["Discord".to_string(), "Ahmet".to_string()]);
         let _ = std::fs::remove_dir_all(yol.parent().unwrap());

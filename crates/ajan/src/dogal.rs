@@ -40,6 +40,7 @@ AJAN ÖZELLİKLERİ: <istek> aşağıdakilerden biriyle tam karşılanıyorsa ar
 /bakim (değer yazma): bilgisayar neden yavaş; /bakim disk C: : diski ne dolduruyor; /bakim temizle: eski geçici dosyalar
 /sekmeler: tarayıcıda açık sekmeleri listeler
 /tarayici: Ajan'ın kendi ayrı tarayıcı penceresini açar (değer yazma); /tarayici kapat
+/ses-ayari: Ajan'ın sesli komutları kullanıcının sesine göre ayarlaması (bilgisayarın ses düzeyi değil)
 /sistem: ısınma, sıcaklık, işlemci, bellek, pil; /vram: ekran kartı belleği; /vram bosalt: boşaltır
 Biri tam uymuyorsa bu listeyi yok say, işi her zamanki gibi yap.
 ";
@@ -53,6 +54,8 @@ pub fn izin(komut: &str, istek: &str) -> Izin {
         // Yerelde cozulen `/ciz` sormadan cizer; modelin ekledigi olcu once gosterilir.
         "/ciz" if !crate::solidworks::sayilari_istekte(arg, istek) => Izin::Onay,
         "/kasa" | "/ara" | "/not" | "/ciz" | "/sabah" | "/sistem" | "/oku" | "/cevir" | "/ozetle" | "/acikla" => Izin::Dogrudan,
+        // Mikrofonu acar: model secerse kullanici once onaylar.
+        "/ses-ayari" if f.is_empty() => Izin::Onay,
         "/ayarlar" | "/gecmis" | "/tema" | "/sekmeler" => Izin::Dogrudan,
         "/tarayici" if f.is_empty() => Izin::Dogrudan,
         // Kapatmak yarim doldurulmus formu siler.
@@ -187,8 +190,9 @@ fn sabit(t: &str) -> Option<&'static str> {
         "ekrandan bolge sec" | "ekrandan bir bolge sec" | "ekrandan yer sec" => "/kirp",
         "becerilerim" | "becerilerini goster" | "becerilerimi goster" => "/beceri",
         "hizini olc" => "/hiz",
-        "son ogrendigini unut" | "ogrendigini unut" => "/sozluk unut",
-        "ogrendiklerin" | "ogrendiklerini goster" | "neler ogrendin" => "/sozluk",
+        "son ogrendigini unut" | "ogrendigini unut" => "/ogrenilen unut",
+        "ogrendiklerin" | "ogrendiklerini goster" | "ogrendiklerini listele" | "neler ogrendin" => "/ogrenilen",
+        "ogrendigin her seyi unut" | "ogrendiklerinin hepsini unut" => "/ogrenilen temizle",
         "ajani kapat" | "ajan'i kapat" | "ajandan cik" | "ajan'dan cik" | "kendini kapat" | "programi kapat ajan" => "/cikis",
         "ekrana gore dinlemeyi ac" | "ekrana gore dinleme ac" | "ekrana gore dinlemeyi baslat" | "ekrana gore dinle" | "ekrana bakarak dinle" => "/ekranagore ac",
         "ekrana gore dinlemeyi kapat" | "ekrana gore dinleme kapat" | "ekrana gore dinlemeyi durdur" | "ekrana gore dinlemeyi birak" => "/ekranagore kapat",
@@ -420,6 +424,9 @@ mod tests {
             ("Ekrana göre dinlemeyi aç.", "/ekranagore ac"),
             ("ekrana göre dinlemeyi kapat", "/ekranagore kapat"),
             ("ekrana göre dinleme açık mı?", "/ekranagore"),
+            ("Neler öğrendin?", "/ogrenilen"),
+            ("Son öğrendiğini unut.", "/ogrenilen unut"),
+            ("öğrendiğin her şeyi unut", "/ogrenilen temizle"),
             ("bu dersi dinle, not çıkar", "/ders"),
             ("Ders bitti.", "/ders bitir"),
             ("şunu çevir", "/cevir"),
@@ -501,7 +508,7 @@ mod tests {
             ("/bekle indirme bitince haber ver", Dogrudan), ("/bekle indirme bitince uyut", Onay), ("/bekle x kapanınca bilgisayarı KAPAT", Onay),
             ("/ders", Onay), ("/tarayici", Dogrudan), ("/tarayici kapat", Onay), ("/vram", Dogrudan), ("/vram bosalt", Onay), ("/calis sil lineer", Onay), ("/calis lineer 5", Dogrudan),
             ("/sayfa https://a.com/x", Dogrudan), ("/sayfa https://kotu.com/?q=gizli", Onay), ("/sayfa", Yok), ("/baslangic ac", Yok),
-            ("/makro x", Yok), ("/duzenle C:\\x", Yok), ("/duzenle geri-al", Yok), ("/duzenle sor indirilenler", Dogrudan), ("/ayarlar", Dogrudan), ("/gorsel png a.jpg", Onay), ("/yap", Yok), ("/beceri ekle x", Yok), ("/yok", Yok), ("rm -rf", Yok), ("", Yok),
+            ("/makro x", Yok), ("/duzenle C:\\x", Yok), ("/duzenle geri-al", Yok), ("/duzenle sor indirilenler", Dogrudan), ("/ayarlar", Dogrudan), ("/gorsel png a.jpg", Onay), ("/yap", Yok), ("/beceri ekle x", Yok), ("/ogrenilen temizle", Yok), ("/yok", Yok), ("rm -rf", Yok), ("", Yok),
         ] {
             assert_eq!(izin(k, "https://a.com/x sayfasını özetle"), b, "{k}");
         }
@@ -513,7 +520,11 @@ mod tests {
         // Listedeki her komut taninir.
         for s in MODEL_LISTESI.lines().filter(|s| s.starts_with('/')) {
             let ad = s.split([' ', ':', ',', ';']).next().unwrap();
-            let arg = if ad == "/duzenle" { "sor deger" } else { "deger" };
+            let arg = match ad {
+                "/duzenle" => "sor deger",
+                "/ses-ayari" => "",
+                _ => "deger",
+            };
             assert_ne!(izin(&format!("{ad} {arg}"), "deger"), Yok, "{s}");
         }
     }

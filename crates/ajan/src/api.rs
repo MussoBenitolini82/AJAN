@@ -544,7 +544,8 @@ fn gemini_dongu(
 fn metni_sona_cevir(m: &str, arac_calisti: bool) -> Son {
     // Qwen3/DeepSeek gibi modellerin olasi <think>...</think> bloklarini temizle.
     let temiz = if let Some((_, arka)) = m.split_once("</think>") { arka } else { m };
-    let m = temiz.trim();
+    let m = crate::ogrenilen::ayikla(temiz.trim());
+    let m = m.trim();
     if let Some(q) = m.strip_prefix("SORU:") {
         return Son::Soru(kisalt(q.trim(), SORU_SINIRI));
     }

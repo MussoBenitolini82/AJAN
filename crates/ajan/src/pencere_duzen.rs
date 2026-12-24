@@ -153,9 +153,6 @@ pub(crate) fn coz(metin: &str) -> Option<PencereIsi> {
         return hepsi.contains(&h).then_some(PencereIsi::YanYana);
     }
     const TAM: &[&str] = &["tam ekran yap", "tam ekran yapsana", "tam ekran yapar misin"];
-    if TAM.contains(&s.as_str()) {
-        return Some(PencereIsi::Buyut(Hedef::On));
-    }
     type Kur = fn(Hedef) -> PencereIsi;
     let isler: [(&[&str], Kur); 4] = [
         (TAM, PencereIsi::Buyut),
@@ -229,6 +226,17 @@ fn ekran_sec(istek: Ekran, simdiki: usize, n: usize) -> Option<usize> {
         Ekran::Sira(s) => (1..=n).contains(&s).then(|| s - 1),
         Ekran::Diger => (n > 1).then(|| (simdiki + 1) % n),
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn baslik_cubuklu(h: isize) -> bool {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_STYLE, WS_CAPTION}};
+    unsafe { GetWindowLongPtrW(HWND(h as *mut _), GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn baslik_cubuklu(_h: isize) -> bool {
+    false
 }
 
 /// Isi uygular ve kisa Turkce sonuc dondurur.
@@ -708,7 +716,6 @@ mod tests {
         use PencereIsi::*;
         for (s, b) in [
             ("pencereyi tam ekran yap", Buyut(Hedef::On)),
-            ("tam ekran yap", Buyut(Hedef::On)),
             ("Chrome'u tam ekran yap", Buyut(u("Chrome"))),
             ("Chrome'u büyüt", Buyut(u("Chrome"))),
             ("spotify'ı küçültür müsün", Kucult(u("Spotify"))),
@@ -754,6 +761,8 @@ mod tests {
             "Chromium'u sola yasla",
             "resmi büyüt",
             "yazıyı küçült",
+            // Yalin olani `hazir` yapar: gorev cubugu da kapanir.
+            "tam ekran yap",
             "videoyu tam ekran yap",
             "tam ekran yapma",
             "tam ekran",

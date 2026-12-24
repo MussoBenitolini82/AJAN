@@ -42,9 +42,11 @@ Bu özelliklerin modele giden metni araçsız gönderilir; not, PDF ve ders dök
 - [x] SolidWorks temel adımları (Claude'suz): "yeni parça aç" (montaj, teknik resim), "ön düzlemi seç", "ön düzlemde sketch aç", "çizgi aracını seç" (daire, dikdörtgen, yay), "sketch'i bitir". SolidWorks öndeyken ya da cümlede sketch/düzlem/SolidWorks geçince
 ## Dalga 5: günlük işler
 - [x] "Spotify'da Tarkan Kuzu Kuzu çal" (Claude'suz): arar, ilk sonucu çalar, çalanı pencere başlığından doğrular. "Müziği duraklat / devam ettir" Spotify'da da çalışır
+- [~] "Tam ekran yap", "videoyu büyüt", "tam ekrandan çık" (Claude'suz): öndeki tarayıcı, VLC ya da Medya Oynatıcı. Video sayfasında videoyu, başka sayfada tarayıcıyı büyütür; olduğunu pencereden doğrular, tanımadığı programda işi Claude'a bırakır
 - [~] Bozuk duyulan uygulama adı okunuşundan bulunur ("SolidOrg Saç" → SolidWorks aç; kurulu uygulamalar dahil); emin değilse "… açayım mı?" diye sorar
 - [~] Ekrana göre dinleme (`ekrana_gore`, kapalı gelir; "ekrana göre dinlemeyi aç"): sesle söylenen bozuk düğme, menü ve sekme adı öndeki pencerenin adlarıyla düzeltilir ("skeçe tıkla" → Sketch'e tıkla); emin değilse ya da ad riskliyse sorar
 - [~] "Hayır, … dedim": doğrusunu yapar, okunuşu yakınsa öğrenir (mesaj cümlelerinden öğrenmez). "Son öğrendiğini unut", "neler öğrendin"
+- [~] Claude'un düzeltmesinden öğrenme: sesli istekte çözülen yanlış söz iki kez gelirse ya da "bunu öğren" denirse sözlüğe girer (mesaj isteklerinden öğrenmez). "Müziği hep Spotify'dan aç, bunu öğren": söz aynen saklanır (`ogrenilen.json`), ilgili istekte modele verilir; parola ve uzun numara saklanmaz. "Öğrendiğin her şeyi unut" yalnız bunları siler
 - [x] "Ajan'ı kapat" ya da `ajan kapat`: düzgün kapanır
 - [~] "WhatsApp'ta Ahmet'e yarın geliyorum yaz": modelsiz gönderir; ad, sohbet başlığı ve boş kutu doğrulanmadan yazmaz, yakın ya da aynı adda sorar. "Not Defteri'ne şunu yaz: …" yalnız yazar
 - [~] Hazır işler (Claude'suz): "YouTube'da lofi aç", "Google'da hava durumu ara", "Vikipedi'de Ankara'yı aç", "Bluetooth ayarlarını aç", "indirilenler klasörünü aç", "masaüstüne Ödev diye klasör aç", "12 çarpı 8 kaç", "hesap makinesinde 12 çarpı 8 yap", "ekran çözünürlüğüm kaç"
