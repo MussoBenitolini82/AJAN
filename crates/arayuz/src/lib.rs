@@ -17,6 +17,10 @@ mod kart;
 #[cfg(windows)]
 mod katman;
 #[cfg(windows)]
+mod ada;
+#[cfg(windows)]
+mod sag;
+#[cfg(windows)]
 mod kisayol;
 #[cfg(windows)]
 mod metin;
@@ -87,6 +91,8 @@ pub enum UiEvent {
     MicHoldStart,
     /// Basis kisa surdu: dinleme surer, konusma bitince kendiliginden biter.
     MicTap,
+    /// Baslayan dinlemeden vazgecildi: soylenen atilir.
+    MicVazgec,
     /// Mikrofon dugmesi basili tutulduktan sonra birakildi; kaydi hemen bitirip yaziya cevirir.
     MicHoldEnd,
     /// Tepsi menusunden surekli dinleme (sohbet modu) ac/kapa.
@@ -186,6 +192,12 @@ pub struct UiConfig {
     /// Oturum acilisinda calisacak komutun programdan sonraki kismi.
     pub autostart_args: String,
     pub mode: Mode,
+    /// Dinamik ada gorunumu; false: eski cubuk.
+    pub ada: bool,
+    /// Ada bosta kucuk hap olarak dursun.
+    pub ada_hap: bool,
+    /// Sag Ctrl ile konusma.
+    pub sag_ctrl: bool,
     /// Testler icin: pencereler ekranin disinda acilir.
     #[doc(hidden)]
     pub offscreen: bool,
@@ -200,6 +212,9 @@ impl Default for UiConfig {
             tray: true,
             autostart_args: String::new(),
             mode: Mode::DryRun,
+            ada: false,
+            ada_hap: false,
+            sag_ctrl: false,
             offscreen: false,
         }
     }
@@ -323,14 +338,18 @@ impl Ui {
     }
     /// Dinlerken gecen sure ve ses duzeyi (0-1); odak almaz, cubugu acmaz. `dinleme_bitti` ile kalkar.
     pub fn dinleme_goster(&self, sure: Duration, seviye: f32) {
-        self.0.send(Cmd::Dinleme(Some((sure.as_secs() as u32, seviye))));
+        self.0.send(Cmd::Dinleme(Some((sure.as_secs() as u32, seviye)), !sure.is_zero()));
     }
     pub fn dinleme_bitti(&self) {
-        self.0.send(Cmd::Dinleme(None));
+        self.0.send(Cmd::Dinleme(None, false));
     }
     /// Konusma surerken gecici metin; yalniz `dinleme_goster` ile `dinleme_bitti` arasinda gorunur.
     pub fn onizleme(&self, metin: &str) {
         self.0.send(Cmd::Onizleme(metin.to_owned()));
+    }
+    /// Uzun bir is suruyor (model dusunurken de).
+    pub fn set_is(&self, on: bool) {
+        self.0.send(Cmd::Is(on));
     }
     pub fn set_mode(&self, m: Mode) {
         self.0.send(Cmd::Mode(m));

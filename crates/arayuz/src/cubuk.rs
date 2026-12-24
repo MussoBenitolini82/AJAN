@@ -62,6 +62,9 @@ struct WebHost {
 const WEB_W_MINI_DP: i32 = 248;
 const WEB_H_MINI_DP: i32 = 44;
 const WEB_W_DP: i32 = 540;
+const WEB_H_DP: i32 = 410;
+/// Sayfa uyurken biriken ileti siniri.
+const BIRIKEN: usize = 60;
 
 pub(crate) struct Bar {
     pub hwnd: HWND,
@@ -85,6 +88,10 @@ pub(crate) struct Bar {
     prev: Cell<Option<HWND>>,
     place: Cell<Option<(i32, i32)>>,
     web: RefCell<Option<WebHost>>,
+    /// Sayfa uyurken gelen iletiler; uyaninca yazilir.
+    birikmis: RefCell<Vec<(String, bool)>>,
+    /// Gorunurken sohbetten is istendi.
+    pub istendi: Cell<bool>,
     ambient_tick: Cell<u32>,
     last_ambient: Cell<(u8, u8, u8, u8)>,
 }
@@ -206,7 +213,7 @@ fn sayfa() -> String {
     include_str!("skydive.html").replace("AJAN_NONCE", &nonce)
 }
 
-fn birakma_olayi(basili: std::time::Duration) -> UiEvent {
+pub(crate) fn birakma_olayi(basili: std::time::Duration) -> UiEvent {
     if basili >= BASILI_SAYILIR { UiEvent::MicHoldEnd } else { UiEvent::MicTap }
 }
 
@@ -263,6 +270,8 @@ impl Bar {
             prev: Cell::new(None),
             place: Cell::new(place.as_deref().and_then(parse_place)),
             web: RefCell::new(None),
+            birikmis: RefCell::default(),
+            istendi: Cell::new(false),
             ambient_tick: Cell::new(0),
             last_ambient: Cell::new((0, 0, 0, 0)),
         };
@@ -281,9 +290,10 @@ impl Bar {
         let mut ctx = wry::WebContext::new(data_dir);
         let (tx, rx) = mpsc::channel::<String>();
         let hub_raw = app.hub.get().0 as isize;
-        let w = px(WEB_W_MINI_DP, dpi).max(1) as u32;
-        let h = px(WEB_H_MINI_DP, dpi).max(1) as u32;
-        let dark = app.theme.get().dark;
+        let (en, boy) = if app.ada.get() { (WEB_W_DP, WEB_H_DP) } else { (WEB_W_MINI_DP, WEB_H_MINI_DP) };
+        let w = px(en, dpi).max(1) as u32;
+        let h = px(boy, dpi).max(1) as u32;
+        let dark = app.tema().dark;
         glass_window(self.hwnd, dark);
         let built = wry::WebViewBuilder::with_web_context(&mut ctx)
             .with_html(sayfa())
@@ -308,8 +318,8 @@ impl Bar {
                 _ctx: ctx,
                 view,
                 rx,
-                width_dp: Cell::new(WEB_W_MINI_DP),
-                height_dp: Cell::new(WEB_H_MINI_DP),
+                width_dp: Cell::new(en),
+                height_dp: Cell::new(boy),
                 suspended: Cell::new(false),
             });
         }
@@ -332,6 +342,11 @@ impl Bar {
                 let _ = wv3.TrySuspend(&handler);
             }
         }
+    }
+
+    /// Hic gosterilmemis sayfayi da uyutur.
+    pub(crate) fn uyut(&self) {
+        self.suspend_web();
     }
 
     /// Gosterilmeden once askidaki WebView2'yi uyandirip normal bellek moduna dondurur.
@@ -368,6 +383,10 @@ impl Bar {
         // Alt-orta noktayi sabit tut: mini hap tiklaninca ortadan iki yana ve yukari yumusakca acilir.
         let mut new_x = cur.x + (cur.w - w) / 2;
         let mut new_y = cur.y + cur.h - h;
+        // Ada: ust-orta sabit, asagi acilir.
+        if app.ada.get() {
+            new_y = cur.y;
+        }
         let all = screens();
         if let Some(s) = screen_at(&all, cur.x + cur.w / 2, cur.y + cur.h / 2) {
             (new_x, new_y) = clamp_into(new_x, new_y, w, h, s.work);
@@ -383,7 +402,7 @@ impl Bar {
         unsafe {
             let _ = SetWindowPos(self.hwnd, None, new_x, new_y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        glass_window(self.hwnd, app.theme.get().dark);
+        glass_window(self.hwnd, app.tema().dark);
     }
 
     pub(crate) fn sync_web(&self, app: &App) {
@@ -416,7 +435,8 @@ impl Bar {
             "mode": mode,
             "chat_mode": app.chat_mode.get(),
             "dinleme": app.dinleme.get().is_some(),
-            "dark": app.theme.get().dark,
+            "dark": app.tema().dark,
+            "ada": app.ada.get(),
             "active_app": active_app,
             "chips": chips,
         });
@@ -483,6 +503,17 @@ impl Bar {
 
     pub(crate) fn push_web_say(&self, text: &str, is_final: bool) {
         let Some(ref web) = *self.web.borrow() else { return };
+        if web.suspended.get() {
+            // Gecici durum yazilari sonradan anlamsizdir.
+            if !text.is_empty() && !text.trim_end().ends_with('…') {
+                let mut b = self.birikmis.borrow_mut();
+                if b.len() >= BIRIKEN {
+                    b.remove(0);
+                }
+                b.push((text.to_owned(), is_final));
+            }
+            return;
+        }
         let Ok(js_text) = serde_json::to_string(text) else { return };
         let _ = web.view.evaluate_script(&format!(
             "window.ajanSay && window.ajanSay({js_text}, {});",
@@ -507,14 +538,21 @@ impl Bar {
         obj.entry("uyandirma").or_insert(serde_json::Value::Null);
         obj.entry("ollama_model").or_insert_with(|| serde_json::json!("qwen3:4b"));
         obj.entry("onaysiz_calis").or_insert_with(|| serde_json::json!(false));
+        obj.entry("gorunum").or_insert_with(|| serde_json::json!("ada"));
+        obj.entry("ada_hap").or_insert_with(|| serde_json::json!(false));
         let val = serde_json::Value::Object(obj);
         let _ = web.view.evaluate_script(&format!("window.ajanSettings && window.ajanSettings({val});"));
     }
 
-    fn save_settings_from_web(&self, patch: &serde_json::Map<String, serde_json::Value>) {
+    fn save_settings_from_web(&self, app: &App, patch: &serde_json::Map<String, serde_json::Value>) {
         let Some(path) = Self::settings_path() else { return };
         match crate::dosya::ayar_kaydet(&path, patch) {
-            Ok(()) => self.push_web_say("Ayarlar kaydedildi (sonraki komutta geçerli).", true),
+            Ok(()) => {
+                self.push_web_say("Ayarlar kaydedildi (sonraki komutta geçerli).", true);
+                if let (Some(g), Some(h)) = (patch.get("gorunum").and_then(|g| g.as_str()), patch.get("ada_hap").and_then(|h| h.as_bool())) {
+                    app.gorunum(g != "cubuk", h);
+                }
+            }
             Err(e) => self.push_web_say(&format!("Ayarlar kaydedilmedi: {e}."), true),
         }
     }
@@ -536,6 +574,7 @@ impl Bar {
             match v["type"].as_str().unwrap_or_default() {
                 "command" => {
                     if let Some(t) = v["text"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        self.istendi.set(true);
                         app.emit(UiEvent::Command(t.to_string()));
                     }
                 }
@@ -564,7 +603,7 @@ impl Bar {
                 "load_settings" => self.send_settings_to_web(),
                 "save_settings" => {
                     if let Some(patch) = v.get("data").and_then(serde_json::Value::as_object) {
-                        self.save_settings_from_web(patch);
+                        self.save_settings_from_web(app, patch);
                     }
                 }
                 "load_history" => self.send_history_to_web(),
@@ -581,7 +620,10 @@ impl Bar {
                     app.theme.set(next);
                     self.restyle(app);
                 }
-                "hide" => self.hide(),
+                "hide" => {
+                    self.hide();
+                    app.sync();
+                }
                 "drag" => unsafe {
                     let _ = ReleaseCapture();
                     SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
@@ -689,7 +731,7 @@ impl Bar {
                 position: wry::dpi::PhysicalPosition::new(0, 0).into(),
                 size: wry::dpi::PhysicalSize::new(win_w as u32, win_h as u32).into(),
             });
-            glass_window(self.hwnd, app.theme.get().dark);
+            glass_window(self.hwnd, app.tema().dark);
         } else {
             round(self.hwnd, &app.theme.get(), win_w, win_h, px(18, dpi));
         }
@@ -708,7 +750,7 @@ impl Bar {
             let _ = InvalidateRect(self.edit, None, true);
         }
         if self.web.borrow().is_some() {
-            glass_window(self.hwnd, t.dark);
+            glass_window(self.hwnd, app.tema().dark);
         } else {
             round(self.hwnd, &t, win_w, win_h, px(18, dpi));
         }
@@ -731,6 +773,7 @@ impl Bar {
             let Some(home) = screen_at(&all, cx, cy) else { return };
             let saved = self.place.get();
             let s = saved.and_then(|(x, y)| all.iter().find(|s| s.area.contains(x, y)).copied()).unwrap_or(home);
+            let s = app.ada_pencere.get().filter(|_| app.ada.get()).and_then(|a| a.konum()).map_or(s, |a| a.0);
             self.set_dpi(app, s.dpi);
             let l = self.layout.get();
             let (win_w, win_h) = self.web_dims(s.dpi).unwrap_or((l.w, l.h));
@@ -741,10 +784,14 @@ impl Bar {
                 let r = s.work;
                 clamp_into(r.x + (r.w - win_w) / 2, r.y + r.h - win_h - px(20, s.dpi), win_w, win_h, r)
             };
+            if let Some((_, ax, ay)) = app.ada_pencere.get().filter(|_| app.ada.get()).and_then(|a| a.altinda(win_w, win_h)) {
+                (x, y) = (ax, ay);
+            }
             if app.cfg.offscreen {
                 (x, y) = (-20_000, -20_000);
             }
             self.visible.set(true);
+            self.istendi.set(false);
             unsafe {
                 let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
                 let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, 0, 0, flags);
@@ -752,6 +799,9 @@ impl Bar {
         }
         self.resume_web();
         self.sync_web(app);
+        for (m, son) in self.birikmis.take() {
+            self.push_web_say(&m, son);
+        }
         self.update_ambient(true);
         if focus && !app.cfg.offscreen {
             self.prev.set(other_foreground().or(self.prev.get()));
@@ -990,6 +1040,10 @@ impl Bar {
 
     fn save_place(&self, app: &App) {
         let r = self.rect();
+        if let Some(a) = app.ada_pencere.get().filter(|_| app.ada.get()) {
+            a.yer_sec(app, r.center().0, r.y);
+            return;
+        }
         self.place.set(Some((r.x, r.y)));
         if let Some(f) = &app.cfg.place_file {
             if let Some(d) = f.parent() {

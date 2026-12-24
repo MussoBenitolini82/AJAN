@@ -861,10 +861,10 @@ pub fn dinle_denetimli(ayar: &Ayar, denetim: &Denetim) -> Result<Option<Vec<f32>
 pub(crate) mod wasapi {
     use super::*;
     use std::time::Instant;
-    use windows::core::HRESULT;
+    use windows::core::{Interface, HRESULT};
     use windows::Win32::Foundation::{E_ACCESSDENIED, RPC_E_CHANGED_MODE};
     use windows::Win32::Media::Audio::{
-        eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
+        eCapture, eConsole, AudioCategory_Speech, AudioClientProperties, IAudioCaptureClient, IAudioClient, IAudioClient2, IMMDevice, IMMDeviceEnumerator,
         MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED,
         AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
         AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
@@ -981,6 +981,20 @@ pub(crate) mod wasapi {
             .map_err(|e| hata("Mikrofon açılamadı", &e))
     }
 
+    /// Mikrofonu konusma tanima kipine alir: varsayilan kipte surucunun gurultu engellemesi unsuzleri silebiliyor.
+    /// `Initialize`dan once cagrilir; aygit desteklemiyorsa varsayilan kip kalir.
+    fn konusma_kipi(istemci: &IAudioClient) {
+        let ozellik = AudioClientProperties {
+            cbSize: std::mem::size_of::<AudioClientProperties>() as u32,
+            eCategory: AudioCategory_Speech,
+            ..Default::default()
+        };
+        let r = istemci.cast::<IAudioClient2>().and_then(|i| unsafe { i.SetClientProperties(&ozellik) });
+        if let Err(e) = r {
+            eprintln!("Mikrofon konuşma kipi açılamadı: {e}");
+        }
+    }
+
     /// Karisim bicimini cozer (WAVEFORMATEXTENSIBLE dahil). Yapilar packed: hizasiz okunur.
     ///
     /// # Safety
@@ -1007,6 +1021,9 @@ pub(crate) mod wasapi {
     /// `ek_bayrak`: mikrofonda 0, sistem sesinde AUDCLNT_STREAMFLAGS_LOOPBACK.
     pub(crate) fn istemci_ac(aygit: &IMMDevice, ek_bayrak: u32, tampon: i64) -> Result<(IAudioClient, Bicim), String> {
         let istemci = istemci_etkinlestir(aygit)?;
+        if ek_bayrak == 0 {
+            konusma_kipi(&istemci);
+        }
         let istek = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
             nChannels: 1,

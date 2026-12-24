@@ -64,19 +64,54 @@ pub struct PhysicalInput {
     pub seq: u64,
 }
 
+/// Sag Ctrl kisayolu icin gereken en az bilgi; hangi tusa basildigi soylenmez.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SagCtrlOlay {
+    Bas,
+    Birak,
+    Esc,
+    /// Baska tus, fare dugmesi ya da tekerlek.
+    Baska,
+}
+type SagDinleyen = Box<dyn Fn(SagCtrlOlay) + Send>;
+#[derive(Default)]
+struct Kayit {
+    son: Mutex<Option<PhysicalInput>>,
+    sag: Mutex<Option<SagDinleyen>>,
+    sol_ctrl: AtomicBool,
+}
+impl std::fmt::Debug for Kayit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.son.fmt(f)
+    }
+}
+
 /// Son fiziksel basisi okumak icin kopyalanabilir tutamac.
 #[derive(Debug, Clone, Default)]
-pub struct PhysicalLog(Arc<Mutex<Option<PhysicalInput>>>);
+pub struct PhysicalLog(Arc<Kayit>);
 impl PhysicalLog {
     pub fn last(&self) -> Option<PhysicalInput> {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+        *self.0.son.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Fiziksel sag Ctrl olaylari. Kanca parcaciginda cagrilir: hemen donmeli. None: birakir.
+    pub fn sag_ctrl_dinle(&self, f: Option<SagDinleyen>) {
+        *self.0.sag.lock().unwrap_or_else(|e| e.into_inner()) = f;
+    }
+    /// Kullanici sol Ctrl'yi kendisi mi tutuyor; ajanin gonderdigi Ctrl sayilmaz.
+    pub fn sol_ctrl(&self) -> bool {
+        self.0.sol_ctrl.load(Ordering::SeqCst) && key_down(VK_LCONTROL.0 as u8)
+    }
+    fn sag(&self, o: SagCtrlOlay) {
+        if let Some(f) = &*self.0.sag.lock().unwrap_or_else(|e| e.into_inner()) {
+            f(o);
+        }
     }
     /// `since` anindan sonraki son basis.
     pub fn since(&self, since: Instant) -> Option<PhysicalInput> {
         self.last().filter(|p| p.at > since)
     }
     fn put(&self, kind: PhysicalKind, tick: u32) {
-        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = self.0.son.lock().unwrap_or_else(|e| e.into_inner());
         let seq = last.map_or(1, |p| p.seq + 1);
         *last = Some(PhysicalInput { kind, at: Instant::now(), tick, seq });
     }
@@ -266,6 +301,11 @@ impl State {
         if ours || injected {
             return;
         }
+        if let Event::Down(vk) | Event::Up(vk) = e {
+            if vk == VK_LCONTROL.0 as u8 {
+                self.log.0.sol_ctrl.store(matches!(e, Event::Down(_)), Ordering::SeqCst);
+            }
+        }
         match e {
             Event::Down(vk) => {
                 let (word, bit) = (vk as usize / 64, 1u64 << (vk % 64));
@@ -274,9 +314,20 @@ impl State {
                 self.down[word] |= bit;
                 if !repeat {
                     self.log.put(kind(vk, pt), tick);
+                    self.log.sag(match VIRTUAL_KEY(u16::from(vk)) {
+                        VK_RCONTROL => SagCtrlOlay::Bas,
+                        VK_ESCAPE => SagCtrlOlay::Esc,
+                        _ => SagCtrlOlay::Baska,
+                    });
                 }
             }
-            Event::Up(vk) => self.down[vk as usize / 64] &= !(1 << (vk % 64)),
+            Event::Up(vk) => {
+                self.down[vk as usize / 64] &= !(1 << (vk % 64));
+                if vk == VK_RCONTROL.0 as u8 {
+                    self.log.sag(SagCtrlOlay::Birak);
+                }
+            }
+            Event::Scroll => self.log.sag(SagCtrlOlay::Baska),
             _ => {}
         }
     }
@@ -547,6 +598,23 @@ mod tests {
         unsafe { PostThreadMessageW(g.tid, WM_QUIT, WPARAM(0), LPARAM(0)).unwrap() };
         g.thread.take().unwrap().join().unwrap();
         assert_eq!(token.check(), Err(Error::Stopped));
+    }
+
+    #[test]
+    fn sag_ctrl_yalniz_fiziksel_bildirilir() {
+        let mut s = state(false);
+        let gelen = Arc::new(Mutex::new(Vec::new()));
+        let g = gelen.clone();
+        s.log.sag_ctrl_dinle(Some(Box::new(move |o| g.lock().unwrap().push(o))));
+        let sag = VK_RCONTROL.0 as u8;
+        s.feed(Event::Down(sag), 0, true, 1, (0, 0));
+        s.feed(Event::Up(sag), 0, true, 1, (0, 0));
+        assert!(gelen.lock().unwrap().is_empty(), "baska program dinlemeyi baslatamaz");
+        for e in [Event::Down(sag), Event::Down(sag), Event::Down(0x43), Event::Scroll, Event::Move(5, 5), Event::Up(sag), Event::Down(ESC)] {
+            s.feed(e, 0, false, 2, (0, 0));
+        }
+        use SagCtrlOlay::*;
+        assert_eq!(*gelen.lock().unwrap(), [Bas, Baska, Baska, Birak, Esc]);
     }
 
     #[test]

@@ -135,6 +135,12 @@
       inset 0 0 20px rgba(var(--amb-r), var(--amb-g), var(--amb-b), 0.10);
   }
 
+  .ada .shell, .ada .frame.working .shell, .ada .frame.listening .shell, .ada .frame.stopped .shell {
+    background: #000;
+    box-shadow: none;
+    animation: none;
+  }
+
   .mini-bubble {
     display: none;
     align-items: flex-start;
@@ -710,6 +716,14 @@
           <input id="sChatAuto" type="checkbox" />
         </div>
         <div class="srow">
+          <label for="sIsland">Dinamik ada (kapalıysa eski çubuk)</label>
+          <input id="sIsland" type="checkbox" />
+        </div>
+        <div class="srow">
+          <label for="sIslandPill">Ada boştayken de küçük görünsün</label>
+          <input id="sIslandPill" type="checkbox" />
+        </div>
+        <div class="srow">
           <label for="sScreenHear">Ekrana göre dinleme (düğme adlarını düzelt)</label>
           <input id="sScreenHear" type="checkbox" />
         </div>
@@ -828,6 +842,7 @@ let micDownAt = 0;
 let lastSentAt = 0;
 let clipAction = "";
 let miniMoved = false;
+let adaydi = false;
 let miniBubbleTimer = null;
 let miniResizeRaf = 0;
 let lastMiniBubbleH = 0;
@@ -1047,6 +1062,11 @@ function showMiniBubble(text, isStatus) {
 }
 
 function setView(mode) {
+  // Adada küçük çubuk yoktur: sohbet ya tam açıktır ya da kapalı.
+  if (state.ada && mode !== "drawer") {
+    if (viewMode === "drawer") post({ type: "hide" });
+    mode = "drawer";
+  }
   viewMode = mode;
   drawerOpen = mode === "drawer";
   if (mode !== "mini") {
@@ -1276,6 +1296,8 @@ $("btnSettingsSave").addEventListener("click", () => {
       claude_acik_tut: $("sWarm").checked,
       sohbet_modu: $("sChatAuto").checked,
       ekrana_gore: $("sScreenHear").checked,
+      gorunum: $("sIsland").checked ? "ada" : "cubuk",
+      ada_hap: $("sIslandPill").checked,
       uyandirma: wake ? wake : null,
       ollama_model: ollama,
       onaysiz_calis: $("sAutoApprove").checked,
@@ -1346,6 +1368,10 @@ window.ajanState = function(s) {
   const dinliyordu = state.status === "listening";
   state = Object.assign(state, s);
   document.documentElement.setAttribute("data-theme", state.dark ? "dark" : "light");
+  if (document.documentElement.classList.toggle("ada", !!state.ada) !== adaydi) {
+    adaydi = !!state.ada;
+    setView(adaydi ? "drawer" : "mini");
+  }
   $("frame").className = "frame " + state.status;
   $("emblem").className = "emblem " + state.status;
   $("miniEmblem").className = "emblem " + state.status;
@@ -1500,6 +1526,8 @@ window.ajanSettings = function(a) {
   $("sWarm").checked = a.claude_acik_tut !== false;
   $("sChatAuto").checked = !!a.sohbet_modu;
   $("sScreenHear").checked = !!a.ekrana_gore;
+  $("sIsland").checked = a.gorunum !== "cubuk";
+  $("sIslandPill").checked = !!a.ada_hap;
   $("sWake").value = a.uyandirma || "";
   $("sOllama").value = a.ollama_model || "qwen3:4b";
   $("sAutoApprove").checked = !!a.onaysiz_calis;
@@ -1562,6 +1590,7 @@ window.ajanAmbient = function(a) {
 
 window.ajanFocus = function() {
   if (viewMode !== "mini") $("cmd").focus();
+  $("msgs").scrollTop = $("msgs").scrollHeight;
 };
 </script>
 </body>

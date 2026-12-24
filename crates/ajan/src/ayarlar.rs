@@ -67,6 +67,10 @@ pub struct Ayarlar {
     pub ses_kelimeleri: Vec<String>,
     /// Sesli komuttaki bozuk ad, ondeki pencerenin dugme ve menu adlariyla duzeltilsin mi.
     pub ekrana_gore: bool,
+    /// "ada": dinamik ada; "cubuk": eski gorunum.
+    pub gorunum: String,
+    /// Ada bosta da kucuk hap olarak dursun mu.
+    pub ada_hap: bool,
     /// Konusma tanima ayari; "sesimi ayarla" kullanicinin kendi kayitlariyla secer.
     #[serde(default)]
     pub ses_ayari: crate::ses_ayar::SesAyari,
@@ -105,6 +109,8 @@ impl Default for Ayarlar {
             ilk_izin_soruldu: false,
             ses_kelimeleri: Vec::new(),
             ekrana_gore: false,
+            gorunum: "ada".into(),
+            ada_hap: false,
             ses_ayari: Default::default(),
         }
     }

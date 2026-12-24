@@ -558,6 +558,12 @@ fn cumle_durumla(metin: &str, kayitta: bool) -> Option<&'static str> {
     while s.last().is_some_and(|w| dolgu(w) || matches!(*w, "misin" | "misiniz" | "miyiz")) {
         s.pop();
     }
+    // Mikrofonu ayarlanmamis kullanicida bu sozun kendisi de bozuk duyulur: "sesimi ayarlı", "sesimi ayarlan".
+    if let [ilk, son] = s[..] {
+        if matches!(ilk, "sesimi" | "sesime" | "sesimin" | "sesimiz" | "sesimizi") && son.starts_with("ayarl") && son.chars().count() <= 9 {
+            return Some("");
+        }
+    }
     Some(match s.join(" ").as_str() {
         "sesimi ayarla" | "sesimi ayarlar" | "sesimi ayarlayalim" | "sesime gore ayarla" | "sesime gore ayarlar" | "sesime gore ayarlan"
         | "sesime gore ayar yap" | "kendini sesime gore ayarla" | "kendini sesime gore ayarlar" | "konusmama gore ayarla"

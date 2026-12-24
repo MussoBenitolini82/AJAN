@@ -518,6 +518,8 @@ pub struct Ses {
     son_kullanim: Mutex<Option<Instant>>,
     /// Suren is var mi? Bilinmiyorsa "kes" durdurma sayilir.
     mesgul: std::sync::OnceLock<Arc<AtomicBool>>,
+    /// Kullanici suren sozden sessizce vazgecti.
+    vazgecti: AtomicBool,
 }
 
 impl Ses {
@@ -530,6 +532,7 @@ impl Ses {
             yazici: Mutex::new(None),
             son_kullanim: Mutex::new(None),
             mesgul: std::sync::OnceLock::new(),
+            vazgecti: AtomicBool::new(false),
         }
     }
 
@@ -968,6 +971,7 @@ impl Ses {
             }
         }
         self.arka.iptal.store(true, Ordering::SeqCst);
+        self.vazgecti.store(false, Ordering::SeqCst);
         self.on.sifirla(basili);
         true
     }
@@ -999,6 +1003,7 @@ impl Ses {
                     ui.say(&format!("Duydum: {metin}"));
                     let _ = isler.send((metin, true));
                 }
+                Err(_) if s.vazgecti.swap(false, Ordering::SeqCst) => ui.say(""),
                 Err(e) => ui.notify(&e),
             }
         });
@@ -1010,6 +1015,14 @@ impl Ses {
     /// Basis kisaydi: konusma bitince kendiliginden biten dinlemeye gecer.
     pub fn kisa_tik(&self) {
         self.on.basili.store(false, Ordering::SeqCst);
+    }
+
+    /// Soylenen atilir; surekli dinleme aciksa surer.
+    pub fn vazgec(&self) {
+        if matches!(self.sahip.load(Ordering::SeqCst), ELLE | SOHBET) {
+            self.vazgecti.store(true, Ordering::SeqCst);
+            self.on.iptal.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Basili tutma birakilinca kaydi sessizlik beklemeden bitirip yaziya cevirir.

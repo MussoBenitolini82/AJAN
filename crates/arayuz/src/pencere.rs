@@ -1,5 +1,6 @@
 //! Arayuz parcacigi: gizli merkez pencere, mesaj dongusu, komutlar ve zamanlayicilar.
 //! Gorunen bir sey yokken zamanlayici calismaz.
+use crate::ada::{self, Ada, Tur};
 use crate::cizim::*;
 use crate::cubuk::{self, Bar};
 use crate::kart::{self, Card};
@@ -8,7 +9,8 @@ use crate::metin::one_line;
 use crate::onay::{Attempt, Via};
 use crate::tepsi::{self, Tray};
 use crate::{kisayol, os_err, Mark, Report, Shape, Status, UiConfig, UiEvent};
-use giris::PhysicalLog;
+use crate::sag::{Istek, SagCtrl, BEKLE_MS};
+use giris::{PhysicalLog, SagCtrlOlay};
 use ortak::{ConfirmRequest, Error, GuardState, Mode, Rect, Result, StopToken, EVENT_TAG};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -31,9 +33,14 @@ pub(crate) const WAKE: u32 = WM_APP + 1;
 const FRAME: u32 = WM_APP + 40;
 pub(crate) const TRAY: u32 = WM_APP + 2;
 pub(crate) const WEB_IPC: u32 = WM_APP + 3;
+const SAG: u32 = WM_APP + 4;
 const HOTKEY: i32 = 1;
 const T_POLL: usize = 1;
+const T_SAG: usize = 2;
+const T_UYUT: usize = 3;
 const POLL_MS: u32 = 60;
+/// Ada durgunken ya da tam ekranin bitmesini beklerken.
+const SEYREK_MS: u32 = 300;
 
 const HUB_CLASS: PCWSTR = w!("Ajan.Arayuz.Merkez");
 const LAYER_CLASS: PCWSTR = w!("Ajan.Arayuz.Katman");
@@ -49,7 +56,8 @@ pub(crate) enum Cmd {
     /// Bilgiyi yazar ve cubugu odak almadan acar.
     Notify(String),
     /// Dinlerken gecen saniye ve ses duzeyi; None: dinleme bitti.
-    Dinleme(Option<(u32, f32)>),
+    Dinleme(Option<(u32, f32)>, bool),
+    Is(bool),
     Onizleme(String),
     Mode(Mode),
     /// Yalniz sayfanin yurutebildigi komut (`/ayarlar`, `/gecmis`...).
@@ -84,6 +92,19 @@ pub(crate) struct App {
     pub mode: Cell<Mode>,
     pub chat_mode: Cell<bool>,
     pub dinleme: Cell<Option<(u32, f32)>>,
+    /// Bu dinlemede ses duyuldu mu (surekli dinlemede sessizken ada acilmaz).
+    pub konustu: Cell<bool>,
+    /// Dinamik ada gorunumu acik mi.
+    pub ada: Cell<bool>,
+    pub ada_hap: Cell<bool>,
+    pub ada_pencere: OnceCell<Ada>,
+    pub sag: RefCell<SagCtrl>,
+    /// Sag Ctrl'nin baslattigi dinleme suruyor.
+    tutuldu: Cell<bool>,
+    /// Konusmaya baslamak durdurmayi kaldirdi.
+    devam_etti: Cell<bool>,
+    is: Cell<bool>,
+    dogum: Instant,
     pub note: RefCell<String>,
     pub hotkey: RefCell<Option<String>>,
     pub bar: OnceCell<Bar>,
@@ -165,7 +186,8 @@ thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
 pub(crate) fn app() -> Option<Rc<App>> {
-    APP.with(|a| a.try_borrow().ok().and_then(|a| a.clone()))
+    // Parcacik biterken yikilan pencerenin iletisi de buraya gelir.
+    APP.try_with(|a| a.try_borrow().ok().and_then(|a| a.clone())).ok().flatten()
 }
 
 /// Pencere yordamlarinin ortak kabugu. Panik parcacigi bitirir; bekleyen onay false olur.
@@ -406,6 +428,7 @@ impl App {
             class(HUB_CLASS, Some(hub_proc), WNDCLASS_STYLES(0))?;
             class(LAYER_CLASS, Some(layer_proc), WNDCLASS_STYLES(0))?;
             class(kart::CLASS, Some(kart::proc), CS_DROPSHADOW)?;
+            class(ada::CLASS, Some(ada::proc), WNDCLASS_STYLES(0))?;
             class(cubuk::CLASS, Some(cubuk::proc), CS_DROPSHADOW)?;
         }
         let app = Rc::new(App {
@@ -417,6 +440,15 @@ impl App {
             mode: Cell::new(p.cfg.mode),
             chat_mode: Cell::new(false),
             dinleme: Cell::new(None),
+            konustu: Cell::new(false),
+            ada: Cell::new(p.cfg.ada),
+            ada_hap: Cell::new(p.cfg.ada_hap),
+            ada_pencere: OnceCell::new(),
+            sag: RefCell::default(),
+            tutuldu: Cell::new(false),
+            devam_etti: Cell::new(false),
+            is: Cell::new(false),
+            dogum: Instant::now(),
             note: RefCell::default(),
             hotkey: RefCell::default(),
             bar: OnceCell::new(),
@@ -443,11 +475,21 @@ impl App {
             let _ = ChangeWindowMessageFilterEx(hub, app.taskbar_created, MSGFLT_ALLOW, None);
         }
         let bar = Bar::new(&app)?;
-        let excluded = app.overlay.borrow().excluded() && bar.excluded;
+        let ada = Ada::new(&app)?;
+        let excluded = app.overlay.borrow().excluded() && bar.excluded && ada.excluded;
+        let _ = app.ada_pencere.set(ada);
         let _ = app.bar.set(bar);
         app.report(|r| r.excluded = excluded);
         app.seen.set(app.view());
         app.set_hotkey(app.cfg.hotkey.clone());
+        if app.cfg.sag_ctrl {
+            let h = hub.0 as isize;
+            app.physical.sag_ctrl_dinle(Some(Box::new(move |o| {
+                let _ = unsafe { PostMessageW(HWND(h as _), SAG, WPARAM(o as usize), LPARAM(0)) };
+            })));
+        }
+        // Sayfa yuklenince uyutulur; ada gorunumunde acilista gosterilmez.
+        app.timer(T_UYUT, app.ada.get().then_some(5000));
         if app.cfg.tray {
             app.tray.update(&app);
         }
@@ -486,6 +528,109 @@ impl App {
             self.say("Yetkiyi artırmak için menüden fareyle seç.");
         }
     }
+    /// Kullanicinin gordugu tema: adada pencereler hep siyahtir.
+    pub(crate) fn tema(&self) -> Theme {
+        if self.ada.get() { ADA } else { self.theme.get() }
+    }
+    pub(crate) fn ms(&self) -> u64 {
+        self.dogum.elapsed().as_millis() as u64
+    }
+    pub(crate) fn calisiyor(&self) -> bool {
+        self.view() != Status::Stopped && (self.is.get() || self.view() == Status::Working)
+    }
+    fn ada_soyle(&self, metin: &str, tur: Tur) {
+        if let Some(a) = self.ada_pencere.get().filter(|_| self.ada.get()) {
+            a.soyle(metin, tur);
+        }
+    }
+    /// Kullanici bir tusu ya da adayi basili tutarak konusmaya basladi.
+    pub(crate) fn konusmaya_basla(&self) {
+        if let Some(a) = self.ada_pencere.get() {
+            a.seslenildi();
+        }
+        // Durdurulmusken de konusabilsin: basis fizikseldir.
+        let durmus = self.stop.state() == GuardState::Stopped;
+        self.devam_etti.set(durmus);
+        if durmus {
+            self.emit(UiEvent::ResumeByUser);
+        }
+        self.emit(UiEvent::MicHoldStart);
+    }
+    fn sag_olay(&self, o: SagCtrlOlay) {
+        let t = self.ms();
+        let istek = {
+            let mut s = self.sag.borrow_mut();
+            match o {
+                SagCtrlOlay::Bas => {
+                    s.bas(t);
+                    Istek::Yok
+                }
+                SagCtrlOlay::Birak => s.birak(t),
+                SagCtrlOlay::Baska | SagCtrlOlay::Esc => s.boz(t),
+            }
+        };
+        self.timer(T_SAG, (o == SagCtrlOlay::Bas).then_some(BEKLE_MS as u32 + 5));
+        let esc = o == SagCtrlOlay::Esc && self.ada.get() && self.dinleme.get().is_some();
+        self.sag_yap(istek);
+        if esc && istek != Istek::Vazgec {
+            self.emit(UiEvent::MicVazgec);
+        }
+        // Her tusta degil, yalniz kisayolu ilgilendirende.
+        if o != SagCtrlOlay::Baska || istek != Istek::Yok || self.ada_pencere.get().is_some_and(|a| a.gorunur()) {
+            self.sync();
+        }
+    }
+    fn sag_yap(&self, i: Istek) {
+        match i {
+            Istek::Yok => {}
+            // Surekli dinleme zaten duyuyor.
+            Istek::Basla if self.chat_mode.get() => {}
+            Istek::Basla => {
+                self.tutuldu.set(true);
+                self.konusmaya_basla();
+            }
+            Istek::Vazgec | Istek::Birak(_) if !self.tutuldu.replace(false) => {}
+            Istek::Vazgec => {
+                self.emit(UiEvent::MicVazgec);
+                // Kisayolmus: kullanicinin durdurmasi geri konur.
+                if self.devam_etti.replace(false) {
+                    self.request_stop();
+                }
+            }
+            Istek::Birak(ms) => self.emit(cubuk::birakma_olayi(Duration::from_millis(ms))),
+            Istek::Cift => {
+                if self.stop.state() == GuardState::Stopped && !self.chat_mode.get() {
+                    self.emit(UiEvent::ResumeByUser);
+                }
+                self.emit(UiEvent::ChatModeToggle);
+            }
+        }
+    }
+    /// Birakma olayi kacmis (guvenli masaustu, kanca yenilenmesi) ya da sure dolmus olabilir.
+    fn sag_yokla(&self) {
+        if !self.sag.borrow().sorulur(self.ms()) {
+            return;
+        }
+        let basili = unsafe { GetAsyncKeyState(i32::from(VK_RCONTROL.0)) } < 0;
+        let t = self.ms();
+        let istek = {
+            let mut s = self.sag.borrow_mut();
+            if basili { s.zaman(t) } else { s.birak(t) }
+        };
+        self.sag_yap(istek);
+    }
+    /// Gorunum ayari degisti.
+    pub(crate) fn gorunum(&self, ada: bool, hap: bool) {
+        self.ada_hap.set(hap);
+        if self.ada.replace(ada) != ada {
+            if let Some(b) = self.bar.get() {
+                b.hide();
+                b.restyle(self);
+                b.show(self, true);
+            }
+        }
+        self.sync();
+    }
     pub(crate) fn say(&self, text: &str) {
         *self.note.borrow_mut() = one_line(text, 160);
         self.refresh();
@@ -517,6 +662,13 @@ impl App {
             let o = self.overlay.borrow();
             (o.visible(), o.moving())
         };
+        self.sag_yokla();
+        if let Some(a) = self.ada_pencere.get() {
+            a.guncelle(self);
+        }
+        let (ada, ada_oynuyor) = self.ada_pencere.get().map_or((false, false), |a| (a.bekliyor(), a.oynuyor()));
+        let seyrek = self.ada.get() && self.ada_pencere.get().is_some_and(|a| a.seyrek(self));
+        let sag = self.sag.borrow().basili();
         let bar = self.bar.get().is_some_and(|b| b.visible.get());
         if bar && !self.cfg.offscreen {
             if let Some(b) = self.bar.get() {
@@ -525,9 +677,9 @@ impl App {
         }
         // Cubuk gizlense de dugmenin birakildigi gorulmeli.
         let mic = self.bar.get().is_some_and(|b| b.mic_yokla(self));
-        let poll = visible || bar || mic || self.card.borrow().is_some();
-        self.timer(T_POLL, poll.then_some(POLL_MS));
-        self.pacer.set(self.hub.get(), moving);
+        let poll = visible || bar || mic || ada || sag || self.card.borrow().is_some();
+        self.timer(T_POLL, if poll { Some(POLL_MS) } else { seyrek.then_some(SEYREK_MS) });
+        self.pacer.set(self.hub.get(), moving || ada_oynuyor);
     }
     fn timer(&self, id: usize, every: Option<u32>) {
         unsafe {
@@ -583,7 +735,7 @@ impl App {
         self.sync();
     }
 
-    fn handle(&self, c: Cmd) {
+    pub(crate) fn handle(&self, c: Cmd) {
         let bar = || self.bar.get().expect("cubuk kurulu");
         let stopped = self.stop.state() == GuardState::Stopped;
         match c {
@@ -598,6 +750,9 @@ impl App {
                     self.finish_card(false);
                 }
             }
+            Cmd::Bar(true) if self.ada.get() => {
+                self.ada_soyle("Ajan hazır · konuşmak için sağ Ctrl'yi basılı tut", Tur::Bilgi);
+            }
             Cmd::Bar(true) => {
                 let t0 = Instant::now();
                 bar().show(self, true);
@@ -609,10 +764,24 @@ impl App {
                     b.yield_focus();
                 }
             }
-            Cmd::Status(s) => self.status.set(s),
+            Cmd::Status(s) => {
+                self.status.set(s);
+                // Sohbetten verilen is ekrana dokunmaya baslayinca yolundan cekilir; ada gosterir.
+                if s == Status::Working && self.ada.get() {
+                    if let Some(b) = self.bar.get().filter(|b| b.istendi.replace(false)) {
+                        b.hide();
+                    }
+                }
+            }
+            Cmd::Is(on) => self.is.set(on),
             Cmd::Say(s) => {
                 self.say(&s);
+                self.ada_soyle(&s, if s.trim_end().ends_with('…') || s.starts_with("Duydum: ") { Tur::Surer } else { Tur::Bilgi });
                 if let Some(b) = self.bar.get() {
+                    // Okunacak cumle ve dugmeleri sohbet penceresindedir; uyuyan sayfa yaziyi almaz.
+                    if self.ada.get() && s.starts_with("Ses ayarı ") && !b.visible.get() {
+                        b.show(self, false);
+                    }
                     b.push_web_say(&s, false);
                 }
             }
@@ -621,13 +790,18 @@ impl App {
                 if let Some(b) = self.bar.get() {
                     b.push_web_say(&s, true);
                 }
-                if !stopped {
+                self.ada_soyle(&s, Tur::Sonuc);
+                if !stopped && !self.ada.get() {
                     bar().show(self, false);
                 }
             }
-            Cmd::Dinleme(d) => {
+            Cmd::Dinleme(d, konustu) => {
                 let once = self.dinleme.replace(d);
+                let ses_geldi = self.konustu.replace(konustu) != konustu;
                 bar().dinleme_yansit(d, once.map(|o| o.0) != d.map(|o| o.0));
+                if self.ada.get() && (ses_geldi || once.is_some() != d.is_some()) {
+                    self.sync();
+                }
                 return;
             }
             Cmd::Onizleme(m) => {
@@ -699,12 +873,34 @@ impl App {
             }
             WM_HOTKEY => self.hotkey_pressed(Instant::now()),
             WM_TIMER if wp.0 == T_POLL => self.sync(),
+            WM_TIMER if wp.0 == T_SAG => {
+                self.timer(T_SAG, None);
+                self.sync();
+            }
+            WM_TIMER if wp.0 == T_UYUT => {
+                self.timer(T_UYUT, None);
+                if let Some(b) = self.bar.get().filter(|b| !b.visible.get()) {
+                    b.sync_web(self);
+                    b.uyut();
+                }
+            }
+            SAG => {
+                use SagCtrlOlay::*;
+                if let Some(o) = [Bas, Birak, Esc, Baska].into_iter().find(|o| *o as usize == wp.0) {
+                    self.sag_olay(o);
+                }
+            }
             FRAME => {
                 self.pacer.shared.waiting.store(false, Ordering::SeqCst);
                 let below = self.card_window();
                 self.overlay.borrow_mut().tick(&self.gfx, below);
                 // Oynarken durumu T_POLL yoklar; her karede yoklamak gereksiz.
-                if !self.overlay.borrow().moving() {
+                let ada = self.ada_pencere.get().filter(|a| a.oynuyor());
+                if let Some(a) = ada {
+                    self.sag_yokla();
+                    a.guncelle(self);
+                }
+                if !self.overlay.borrow().moving() && !ada.is_some_and(|a| a.oynuyor()) {
                     self.sync();
                 }
             }
@@ -722,7 +918,14 @@ impl App {
                 self.theme_changed();
                 return None;
             }
-            WM_DPICHANGED | WM_DISPLAYCHANGE if self.cfg.tray => self.tray.update(self),
+            WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                if self.cfg.tray {
+                    self.tray.update(self);
+                }
+                if let Some(a) = self.ada_pencere.get() {
+                    a.yenile(self);
+                }
+            }
             m if m != 0 && m == self.taskbar_created => {
                 if self.cfg.tray {
                     self.tray.restart(self);
@@ -779,6 +982,7 @@ pub(crate) fn run(p: Parts, ready: mpsc::SyncSender<Result<isize>>) {
             failsafe.armed = !app.quitting.get();
             app.finish_card(false);
             app.tray.remove(&app);
+            app.physical.sag_ctrl_dinle(None);
             if let Some(b) = app.bar.get() {
                 unsafe {
                     let _ = DestroyWindow(b.hwnd);

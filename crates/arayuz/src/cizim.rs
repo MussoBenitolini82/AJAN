@@ -62,6 +62,8 @@ pub(crate) const LIGHT: Theme = Theme {
     warn: 0xD97706,
     stop: 0xDC2626,
 };
+/// Adanin siyahi.
+pub(crate) const ADA: Theme = Theme { bg: 0x000000, fill: 0x16181F, hover: 0x242732, line: 0x2A2D38, accent: 0x38BDF8, ..DARK };
 pub(crate) fn theme() -> Theme {
     let (mut light, mut len) = (1u32, 4u32);
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
@@ -306,6 +308,16 @@ impl Pen<'_> {
     pub(crate) fn text(&self, t: &Text, x: f32, y: f32, c: Color) {
         let opts = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
         unsafe { self.t.DrawTextLayout(pt((x, y)), &t.layout, self.ink(c, 1.0), opts) };
+    }
+    pub(crate) fn text_a(&self, t: &Text, x: f32, y: f32, c: Color, a: f32) {
+        let opts = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+        unsafe { self.t.DrawTextLayout(pt((x, y)), &t.layout, self.ink(c, a), opts) };
+    }
+    /// Kesirli yer ve olcu (x, y, en, boy): hareket titremez.
+    pub(crate) fn fill_f(&self, (x, y, w, h): (f32, f32, f32, f32), radius: f32, c: Color, a: f32) {
+        let rect = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
+        let rr = D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius };
+        unsafe { self.t.FillRoundedRectangle(&rr, self.ink(c, a)) };
     }
     pub(crate) fn text_center(&self, t: &Text, r: Rect, c: Color) {
         let (x, y) = (r.x as f32 + (r.w as f32 - t.w) / 2.0, r.y as f32 + (r.h as f32 - t.h) / 2.0);

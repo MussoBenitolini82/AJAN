@@ -134,19 +134,26 @@ impl Card {
         let all = screens();
         let bar = app.bar.get().filter(|b| b.visible.get()).map(|b| b.rect());
         let (cx, cy) = bar.map_or_else(cursor, |r| r.center());
-        let s = screen_at(&all, cx, cy).ok_or_else(|| ortak::Error::Os("ekran yok".into()))?;
+        let ada = app.ada_pencere.get().filter(|_| app.ada.get() && bar.is_none()).and_then(|a| a.konum());
+        let s = ada.map(|a| a.0).or_else(|| screen_at(&all, cx, cy)).ok_or_else(|| ortak::Error::Os("ekran yok".into()))?;
         let face = Face::new(&app.gfx, req, app.hotkey.borrow().as_deref(), s.dpi, s.work.h)?;
         let (w, h) = (face.layout.w, face.layout.h);
         let top = bar.map_or(s.work.y + px(14, s.dpi), |r| r.y + r.h + px(8, s.dpi));
         let center = bar.map_or(s.work.x + s.work.w / 2, |r| r.center().0);
         let (mut x, mut y) = clamp_into(center - w / 2, top, w, h, s.work);
+        // Adada soru, adanin yerinde acilir.
+        if let Some(a) = app.ada_pencere.get().filter(|_| app.ada.get() && bar.is_none()) {
+            if let Some((_, ax, ay)) = a.altinda(w, h) {
+                (x, y) = (ax, ay);
+            }
+        }
         if app.cfg.offscreen {
             (x, y) = (-20_000, -20_000);
         }
         let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let hwnd = create(CLASS, ex, WS_POPUP, Rect { x, y, w, h }, HWND::default())?;
         exclude(hwnd);
-        round(hwnd, &app.theme.get(), w, h, px(8, s.dpi));
+        round(hwnd, &app.tema(), w, h, px(8, s.dpi));
         let read = face.layout.max_scroll == 0;
         let card = Rc::new(Card {
             hwnd,
@@ -317,7 +324,7 @@ impl Card {
         let (x, y) = point(lp);
         match msg {
             WM_PAINT => {
-                let (t, v) = (app.theme.get(), self.view.get());
+                let (t, v) = (app.tema(), self.view.get());
                 if paint_window(app, self.hwnd, |p| self.face.draw(p, &t, &v)) {
                     self.painted.set(true);
                 } else if self.shown_at.get().is_some() {

@@ -426,12 +426,12 @@ fn guven_yinelenen_ve_degisen_sozcukte_kaymaz() {
 
 #[test]
 fn konusma_diliyle_acilir() {
-    for m in ["Sesimi ayarla.", "sesimi ayarlar mısın?", "Ajan, sesime göre ayarla", "kendini sesime göre ayarla lütfen", "Ses ayarı yap", "sesimi ayarlamaya devam et"] {
+    for m in ["Sesimi ayarla.", "sesimi ayarlar mısın?", "Ajan, sesime göre ayarla", "kendini sesime göre ayarla lütfen", "Ses ayarı yap", "sesimi ayarlamaya devam et", "Sesimi ayarlı.", "Sesimi ayarlan."] {
         assert_eq!(crate::dogal::komut(m).as_deref(), Some("/ses-ayari"), "{m}");
     }
     assert_eq!(crate::dogal::komut("Ses örneklerimi sil").as_deref(), Some("/ses-ayari sil"));
     for m in [
-        "sesi ayarla", "sesi aç", "sesimi kapat", "ses ayarlarını aç", "sesimi duyuyor musun", "ses kayıtlarımı sil", "sesimi ayarla diye yaz",
+        "sesi ayarla", "sesini ayarla", "sesimi ayarlamıştım", "sesi aç", "sesimi kapat", "ses ayarlarını aç", "sesimi duyuyor musun", "ses kayıtlarımı sil", "sesimi ayarla diye yaz",
         "örnekleri sil", "atla", "tekrar", "bitir", "mikrofonu ayarla", "sesimi 30 yap",
     ] {
         assert_eq!(cumle_durumla(m, false), None, "{m}");

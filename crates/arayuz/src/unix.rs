@@ -107,6 +107,7 @@ impl Ui {
 
     pub fn dinleme_goster(&self, _sure: Duration, _seviye: f32) {}
     pub fn dinleme_bitti(&self) {}
+    pub fn set_is(&self, _on: bool) {}
     pub fn onizleme(&self, _metin: &str) {}
     /// Komut cubugu yalniz Windows'ta var.
     pub fn web_komutu(&self, _komut: &str) {}

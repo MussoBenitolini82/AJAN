@@ -163,6 +163,14 @@ pub(crate) fn local_app() -> std::rc::Rc<App> {
     App::build(App::parts(StopToken::new(), PhysicalLog::default(), cfg, rx, events, Default::default())).unwrap()
 }
 
+/// Ada gorunumuyle, ekranda.
+pub(crate) fn ekranda_app() -> std::rc::Rc<App> {
+    let cfg = UiConfig { hotkey: None, place_file: None, tray: false, ada: true, ..Default::default() };
+    let ((tx, rx), (events, _)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    drop(tx);
+    App::build(App::parts(StopToken::new(), PhysicalLog::default(), cfg, rx, events, Default::default())).unwrap()
+}
+
 #[test]
 fn yazi_alani_ayarlari_yerlesir() {
     let app = local_app();

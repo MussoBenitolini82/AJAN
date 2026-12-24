@@ -112,7 +112,11 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
             physical: guard.physical(),
             on_event: Box::new(move |o| olay(o, &yer, &olay_stop, &olay_ses, &olay_mesgul, &olay_isler, &cik_tx)),
         },
-        UiConfig { mode: s.mode, ..UiConfig::default() },
+        {
+            // Kisa omurlu komutlar ve MCP sunucusu eski cubukla calisir; sag Ctrl tek surecindir.
+            let ada = crate::kilit::masaustu_mu();
+            UiConfig { mode: s.mode, ada: ada && ayar.gorunum != "cubuk", ada_hap: ayar.ada_hap, sag_ctrl: ada, ..UiConfig::default() }
+        },
     )?;
 
     if let Some(ref k) = ayar.kisayol {
@@ -168,8 +172,9 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
     let _ = motor_yeri.set((Arc::downgrade(&engine), ui.clone()));
 
     let sakli = Sakli::default();
+    let dm = mesgul.clone();
     let (e, u, st, sd, hv, sk) = (Arc::downgrade(&engine), ui.clone(), stop.clone(), ses.clone(), havuz.clone(), sakli.clone());
-    baslat("durum", move || durum_izle(&e, &u, &st, &sd, &hv, &sk))?;
+    baslat("durum", move || durum_izle(&e, &u, &st, &sd, &hv, &sk, &dm))?;
     let (e, u, st, hv, ms) =
         (Arc::downgrade(&engine), ui.clone(), stop.clone(), havuz.clone(), mesgul.clone());
     let (secilen, kulak) = (is_tx.clone(), ses.clone());
@@ -357,6 +362,7 @@ fn olay(
         UiEvent::MicToggle => ses.dinle_ya_da_bitir(ui, stop, isler),
         UiEvent::MicHoldStart => ses.basili_baslat(ui, stop, isler),
         UiEvent::MicTap => ses.kisa_tik(),
+        UiEvent::MicVazgec => ses.vazgec(),
         UiEvent::MicHoldEnd => ses.basili_bitir(),
         UiEvent::ChatModeToggle => ses.sohbet_ac_kapat(ui, stop, mesgul, isler),
         UiEvent::OpenSettings => match Ayarlar::ac() {
@@ -385,8 +391,9 @@ fn sabah_bekle(engine: &Weak<Engine>, ui: &Ui) {
     }
 }
 
-fn durum_izle(engine: &Weak<Engine>, ui: &Ui, stop: &StopToken, ses: &Ses, havuz: &Arc<model::Havuz>, sakli: &Sakli) {
+fn durum_izle(engine: &Weak<Engine>, ui: &Ui, stop: &StopToken, ses: &Ses, havuz: &Arc<model::Havuz>, sakli: &Sakli, mesgul: &AtomicBool) {
     let mut son = Status::Ready;
+    let mut son_is = false;
     let mut son_vram_denetim = Instant::now();
     let ayar_zamani = || std::fs::metadata(veri_klasoru()?.join("ayarlar.json")).ok()?.modified().ok();
     let (mut ayar, mut son_ayar_denetim) = (ayar_zamani(), Instant::now());
@@ -399,6 +406,11 @@ fn durum_izle(engine: &Weak<Engine>, ui: &Ui, stop: &StopToken, ses: &Ses, havuz
             GuardState::Ready => Status::Ready,
         };
         drop(e);
+        let is = mesgul.load(Ordering::SeqCst);
+        if is != son_is {
+            ui.set_is(is);
+            son_is = is;
+        }
         if simdi != son {
             if simdi == Status::Stopped {
                 ses.sohbet_kapat(ui);
