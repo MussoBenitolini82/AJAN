@@ -5,6 +5,14 @@ use ortak::{Mode, StopToken};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Dokunma {
+    Sekme,
+    Ac,
+    /// Yalniz secmek ya da tiklamak istendi.
+    Tikla,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Is {
     /// Ilk video acilir.
@@ -23,6 +31,10 @@ pub enum Is {
     Cozunurluk,
     /// Ondeki pencere; `false` tam ekrandan cikar.
     TamEkran(bool),
+    /// Ondeki pencerede adi tam yazan oge.
+    Dokun(String, Dokunma),
+    /// Ondeki YouTube videosuna tek tus ve soylenecek cumle.
+    VideoTusu(&'static str, &'static str),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +156,7 @@ pub fn coz(metin: &str) -> Option<Is> {
         .or_else(|| hesap(v))
         .or_else(|| cozunurluk(v))
         .or_else(|| tam_ekran_sozu(v).map(Is::TamEkran))
+        .or_else(|| video_tusu(v))
 }
 
 const YOUTUBE: &[&str] = &["youtube", "yutub", "yutup"];
@@ -487,6 +500,40 @@ fn tam_ekran_sozu(v: &[Soz]) -> Option<bool> {
     }
 }
 
+/// Yalniz ondeki YouTube videosunda yapilir; baska sayfada istek modele kalir.
+fn video_tusu(v: &[Soz]) -> Option<Is> {
+    let s: Vec<&str> = v.iter().map(|x| x.sade.as_str()).collect();
+    let (tus, soz) = match s.join(" ").as_str() {
+        "10 saniye ileri sar" | "on saniye ileri sar" | "videoyu ileri sar" | "videoyu 10 saniye ileri sar" | "videoyu on saniye ileri sar" => ("l", "10 saniye ileri sarma tuşuna bastım."),
+        "10 saniye geri sar" | "on saniye geri sar" | "videoyu geri sar" | "videoyu 10 saniye geri sar" | "videoyu on saniye geri sar" => ("j", "10 saniye geri sarma tuşuna bastım."),
+        "sonraki video" | "sonraki videoya gec" | "sonraki videoyu ac" => ("shift+n", "Sonraki video tuşuna bastım."),
+        _ => return None,
+    };
+    Some(Is::VideoTusu(tus, soz))
+}
+
+fn video_tusla(e: &motor::Engine, stop: &StopToken, tus: &str, soz: &str) -> ortak::Result<Son> {
+    use ortak::{Action, Error};
+    let modele = || Ok(Son::Modele(String::new()));
+    crate::mesaj::iptalli(stop, |c| {
+        let Ok(o) = e.observe(&motor::ObserveOptions { image: false, ..Default::default() }) else { return modele() };
+        let Some(w) = &o.window else { return modele() };
+        // Tam ekranda adres gorunmez; baslik yeter.
+        let video = match adres_cubugu(&o.elements) {
+            Some(a) => a.rsplit("://").next().is_some_and(|a| a.trim_start_matches("www.").starts_with("youtube.com/watch")),
+            None => fold(&w.title).contains("youtube") && video_sayfasi(&w.exe, &w.title, None),
+        };
+        let uygun = tarayici_mi(&w.exe) && video && !o.elements.is_empty() && !o.elements.iter().any(yazi_alani);
+        if !uygun {
+            return modele();
+        }
+        match crate::mesaj::eyle(e, Some(o.id), vec![Action::Key { combo: tus.into() }], c) {
+            Err(Error::Stale(_) | Error::NotFound(_) | Error::Unsupported(_)) => modele(),
+            r => r.map(|_| Son::Bitti(soz.into())),
+        }
+    })
+}
+
 fn yaz(n: f64) -> String {
     let s = format!("{n:.6}");
     let s = s.trim_end_matches('0').trim_end_matches('.').replace('.', ",");
@@ -522,6 +569,8 @@ pub fn yap(e: &motor::Engine, stop: &StopToken, is: &Is, durum: &dyn Fn(&str)) -
     use crate::aninda::adres_ac;
     let dur = || stop.check().map_err(|x| x.to_string());
     Ok(Son::Bitti(match is {
+        Is::VideoTusu(tus, soz) => return video_tusla(e, stop, tus, soz).map_err(|x| x.to_string()),
+        Is::Dokun(ad, tur) => return dokun(e, stop, ad, *tur).map_err(|x| x.to_string()),
         Is::TamEkran(ac) => return tam_ekran(e, stop, *ac).map_err(|x| x.to_string()),
         Is::YoutubeOynat(q) => {
             durum(&format!("YouTube'da “{q}” aranıyor…"));
@@ -634,7 +683,7 @@ fn video_sayfasi(exe: &str, baslik: &str, adres: Option<&str>) -> bool {
     })
 }
 
-fn tarayici_mi(exe: &str) -> bool {
+pub(crate) fn tarayici_mi(exe: &str) -> bool {
     ["chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "brave.exe", "vivaldi.exe"].contains(&exe)
 }
 
@@ -730,6 +779,104 @@ fn tam_ekran(e: &motor::Engine, stop: &StopToken, ac: bool) -> ortak::Result<Son
         // Ayni tus yinelenirse gec gelen degisimi geri cevirir.
         let sonuc = if ac { "tam ekran olmadı" } else { "tam ekrandan çıkmadı" };
         Ok(Son::Modele(format!("{} tuşuna basıldı ama pencere {sonuc}. Aynı tuşa yeniden basmadan önce ekrana bak.", tuslar.join(", "))))
+    })
+}
+
+/// "Haberler sekmesine geç", "Ders Programı'nı aç". Ad ekranda aynen yazmiyorsa istek modele kalir.
+pub fn dokunma_sozu(metin: &str) -> Option<Is> {
+    let metin = metin.trim().trim_end_matches(kenar);
+    if metin.starts_with('/') || metin.contains(['\n', '\r', ',', ';', ':', '?', '"', '“']) || metin.chars().count() > 100 {
+        return None;
+    }
+    let v = ayir(metin);
+    let son: Vec<&str> = v.iter().rev().take(2).map(|s| s.sade.as_str()).collect();
+    let (tur, atilacak) = match son.as_slice() {
+        ["gec" | "git" | "ac" | "don" | "tikla", "sekmesine" | "sekmesini" | "sekmesi"] => (Dokunma::Sekme, 2),
+        ["ac", ..] => (Dokunma::Ac, 1),
+        ["sec" | "tikla", ..] => (Dokunma::Tikla, 1),
+        _ => return None,
+    };
+    let v = &v[..v.len() - atilacak];
+    const BAGLI: &[&str] = &[
+        "bu", "su", "o", "bunu", "sunu", "onu", "buna", "suna", "ona", "bana", "ilk", "son", "sonraki", "onceki", "diger", "ve", "sonra", "yeni", "acip", "girip",
+        "gidip", "icin", "degil", "sag", "sol", "cift", "kez", "kere", "tane", "hepsini",
+    ];
+    let harf: usize = v.iter().map(|s| s.sade.chars().count()).sum();
+    let bagli = v.first().is_some_and(|s| BAGLI.contains(&s.sade.as_str())) || v.iter().any(|s| ["ve", "sonra", "acip", "girip", "gidip"].contains(&s.sade.as_str()));
+    // Tek sozcuklu "X aç" uygulama, dosya ya da klasor de olabilir.
+    let az = tur == Dokunma::Ac && v.len() < 2;
+    (!v.is_empty() && v.len() <= 10 && harf >= 3 && !bagli && !az).then(|| Is::Dokun(ham(v), tur))
+}
+
+/// Soylenen adin ekte ayrilmis halleri; ilki oldugu gibidir.
+fn yalin_haller(ad: &str) -> Vec<String> {
+    let f = fold(ad).replace(['’', '‘'], "'");
+    let mut v = vec![f.clone()];
+    for ek in ["yi", "yu", "ni", "nu", "ye", "ya", "ne", "na", "i", "u", "e", "a"] {
+        if let Some(k) = f.strip_suffix(ek).map(|k| k.trim_end_matches('\'')).filter(|k| k.chars().count() >= 3) {
+            v.push(k.to_string());
+        }
+    }
+    v
+}
+
+/// Silme, gonderme, odeme ve onay dugmeleri.
+pub(crate) fn riskli(ad: &str) -> bool {
+    const RISKLI: &[&str] = &["sil", "gonder", "satin", "ode", "odeme", "siparis", "onayla", "kaldir", "delete", "remove", "send", "buy", "pay", "submit", "confirm", "kabul", "accept"];
+    ayir(ad).iter().any(|s| RISKLI.iter().any(|r| s.sade == *r || r.len() > 3 && s.sade.starts_with(r)))
+}
+
+/// Adi tam tutan tek oge; tarayici sekme adinin sonuna bellek bilgisi ekler.
+fn adli_oge<'a>(o: &'a [ortak::Element], ad: &str, sekme: bool) -> Option<&'a ortak::Element> {
+    use ortak::ElementAct::{Expand, Invoke, Select};
+    yalin_haller(ad).iter().find_map(|k| {
+        let uyar = |x: &&ortak::Element| {
+            let a = fold(&x.name);
+            let tutar = a == *k || x.role == "tab" && a.strip_prefix(k.as_str()).is_some_and(|s| s.starts_with(" - "));
+            tutar && x.enabled && !x.password && if sekme { x.role == "tab" } else { x.role == "tab" || x.acts.iter().any(|a| matches!(a, Invoke | Select | Expand)) }
+        };
+        let mut b = o.iter().filter(uyar);
+        // Ayni adla iki oge varsa hangisinin istendigi bilinmez.
+        b.next().filter(|_| b.next().is_none())
+    })
+}
+
+fn dokun(e: &motor::Engine, stop: &StopToken, ad: &str, tur: Dokunma) -> ortak::Result<Son> {
+    use ortak::{Action, Button, Error};
+    let modele = || Ok(Son::Modele(String::new()));
+    // Kurulu bir uygulama kastedilmis olabilir.
+    let haller = yalin_haller(ad);
+    // Geri alinamayan isler dogrudan yapilmaz; model ve onay yolu oldugu gibi kalir.
+    if riskli(ad) {
+        return modele();
+    }
+    if tur != Dokunma::Sekme && ogeler::uygulama_adlari().iter().any(|u| haller.contains(&fold(u))) {
+        return modele();
+    }
+    crate::mesaj::iptalli(stop, |c| {
+        let Ok(o) = e.observe(&motor::ObserveOptions { image: false, ..Default::default() }) else { return modele() };
+        let Some(x) = adli_oge(&o.elements, ad, tur == Dokunma::Sekme) else { return modele() };
+        // Liste satirina tek tik yalniz secer, acmaz.
+        if tur == Dokunma::Ac && matches!(x.role.as_str(), "row" | "cell") {
+            return modele();
+        }
+        let hal = |o: &motor::Observation| {
+            // Sayac ve saat tek basina degisiklik sayilmaz.
+            let rakamsiz = |s: &str| s.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+            let l: Vec<_> = o.elements.iter().map(|e| (e.role.clone(), rakamsiz(&e.name))).collect();
+            (o.window.as_ref().map(|w| (w.hwnd, rakamsiz(&w.title))), l)
+        };
+        let ne = x.name.clone();
+        match crate::mesaj::eyle(e, Some(o.id), vec![Action::ClickElement { no: x.no, button: Button::Left, count: 1 }], c) {
+            Err(Error::Stale(_) | Error::NotFound(_)) => modele(),
+            Err(Error::Timeout | Error::Os(_)) => Ok(Son::Modele(format!("“{}” öğesine tıklanmış olabilir; yeniden tıklamadan önce ekrana bak.", crate::model::kisalt(&ne, 60)))),
+            Err(x) => Err(x),
+            Ok(Some(y)) if hal(&y) != hal(&o) && !motor::sorun_belirdi(&o.elements, o.window.as_ref(), &y.elements, y.window.as_ref()) => {
+                let ne = crate::model::kisalt(&ne, 60);
+                Ok(Son::Bitti(if tur == Dokunma::Tikla { format!("“{ne}” öğesine tıkladım.") } else { format!("“{ne}” açıldı.") }))
+            }
+            Ok(_) => Ok(Son::Modele(format!("“{}” öğesine bir kez tıklandı ama işin bittiği görülmedi; yeniden tıklamadan önce ekrana bak.", crate::model::kisalt(&ne, 60)))),
+        }
     })
 }
 
@@ -833,7 +980,7 @@ fn hesap_makinesi(e: &motor::Engine, stop: &StopToken, tuslar: &str) -> ortak::R
 
 #[cfg(test)]
 #[path = "../../motor/tests/ortam/mod.rs"]
-mod ortam;
+pub(crate) mod ortam;
 
 #[cfg(test)]
 mod testler {
@@ -1084,5 +1231,86 @@ mod testler {
         v[3].name = "Duraklat: lofi beats".into();
         assert_eq!(spotify_satiri(&v), Some(("lofi beats".into(), None)));
         assert_eq!(spotify_satiri(&v[..1]), None);
+    }
+
+    #[test]
+    fn dokunma_sozleri() {
+        let d = |m: &str| match dokunma_sozu(m) {
+            Some(Is::Dokun(a, s)) => Some((a, s)),
+            _ => None,
+        };
+        assert_eq!(d("Haberler sekmesine geç."), Some(("Haberler".into(), Dokunma::Sekme)));
+        assert_eq!(d("Son işlemler tıkla"), None);
+        assert_eq!(d("Ders programını aç"), Some(("Ders programını".into(), Dokunma::Ac)));
+        assert_eq!(d("Abonelikler seç"), Some(("Abonelikler".into(), Dokunma::Tikla)));
+        for m in ["blender aç", "bunu aç", "ilk videoyu aç", "şunu seç", "dosyayı açma", "haberleri aç ve oku", "x'i aç, sonra kapat", "sekmesine geç", "neden aç?"] {
+            assert_eq!(d(m), None, "{m}");
+        }
+    }
+
+    #[test]
+    fn adli_oge_yalniz_tam_ve_tek_eslesir() {
+        use ortak::ElementAct::Invoke;
+        let mut o: Vec<ortak::Element> = [("tab", "Haberler - Bellek kullanımı - 90 MB"), ("link", "Ders Programı"), ("link", "Kaydol"), ("button", "Kaydol"), ("text", "Duyurular Listesi")]
+            .iter()
+            .enumerate()
+            .map(|(i, (r, a))| ortam::element(i as u32 + 1, r, a, 30 * i as i32, &[Invoke][usize::from(*r == "text")..]))
+            .collect();
+        let no = |o: &[ortak::Element], ad: &str, s| adli_oge(o, ad, s).map(|x| x.no);
+        assert_eq!(no(&o, "Haberler", true), Some(1));
+        assert_eq!(no(&o, "Ders programını", false), Some(2));
+        assert_eq!(no(&o, "Ders programı", true), None, "sekme degil");
+        assert_eq!(no(&o, "Kaydol", false), None, "iki tane");
+        assert_eq!(no(&o, "Duyurular listesi", false), None, "tiklanmaz");
+        assert_eq!(no(&o, "Ders", false), None);
+        o[1].enabled = false;
+        assert_eq!(no(&o, "Ders programı", false), None);
+    }
+
+    #[test]
+    fn dokun_acar_ya_da_modele_birakir() {
+        let dene = |ad: &str, degisir: bool| {
+            let k = ortam::guvenli_kit();
+            k.fake.with(|w| {
+                w.elements = vec![ortam::element(1, "tab", "Haberler", 10, &[ElementAct::Select]), ortam::element(2, "button", "Hesabı sil", 60, &[ElementAct::Invoke]), ortam::element(4, "row", "Ders Programı", 90, &[ElementAct::Select])];
+                w.on_send = Some(Box::new(move |w| {
+                    if degisir {
+                        w.elements.push(ortam::element(3, "text", "Gündem", 200, &[]));
+                    }
+                }));
+            });
+            let son = yap(&k.engine, &k.stop, &Is::Dokun(ad.into(), Dokunma::Ac), &|_| {}).unwrap();
+            (son, k.fake.sent().len())
+        };
+        assert_eq!(dene("Haberler", true), (bitti("“Haberler” açıldı."), 1));
+        let (son, n) = dene("Haberler", false);
+        assert!(matches!(son, Son::Modele(m) if m.contains("bir kez tıklandı")) && n == 1);
+        assert_eq!(dene("Spor", true), (Son::Modele(String::new()), 0));
+        assert_eq!(dene("Hesabı sil", true), (Son::Modele(String::new()), 0));
+        assert_eq!(dene("Ders programını", true), (Son::Modele(String::new()), 0), "satir secilir, acilmaz");
+    }
+
+    #[test]
+    fn video_tusu_yalniz_izlenen_videoda_basilir() {
+        assert!(matches!(coz("10 saniye ileri sar"), Some(Is::VideoTusu("l", _))));
+        assert!(matches!(coz("videoyu geri sar."), Some(Is::VideoTusu("j", _))));
+        for m in ["geri sar", "ileri sarma", "videoyu 5 saniye ileri sar", "sonraki videoyu açma"] {
+            assert_eq!(coz(m), None, "{m}");
+        }
+        let dene = |oge: Vec<ortak::Element>| {
+            let k = ortam::guvenli_kit();
+            k.fake.with(|w| {
+                let mut p = ortam::window(1, "chrome.exe", YT);
+                p.foreground = true;
+                (w.windows, w.focused, w.elements) = (vec![p], oge.iter().find(|x| x.focused).cloned(), oge);
+            });
+            (yap(&k.engine, &k.stop, &Is::VideoTusu("l", "Bastım."), &|_| {}).unwrap(), k.fake.sent())
+        };
+        assert_eq!(dene(sayfa("youtube.com/watch?v=1")), (bitti("Bastım."), vec!["tus l".to_string()]));
+        assert_eq!(dene(sayfa("ornek.com/yazi")).1, Vec::<String>::new());
+        let mut yazarken = sayfa("youtube.com/watch?v=1");
+        yazarken.push(ortam::element(3, "field", "Yorum ekle", 300, &[]));
+        yazarken[2].focused = true;
+        assert_eq!(dene(yazarken), (Son::Modele(String::new()), vec![]));
     }
 }

@@ -159,6 +159,11 @@ pub(crate) fn ayikla(m: &str) -> String {
     temiz
 }
 
+/// Model bu istekte bir sozu yanlis duyulmus saydi.
+pub(crate) fn duzeltti() -> bool {
+    SATIR.with(|s| s.borrow().is_some())
+}
+
 /// Sonucu dogrulanmamis isten ogrenilmez.
 pub(crate) fn birak() {
     SATIR.with(|s| s.borrow_mut().take());

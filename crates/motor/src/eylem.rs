@@ -16,6 +16,8 @@ const FOCUS_LAG: Duration = Duration::from_millis(20);
 const FRONT_WAIT: Duration = Duration::from_millis(600);
 /// Bu kadar ve daha kisa bekleme aynen uyunur; daha uzunu da bundan once bitmez.
 const WAIT_MIN: Duration = Duration::from_millis(900);
+/// Partinin sonundaki bekleme en cok bu kadar surer.
+const WAIT_LAST: Duration = Duration::from_millis(4000);
 /// Yeni icerigin geldigi ogelerden anlasilmiyorsa (`dolu`) bundan once bitmez.
 const WAIT_MIN_SLOW: Duration = Duration::from_millis(1500);
 /// Hedef yeniden aranmadan once tazelenen arayuzun oturmasi icin.
@@ -601,6 +603,9 @@ impl Engine {
                 fren: run.kesildi,
                 hareketli,
             });
+            if actions.iter().any(|a| !matches!(a, Action::Wait { .. })) {
+                self.iz_ekle(gorev, once.as_deref(), &actions, hata.is_some(), run.sent);
+            }
             let i = hata.map_or(steps.len().saturating_sub(1), |h| h.0);
             if let (Some((kod, metin)), Some(s)) = (uyari, steps.get_mut(i)) {
                 self.log.fren(kod);
@@ -644,7 +649,12 @@ impl Engine {
         self.guard(run)?;
         if let Action::Wait { ms } = a {
             let early = self.wait(run, Duration::from_millis(*ms as u64))?;
-            let text = early.map_or("tamam".into(), |d| format!("ekran duruldu, {} ms'de bitti", d.as_millis()));
+            let sinir = WAIT_LAST.as_millis() as u64;
+            let text = match early {
+                Some(d) => format!("ekran duruldu, {} ms'de bitti", d.as_millis()),
+                None if run.last && *ms as u64 > sinir => format!("{ms} ms yerine {sinir} ms beklendi, ekran durulmadı ya da değişmedi; gerekirse yeniden bekle"),
+                None => "tamam".into(),
+            };
             return Ok((StepStatus::Done, text));
         }
         let mut pointer = false;
@@ -705,6 +715,7 @@ impl Engine {
                 }
             }
             if let Risk::Confirm(why) = risk {
+                self.iz_birak();
                 p = self.confirmed(run, a, p, (&why, siradan), yine, pointer)?;
             }
             self.guard(run)?;
@@ -744,6 +755,8 @@ impl Engine {
     /// En cok `max` bekler. Ekran beklerken degisip durulursa gecen sureyi dondurur, yoksa `None`.
     fn wait(&self, run: &mut Run, max: Duration) -> Result<Option<Duration>> {
         let start = Instant::now();
+        // Ardindan is yoksa sessiz ekran uzun beklenmez: model yeni ekrani gorup isterse yine bekler.
+        let max = if run.last { max.min(WAIT_LAST) } else { max };
         let pick = self.next_pick(run.snap.as_deref());
         // Sondaki beklemede olcu modelin son gordugu ekrandir: yukleme model dusunurken bitmis olabilir.
         let seen = match &run.snap {

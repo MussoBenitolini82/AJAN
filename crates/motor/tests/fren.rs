@@ -472,3 +472,89 @@ fn dosya_okunduktan_sonra_veri_tasiyan_adres_sorulur() {
     let _ = m.arac("adres_ac", uzun);
     assert_eq!(m.sorulan(), 1, "yeni istekte sifirlanir");
 }
+
+/// Tiklama yeni bir pencere icerigi getirir.
+fn acilan(ad: &'static str) -> M {
+    let m = M::yeni();
+    m.0.fake.with(|w| {
+        w.on_send = Some(Box::new(move |w| {
+            w.elements.push(element(40, "text", ad, 300, &[]));
+        }))
+    });
+    m
+}
+
+#[test]
+fn isi_bitiren_adim_cumlesini_verir_ve_araclari_kapatir() {
+    let m = acilan("Haberler");
+    m.0.engine.bitis_ac();
+    let r = m.arac("tikla", json!({"no": 1, "goruntu": false, "bitince": " Haberleri açtım. "}));
+    assert!(!r.1 && r.0.contains("İŞ BİTTİ"), "{r:?}");
+    assert_eq!(m.0.engine.bitis().as_deref(), Some("Haberleri açtım."));
+    assert_eq!((m.son(), m.giden()), (SonAdim::Goruldu, 1));
+    // Ayni modelin gec kalan cagrisi ekrana dokunmaz; yeni turda araclar acilir.
+    assert!(m.arac("tikla", json!({"no": 2})).0.contains("İŞ BİTTİ"));
+    assert_eq!(m.giden(), 1);
+    m.0.engine.bitis_ac();
+    assert_eq!(m.0.engine.bitis(), None);
+    assert!(!m.arac("tikla", json!({"no": 2})).0.contains("İŞ BİTTİ"));
+    assert_eq!(m.giden(), 2);
+}
+
+#[test]
+fn emin_olunmayan_bitis_modele_doner() {
+    let dene = |m: M, ac: bool, a: Value| {
+        if ac {
+            m.0.engine.bitis_ac();
+        }
+        let r = m.arac("tikla", a);
+        assert!(!r.0.contains("İŞ BİTTİ"), "{r:?}");
+        assert_eq!(m.0.engine.bitis(), None, "{r:?}");
+    };
+    let bitti = || json!({"no": 1, "bitince": "Açtım."});
+    dene(M::donuk(), true, bitti());
+    // Yalniz pikseller degisti.
+    dene(M::yeni(), true, bitti());
+    dene(acilan("Dosya bulunamadı"), true, bitti());
+    dene(acilan("YÜKLENİYOR…"), true, bitti());
+    dene(acilan("SAYFA BULUNAMADI"), true, bitti());
+    dene(acilan("x.txt zaten var. Değiştirmek istiyor musunuz?"), true, bitti());
+    // Bekleyen yok (dis MCP istemcisi), cumle yok ya da programa yonelik.
+    dene(acilan("Haberler"), false, bitti());
+    dene(acilan("Haberler"), true, json!({"no": 1}));
+    dene(acilan("Haberler"), true, json!({"no": 1, "bitince": "SORU: Hangisi?"}));
+    dene(acilan("Haberler"), true, json!({"no": 99, "bitince": "Açtım."}));
+}
+
+#[test]
+fn gonderilen_mesajda_son_sozu_model_soyler() {
+    let m = M::whatsapp();
+    m.0.fake.with(|w| w.approve = true);
+    m.0.engine.bitis_ac();
+    let a = json!({"adimlar": [{"tur":"yaz","metin":"selam"},{"tur":"tus","tuslar":"enter"}], "bitince": "Gönderdim."});
+    let r = m.arac("adimlar", a);
+    assert!(!r.1, "{r:?}");
+    assert_eq!((m.sorulan(), m.0.engine.bitis()), (1, None));
+}
+
+#[test]
+fn cok_adimda_son_adim_kanitlanmadan_bitmez() {
+    let dene = |baslik: Option<&'static str>| {
+        let m = M::yeni();
+        m.0.fake.with(|w| {
+            w.on_send = Some(Box::new(move |w| {
+                let n = 40 + w.elements.len() as u32;
+                w.elements.push(element(n, "text", "Gündem", 300, &[]));
+                if let (Some(b), true) = (baslik, w.sent.last().is_some_and(|s| s.contains("enter"))) {
+                    w.win(1).title = b.into();
+                }
+            }))
+        });
+        m.0.engine.bitis_ac();
+        let r = m.arac("adimlar", json!({"adimlar": [{"tur":"tus","tuslar":"ctrl+t"},{"tur":"yaz","metin":"hava durumu"},{"tur":"tus","tuslar":"enter"}], "bitince": "Aradım."}));
+        assert!(!r.1, "{r:?}");
+        m.0.engine.bitis()
+    };
+    assert_eq!(dene(None), None);
+    assert_eq!(dene(Some("Hava Durumu - Ara")).as_deref(), Some("Aradım."));
+}

@@ -24,6 +24,7 @@ mod gorsel;
 mod goruntu;
 mod gpu;
 mod hafiza;
+mod hatirla;
 mod hatirlat;
 mod hazir;
 mod ekran_soz;

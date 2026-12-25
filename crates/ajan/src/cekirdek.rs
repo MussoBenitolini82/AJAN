@@ -738,6 +738,9 @@ impl Cubuk {
 
     /// Duzeltmeyi ("hayır, … dedim"), acik soruya evet'i ve bozuk duyulmus uygulama adini cozer.
     fn okunustan(&mut self, e: &Arc<Engine>, metin: &str, sesli: bool) -> Option<String> {
+        if let Some(yanit) = crate::hatirla::soz(metin) {
+            return Some(yanit);
+        }
         if let Some(yanit) = crate::ogrenilen::soz(metin) {
             return Some(yanit);
         }
@@ -1567,7 +1570,7 @@ impl Cubuk {
         if let Some(m) = self.yol_ac() {
             return m;
         }
-        if matches!(is, crate::hazir::Is::TamEkran(_)) {
+        if matches!(is, crate::hazir::Is::TamEkran(_) | crate::hazir::Is::Dokun(..) | crate::hazir::Is::VideoTusu(..)) {
             return self.tam_ekran(e, metin, is, sesli);
         }
         if !self.zamanlanmis {
@@ -1609,7 +1612,7 @@ impl Cubuk {
             let bitti = matches!(r, Ok(Hazir::Bitti(_)));
             let m = match r {
                 _ if !bitti && devam::araya_girdi(&y.stop, once) => {
-                    y.sakli.kesildi(Yarim { istek: istek.clone(), sesli, kalan: Kalan::Hazir(is) }, y.zamanli).into()
+                    y.sakli.kesildi(Yarim { istek: istek.clone(), sesli, kalan: hazir_kalani(is, &r, &istek) }, y.zamanli).into()
                 }
                 _ if !bitti && y.stop.state() == GuardState::Stopped => {
                     if y.genel.state() != GuardState::Stopped {
@@ -1619,12 +1622,14 @@ impl Cubuk {
                 }
                 Ok(Hazir::Modele(bilgi)) => {
                     yol_yaz("hazir-devir");
-                    y.ui.say("Doğrudan yapamadım, modele geçiyor…");
+                    if !bilgi.is_empty() {
+                        y.ui.say("Doğrudan yapamadım, modele geçiyor…");
+                    }
                     let (seviye, ekran) = match sorusuz(karar_ver(&istek)) {
                         Karar::Model { seviye, ekran, .. } => (seviye, ekran),
                         Karar::Sor(_) => (Seviye::Zor, karar::Ekran::Liste),
                     };
-                    return y.model(&e, istek, None, seviye, ekran, Some(bilgi), bitir);
+                    return y.model(&e, istek, None, seviye, ekran, Some(bilgi).filter(|b| !b.is_empty()), bitir);
                 }
                 Ok(Hazir::Bitti(m)) | Err(m) => m,
             };
@@ -1752,10 +1757,34 @@ impl Cubuk {
             Karar::Model { seviye, ekran, .. } => {
                 let (mut y, bitir) = self.gorev_ac(sesli);
                 (y.yapilan, y.teyit) = (ek.yapilan, teyit);
+                // Ad ekranda aynen yaziyorsa model beklenmez. Acik soruya verilen cevap ve emin olunmayan soz modele gider.
+                let dokun = crate::hazir::dokunma_sozu(metin)
+                    .filter(|_| onceki.is_none() && !zamanli && !teyit && saglayici.is_none() && y.yapilan.is_none() && self.modelsiz_olur(e));
+                // Daha once ayni sozle yapilmis is, adimlari tutuyorsa modelsiz yinelenir.
+                let hatirlanan = if onceki.is_none() && !zamanli && !teyit && saglayici.is_none() && y.yapilan.is_none() && self.modelsiz_olur(e) {
+                    crate::hatirla::bul(metin)
+                } else {
+                    vec![]
+                };
                 y.cevaplanan = onceki.map(|s| (s, metin.to_string()));
                 let e = e.clone();
                 let is = baslat("gorev", move || {
-                    let bilgi = onden_ac(&e, &y.stop, &istek, &|m| y.ui.say(m));
+                    if !hatirlanan.is_empty() {
+                        let on = onden_ac(&e, &y.stop, &istek, &|m| y.ui.say(m));
+                        match y.hatirla(&e, &istek, &hatirlanan, seviye) {
+                            Dokunus::Bitti => return drop(bitir),
+                            Dokunus::Modele(b) if !b.is_empty() => {
+                                let b = [on.unwrap_or_default(), b].join(" ").trim().to_string();
+                                return y.model(&e, istek, saglayici, seviye, ekran, Some(b), bitir);
+                            }
+                            Dokunus::Modele(_) => {}
+                        }
+                    }
+                    let bilgi = match dokun.map(|is| y.dokun(&e, &istek, is)) {
+                        Some(Dokunus::Bitti) => return drop(bitir),
+                        Some(Dokunus::Modele(b)) if !b.is_empty() => Some(b),
+                        _ => onden_ac(&e, &y.stop, &istek, &|m| y.ui.say(m)),
+                    };
                     y.model(&e, istek, saglayici, seviye, ekran, bilgi, bitir);
                 });
                 match is {
@@ -1869,6 +1898,69 @@ struct Yurutucu {
 }
 impl Yurutucu {
     #[allow(clippy::too_many_arguments)]
+    /// Kayitli adimlari yineler. Hicbir adim gitmediyse model isi bastan yapar.
+    fn hatirla(&self, e: &Engine, istek: &str, adaylar: &[crate::hatirla::Is], seviye: Seviye) -> Dokunus {
+        use crate::hatirla::Son as H;
+        devam::hazir_bekle(&self.stop, ELINI_CEK);
+        let (bas, once) = (Instant::now(), self.stop.epoch());
+        let (r, dokundu) = crate::hatirla::yinele(e, &self.stop, adaylar);
+        let bitti = matches!(r, Ok(H::Bitti(_)));
+        let m = match r {
+            _ if !bitti && devam::araya_girdi(&self.stop, once) => {
+                let adimlar = if dokundu { format!("- {}\n", crate::hatirla::YAPILDI) } else { String::new() };
+                let kalan = Kalan::Model { saglayici: None, seviye, ekran: karar::Ekran::Liste, adimlar, teyit: false };
+                self.sakli.kesildi(Yarim { istek: istek.into(), sesli: self.sesli, kalan }, self.zamanli).into()
+            }
+            _ if !bitti && self.stop.state() == GuardState::Stopped => {
+                if self.genel.state() != GuardState::Stopped {
+                    crate::gecmis::kaydet("hatirla", istek, "Yeni isteğe geçildi.", bas.elapsed(), &[]);
+                    return Dokunus::Bitti;
+                }
+                DURDU.to_string()
+            }
+            Ok(H::Bitti(m)) => m,
+            // Reddedilen is modele verilip yeniden sorulmaz.
+            Err(Error::Denied) => "Onay vermedin; işi burada bıraktım.".into(),
+            Ok(H::Modele) | Err(_) => {
+                yol_yaz("hatirla-devir");
+                return Dokunus::Modele(if dokundu { crate::hatirla::YAPILDI.into() } else { String::new() });
+            }
+        };
+        yol_yaz(if bitti { "hatirla" } else { "hatirla-hata" });
+        kilit(&self.sohbet).ekle(istek, &m);
+        crate::gecmis::kaydet("hatirla", istek, &m, bas.elapsed(), &[]);
+        self.ui.notify(&m);
+        Dokunus::Bitti
+    }
+
+    /// Ondeki pencerede adi yazan ogeyi modelsiz acmayi dener.
+    fn dokun(&self, e: &Engine, istek: &str, is: crate::hazir::Is) -> Dokunus {
+        use crate::hazir::Son as Hazir;
+        devam::hazir_bekle(&self.stop, ELINI_CEK);
+        let (bas, once) = (Instant::now(), self.stop.epoch());
+        let r = crate::hazir::yap(e, &self.stop, &is, &|m| self.ui.say(m));
+        let bitti = matches!(r, Ok(Hazir::Bitti(_)));
+        let m = match r {
+            _ if !bitti && devam::araya_girdi(&self.stop, once) => {
+                self.sakli.kesildi(Yarim { istek: istek.into(), sesli: self.sesli, kalan: hazir_kalani(is, &r, istek) }, self.zamanli).into()
+            }
+            _ if !bitti && self.stop.state() == GuardState::Stopped => {
+                if self.genel.state() != GuardState::Stopped {
+                    crate::gecmis::kaydet("hazir", istek, "Yeni isteğe geçildi.", bas.elapsed(), &[]);
+                    return Dokunus::Bitti;
+                }
+                DURDU.to_string()
+            }
+            Ok(Hazir::Modele(b)) => return Dokunus::Modele(b),
+            Ok(Hazir::Bitti(m)) | Err(m) => m,
+        };
+        yol_yaz(if bitti { "hazir" } else { "hazir-hata" });
+        kilit(&self.sohbet).ekle(istek, &m);
+        crate::gecmis::kaydet("hazir", istek, &m, bas.elapsed(), &[]);
+        self.ui.notify(&m);
+        Dokunus::Bitti
+    }
+
     fn model(self, e: &Arc<Engine>, istek: String, saglayici: Option<Saglayici>, seviye: Seviye, ekran: karar::Ekran, bilgi: Option<String>, bitir: Birak) {
         let Yurutucu { ui, stop, genel, yarim, isler, havuz, sohbet, zamanli, sesli, sakli, ek, yapilan, teyit, cevaplanan } = self;
         let mut gecmis = kilit(&sohbet).baglam_metni();
@@ -1914,11 +2006,16 @@ impl Yurutucu {
             return;
         }
         let temiz = !matches!(son, Son::Durduruldu | Son::Kesildi(_) | Son::Olmadi(_));
+        let hatirlanir = temiz && !zamanli && !g.teyit && g.yapilan.is_none() && cevaplanan.is_none() && !g.bilgi.as_deref().is_some_and(|b| b.contains(crate::hatirla::YAPILDI));
+        let iz = matches!(son, Son::Tamam(_)).then(|| e.gorev_izi()).flatten().filter(|_| hatirlanir && e.mode() == Mode::Drive);
         let (metin, soru) = cevap(e, son);
         // Model soruyu `SORU:` demeden de sorabiliyor: "… açayım mı?"
         let sorulan = crate::soru::sorusu(&metin).filter(|_| !soru && temiz).map(String::from);
         let gevsek = sorulan.is_some();
         let soru = soru || gevsek;
+        if let Some(iz) = iz.filter(|i| !soru && i.bitince.trim() == metin.trim() && !crate::ogrenilen::duzeltti()) {
+            crate::hatirla::kaydet(&g.istek, &iz);
+        }
         let metin = crate::ogrenilen::cevaptan(&g.istek, metin, sesli && temiz && !soru && e.mode() == Mode::Drive);
         if temiz && !crate::sohbet::kirli_cevap_mi(&metin) {
             kilit(&sohbet).ekle(&g.istek, &metin);
@@ -1936,6 +2033,26 @@ impl Yurutucu {
         ui.notify(&metin);
         drop(bitir);
     }
+}
+
+/// Tiklama gittiyse "devam et" onu yinelemesin: isi, yapilani bilen model surdurur.
+fn hazir_kalani(is: crate::hazir::Is, r: &std::result::Result<crate::hazir::Son, String>, istek: &str) -> Kalan {
+    match (&is, r) {
+        (crate::hazir::Is::Dokun(..), Ok(crate::hazir::Son::Modele(b))) if !b.is_empty() => {
+            let seviye = match sorusuz(karar_ver(istek)) {
+                Karar::Model { seviye, .. } => seviye,
+                Karar::Sor(_) => Seviye::Zor,
+            };
+            Kalan::Model { saglayici: None, seviye, ekran: karar::Ekran::Liste, adimlar: format!("- {b}\n"), teyit: false }
+        }
+        _ => Kalan::Hazir(is),
+    }
+}
+
+enum Dokunus {
+    Bitti,
+    /// Bos degilse modele verilecek bilgi.
+    Modele(String),
 }
 
 struct Birak(Arc<AtomicBool>);

@@ -11,7 +11,7 @@ pub mod metin;
 mod terminal;
 mod tipler;
 
-pub use fren::{Kanit, SonAdim, Tekrar};
+pub use fren::{sorun_belirdi, GorevIzi, IzParti, Kanit, SonAdim, Tekrar};
 pub use tipler::*;
 
 use gunluk::Log;
@@ -38,6 +38,7 @@ pub struct Engine {
     state: Mutex<State>,
     lists: Mutex<liste::Lists>,
     fren: Mutex<fren::Fren>,
+    bitis: Mutex<fren::Bitis>,
     /// Ayni anda tek is: bakma ve eylem birbirine karismaz.
     run: Mutex<()>,
     busy: AtomicBool,
@@ -141,6 +142,7 @@ impl Engine {
             state: Mutex::default(),
             lists: Mutex::default(),
             fren: Mutex::default(),
+            bitis: Default::default(),
             run: Mutex::new(()),
             busy: AtomicBool::new(false),
             popups: None,

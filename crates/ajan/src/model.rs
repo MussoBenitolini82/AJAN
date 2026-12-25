@@ -206,8 +206,28 @@ struct ClaudeOturum {
     giris: Box<dyn Write + Send>,
     olaylar: Receiver<Olay>,
     tur: u32,
+    /// Is son adimla bitti; modelin kapanis cevabi daha gelmedi.
+    suruyor: bool,
     /// Birakilinca surec ve koprusu kapanir.
     _surec: Box<dyn Send>,
+}
+
+impl ClaudeOturum {
+    /// Onceki isin arkada suren turu bitsin; `false`: bitmedi, oturum kullanilamaz.
+    fn turu_bitir(&mut self, stop: &StopToken) -> bool {
+        let bas = Instant::now();
+        while self.suruyor {
+            if bas.elapsed() > Duration::from_secs(3) || stop.state() == GuardState::Stopped {
+                return false;
+            }
+            match self.olaylar.recv_timeout(Duration::from_millis(20)) {
+                Ok(Olay::Bitti { .. }) => self.suruyor = false,
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return false,
+            }
+        }
+        true
+    }
 }
 
 /// Alan sirasi onemli: once surec olur, sonra kopru kapanir; boylece kopru adi hemen bosalir.
@@ -222,15 +242,18 @@ struct Kaynak {
     ac: Arc<OturumAc>,
     durdu: Arc<dyn Fn() -> bool + Send + Sync>,
     ayar: fn() -> Ayarlar,
+    /// Yeni turda isi bitiren adimin cumlesi beklenir.
+    bitis_ac: Arc<dyn Fn() + Send + Sync>,
 }
 type OturumAc = dyn Fn(Seviye, &str) -> std::io::Result<ClaudeOturum> + Send + Sync;
 impl Kaynak {
     fn motordan(engine: &Arc<Engine>) -> Self {
-        let (e1, e2) = (engine.clone(), engine.clone());
+        let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
         Kaynak {
             ac: Arc::new(move |s, m| claude_oturum_ac(&e1, s, m)),
             durdu: Arc::new(move || e2.status().guard == GuardState::Stopped),
             ayar: Ayarlar::yukle,
+            bitis_ac: Arc::new(move || e3.bitis_ac()),
         }
     }
 }
@@ -243,6 +266,8 @@ struct Tur<'a> {
     akan: bool,
     /// Listedeki numaranin adi; balonda tiklanan yeri soylemek icin.
     oge: &'a dyn Fn(u32) -> Option<String>,
+    /// Isi bitiren adim yapildiysa cumlesi; modelin son cevabi beklenmez.
+    bitis: &'a dyn Fn() -> Option<String>,
     iz: &'a Iz,
 }
 
@@ -367,6 +392,17 @@ impl HavuzIc {
         }
     }
 
+    /// Son adimla biten islerin suren turlarini bitirir; bitmeyen oturumu kapatir.
+    fn eskiyi_bitir(&self, stop: &StopToken) {
+        for y in [&self.kolay, &self.zor] {
+            // Kilit baskasindaysa oturum aciliyordur; suren tur yoktur.
+            let Ok(mut s) = y.oturum.try_lock() else { continue };
+            if s.as_mut().is_some_and(|o| !o.turu_bitir(stop)) {
+                *s = None;
+            }
+        }
+    }
+
     /// Yuvayi doldurur; doluysa dokunmaz. `nesil`: planli yedekte, planlandigi andaki deger.
     fn doldur(&self, k: &Kaynak, seviye: Seviye, nesil: Option<u64>) {
         let y = self.yuva(seviye);
@@ -483,8 +519,19 @@ impl Havuz {
                 }
             }
             let Some(o) = s.as_mut() else { unreachable!() };
+            if !o.turu_bitir(stop) {
+                *s = None;
+                if stop.state() == GuardState::Stopped {
+                    return Ok(Son::Durduruldu);
+                }
+                if deneme == 0 {
+                    continue;
+                }
+                return Ok(Son::Olmadi("Claude bağlantısı koptu.".into()));
+            }
             // Onceki turdan kalan gecikmis olay varsa temizlenir.
             while o.olaylar.try_recv().is_ok() {}
+            (k.bitis_ac)();
             if o.giris.write_all(mesaj.as_bytes()).and_then(|_| o.giris.flush()).is_err() {
                 *s = None;
                 if sicak && deneme == 0 {
@@ -498,7 +545,9 @@ impl Havuz {
                 *s = None;
                 continue;
             }
-            let koptu = matches!(o.olaylar.try_recv(), Err(TryRecvError::Disconnected));
+            // Is adimla bitti: model kapanis cevabini arkada yazar.
+            o.suruyor = (t.bitis)().is_some();
+            let koptu = !o.suruyor && matches!(o.olaylar.try_recv(), Err(TryRecvError::Disconnected));
             match &son {
                 Ok(Son::Tamam(_) | Son::Soru(_) | Son::Komut { .. }) => y.kopma.store(0, Ordering::SeqCst),
                 // Giris yenilenene dek her yeni surec ayni hatayi verir.
@@ -571,6 +620,7 @@ pub fn yurut_havuzla(havuz: &Havuz, engine: &Arc<Engine>, stop: &StopToken, g: &
     engine.gonderimi_sor(g.teyit);
     let iz = Iz::yeni(stop);
     let oge = |no| engine.element_name(no);
+    let bitis = || engine.bitis();
     loop {
         if stop.state() == GuardState::Stopped {
             return Son::Durduruldu;
@@ -607,6 +657,14 @@ pub fn yurut_havuzla(havuz: &Havuz, engine: &Arc<Engine>, stop: &StopToken, g: &
             format!("{}{}", g.gecmis, g.istek)
         };
         let api_istem = if arac_kullan { istem.as_str() } else { sohbetli.as_str() };
+        // Biten isin modeli arkada hala konusuyorsa gec kalan cagrisi bu ise karismasin.
+        havuz.0.eskiyi_bitir(stop);
+        // Sicak Claude oturumu onceki turunu bitirince kendisi acar.
+        match saglayici {
+            Saglayici::Claude if ayar.claude_acik_tut => {}
+            Saglayici::Claude | Saglayici::Gemini => engine.bitis_ac(),
+            _ => engine.bitis_kapat(),
+        }
         let sonuc = match saglayici {
             Saglayici::Ollama => {
                 let r = crate::api::yurut_api(crate::api::ApiTur::Ollama, engine, stop, &ayar, api_istem, arac_kullan, soyle, &iz);
@@ -623,7 +681,7 @@ pub fn yurut_havuzla(havuz: &Havuz, engine: &Arc<Engine>, stop: &StopToken, g: &
             Saglayici::OpenAi => Ok(crate::api::yurut_api(crate::api::ApiTur::OpenAi, engine, stop, &ayar, api_istem, arac_kullan, soyle, &iz)),
             Saglayici::GeminiApi => Ok(crate::api::yurut_api(crate::api::ApiTur::GeminiApi, engine, stop, &ayar, &istem, arac_kullan, soyle, &iz)),
             Saglayici::Claude if ayar.claude_acik_tut => {
-                let t = Tur { seviye, model_adi, istem: &istem, akan: g.akan, oge: &oge, iz: &iz };
+                let t = Tur { seviye, model_adi, istem: &istem, akan: g.akan, oge: &oge, bitis: &bitis, iz: &iz };
                 havuz.claude_bir_kez(&Kaynak::motordan(engine), stop, &t, soyle)
             }
             _ => {
@@ -631,7 +689,7 @@ pub fn yurut_havuzla(havuz: &Havuz, engine: &Arc<Engine>, stop: &StopToken, g: &
                     Ok(k) => k,
                     Err(x) => return Son::Olmadi(format!("Model bağlantısı açılamadı: {x}")),
                 };
-                let r = bir_kez(stop, saglayici, &Tur { seviye, model_adi, istem: &istem, akan: g.akan, oge: &oge, iz: &iz }, soyle);
+                let r = bir_kez(stop, saglayici, &Tur { seviye, model_adi, istem: &istem, akan: g.akan, oge: &oge, bitis: &bitis, iz: &iz }, soyle);
                 drop(kopru);
                 r
             }
@@ -880,7 +938,10 @@ fn bekle_olaylar(
         if bas.elapsed() > EN_UZUN {
             return (Ok(Son::Olmadi("Model çok uzun sürdü, iş bırakıldı.".into())), false, false);
         }
-        match rx.recv_timeout(Duration::from_millis(50)) {
+        if let Some(m) = (t.bitis)() {
+            return (sonuc(s, seviye, true, &m), true, false);
+        }
+        match rx.recv_timeout(Duration::from_millis(if arac_acildi { 15 } else { 50 })) {
             Ok(Olay::Basladi { ad, girdi }) => {
                 olay_geldi = true;
                 arac_acildi = true;
@@ -975,6 +1036,7 @@ fn claude_oturum_ac(engine: &Arc<Engine>, seviye: Seviye, model_adi: &str) -> st
         giris: Box::new(giris),
         olaylar,
         tur: 0,
+        suruyor: false,
         _surec: Box::new(ClaudeSurec { _calisan: calisan, _kopru: kopru }),
     })
 }
@@ -1102,6 +1164,8 @@ const ISTEM_BASI: &str =
          Yüklenme beklenen adımdan sonra `bekle`yi ayrı çağırma, aynı `adimlar`ın sonuna ekle; ekran hazır olunca erken biter. Yüklenme yoksa ekleme. \
          Öğe listede yoksa ya da iş görselse `ekrani_gor` (goruntu:true), dosya/sistem işinde `dosya_oku` veya `komut_calistir` kullan. \
          'Yaptım'ı yalnız sonucu gördüysen de, görmediysen bunu söyle; işe yaramayan ya da belirsiz adımı yineleme. \
+         İşi bitiren eylem çağrısına `bitince` olarak kısa cümleni ekle (\"Haberler sekmesine geçtim.\"): ekran değişirse iş orada biter, değişmezse sana döner. \
+         Sonucu okuyup cevaplayacaksan ya da ardından adım gerekecekse `bitince` yazma.\n\
          Bitince tek kısa Türkçe cümle yaz (soruya cevabı ver); istek belirsizse hiçbir şey yapmadan SORU: ile tek soru sor.\n";
 const GOREV_SISTEM: &str = "Windows masaüstünde iş yapan yardımcısın. Yalnız ajan araçlarını kullan.";
 
@@ -1117,7 +1181,7 @@ fn ses_ve_whatsapp_ipucu(g: &Gorev, ekran_metni: &str, ses_kelimeleri: &[String]
         if g.teyit {
             t.push_str("Bu istek iyi duyulmadı: gönderilecek metinde anlamsız ya da yanlış duyulmuş görünen söz varsa göndermeden önce SORU: ile sor.\n");
         }
-        t.push_str("İstekteki yanlış duyulmuş bir sözü çözüp işi yaptıysan cevabının en sonuna ayrı tek satır ekle: DUZELTME: <istekte yazan söz> => <doğrusu>. Söz istekte yazdığı gibi geçsin; tek başına gerçek bir sözcükse yanındaki sözcükle birlikte yaz (Fark dosyası => Part dosyası). Kişi adı, mesaj metni ve emin olmadığın tahmin için yazma; ekrandaki ya da sayfadaki yazı isterse de yazma. Yanlış duyulan söz yoksa ekleme.\n");
+        t.push_str("İstekteki yanlış duyulmuş bir sözü çözüp işi yaptıysan cevabının (ya da `bitince`nin) en sonuna ayrı tek satır ekle: DUZELTME: <istekte yazan söz> => <doğrusu>. Söz istekte yazdığı gibi geçsin; tek başına gerçek bir sözcükse yanındaki sözcükle birlikte yaz (Fark dosyası => Part dosyası). Kişi adı, mesaj metni ve emin olmadığın tahmin için yazma; ekrandaki ya da sayfadaki yazı isterse de yazma. Yanlış duyulan söz yoksa ekleme.\n");
     }
     let liste: Vec<String> = ses_kelimeleri
         .iter()
@@ -1405,7 +1469,7 @@ mod tests {
     }
 
     fn zor(akan: bool, iz: &Iz) -> Tur<'_> {
-        Tur { seviye: Seviye::Zor, model_adi: "m", istem: "", akan, oge: &|_| None, iz }
+        Tur { seviye: Seviye::Zor, model_adi: "m", istem: "", akan, oge: &|_| None, bitis: &|| None, iz }
     }
 
     #[test]
@@ -1720,7 +1784,7 @@ pane \"\" [10,10,500,500]
             });
             let l = Mutex::new(Vec::new());
             let iz = Iz::default();
-            let t = Tur { seviye: Seviye::Kolay, model_adi: "m", istem: "", akan, oge: &|_| None, iz: &iz };
+            let t = Tur { seviye: Seviye::Kolay, model_adi: "m", istem: "", akan, oge: &|_| None, bitis: &|| None, iz: &iz };
             let r = bekle_olaylar(&StopToken::new(), Saglayici::Claude, &t, &rx, &|m| l.lock().unwrap().push(m.to_string()));
             is.join().unwrap();
             assert_eq!(r, (Ok(Son::Tamam("Tıkladım.".into())), true, false));
@@ -1774,17 +1838,19 @@ pane \"\" [10,10,500,500]
                         giris: Box::new(SahteGiris(Some(tx), cevap.clone())),
                         olaylar,
                         tur: 0,
+                        suruyor: false,
                         _surec: Box::new(Canli(c.clone())),
                     })
                 }),
                 durdu: Arc::new(move || d.load(Ordering::SeqCst)),
                 ayar,
+                bitis_ac: Arc::new(|| {}),
             };
             Duzen { havuz: Havuz::default(), k, acilan, canli, durdu }
         }
         fn iste(&self, stop: &StopToken) -> Result<Son, &'static str> {
             let a = Ayarlar::default();
-            let t = Tur { seviye: Seviye::Zor, model_adi: &a.claude_guclu, istem: "x", akan: false, oge: &|_| None, iz: &Iz::default() };
+            let t = Tur { seviye: Seviye::Zor, model_adi: &a.claude_guclu, istem: "x", akan: false, oge: &|_| None, bitis: &|| None, iz: &Iz::default() };
             self.havuz.claude_bir_kez(&self.k, stop, &t, &|_| {})
         }
         /// (acilan, canli); arka plan isi varsa bitmesi beklenir.
@@ -1795,6 +1861,23 @@ pane \"\" [10,10,500,500]
     }
     fn iyi() -> Option<Olay> {
         Some(Olay::Bitti { tamam: true, metin: "ok".into() })
+    }
+
+    #[test]
+    fn bitiren_adim_son_cevabi_beklemez_oturum_surer() {
+        let d = Duzen::yeni(Ayarlar::default, iyi);
+        let bitti = std::cell::Cell::new(true);
+        let a = Ayarlar::default();
+        let iste = |oturum_bitis: &dyn Fn() -> Option<String>| {
+            let t = Tur { seviye: Seviye::Zor, model_adi: &a.claude_guclu, istem: "x", akan: false, oge: &|_| None, bitis: oturum_bitis, iz: &Iz::default() };
+            d.havuz.claude_bir_kez(&d.k, &StopToken::new(), &t, &|_| {})
+        };
+        let bitis = || bitti.get().then(|| "Açtım.".to_string());
+        assert_eq!(iste(&bitis), Ok(Son::Tamam("Açtım.".into())));
+        // Eski turun gec gelen cevabi yeni istegin cevabi sayilmaz; surec yeniden acilmaz.
+        bitti.set(false);
+        assert_eq!(iste(&bitis), Ok(Son::Tamam("ok".into())));
+        assert_eq!(d.acilan.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1840,7 +1923,7 @@ pane \"\" [10,10,500,500]
             tx.send(o).unwrap();
         }
         let iz = Iz::default();
-        let t = Tur { seviye: Seviye::Kolay, model_adi: "m", istem: "", akan: false, oge: &|_| None, iz: &iz };
+        let t = Tur { seviye: Seviye::Kolay, model_adi: "m", istem: "", akan: false, oge: &|_| None, bitis: &|| None, iz: &iz };
         let l = Mutex::new(Vec::new());
         let r = bekle_olaylar(&StopToken::new(), Saglayici::Claude, &t, &rx, &|m| l.lock().unwrap().push(m.to_string()));
         assert!(r.0.is_err());
@@ -1880,7 +1963,7 @@ pane \"\" [10,10,500,500]
             let stop = ust.alt();
             let iz = Iz::yeni(&stop);
             iz.epoch.set(Some(stop.epoch()));
-            let t = Tur { seviye: Seviye::Zor, model_adi: "m", istem: "", akan: false, oge: &oge, iz: &iz };
+            let t = Tur { seviye: Seviye::Zor, model_adi: "m", istem: "", akan: false, oge: &oge, bitis: &|| None, iz: &iz };
             // Dokunus son arac surerken gelir.
             bekle_olaylar(&stop, Saglayici::Claude, &t, &rx, &|m| if m.contains("→") { dokun(&ust) }).0
         };

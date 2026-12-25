@@ -254,7 +254,32 @@ pub(crate) struct Fren {
     arac: u32,
     son: SonAdim,
     biten: u64,
+    /// Son cagri hatasizdi ve ekrani bekledigi gibi yeni bir hale getirdi.
+    kesin: bool,
+    /// Bu gorevde geri alinamaz bir adim (mesaj, odeme, silme) yapildi.
+    gonderdi: bool,
+    /// Gorevin ekrani ilerleten adimlari; `None` olunca is yeniden yapilabilir sayilmaz.
+    iz: Vec<IzParti>,
+    iz_yok: bool,
 }
+
+/// Bir cagrida yapilan adimlar ve modelin o an gordugu ekran.
+#[derive(Debug, Clone)]
+pub struct IzParti {
+    pub window: Option<WindowInfo>,
+    pub elements: Vec<Element>,
+    pub actions: Vec<Action>,
+}
+
+/// Biten isin kaydi. `sonra`: son bakis.
+#[derive(Debug, Clone)]
+pub struct GorevIzi {
+    pub partiler: Vec<IzParti>,
+    pub bitince: String,
+    pub window: Option<WindowInfo>,
+    pub elements: Vec<Element>,
+}
+const IZ_SINIRI: usize = 6;
 
 /// Biten bir cagrinin gorunen sonucu.
 pub(crate) struct Biten<'a> {
@@ -267,6 +292,46 @@ pub(crate) struct Biten<'a> {
     pub fren: bool,
     /// Ekran sure dolana dek durulmadi.
     pub hareketli: bool,
+}
+
+/// Turkce buyuk harfler de tutsun: "BULUNAMADI" ile "bulunamadı" ayni olur.
+fn yalin(s: &str) -> String {
+    s.to_lowercase().replace('\u{307}', "").replace('ı', "i")
+}
+
+/// Adimdan sonra beliren hata, soru ya da yukleme yazisi: isin bittigini program soyleyemez.
+pub fn sorun_belirdi(once: &[Element], once_baslik: Option<&WindowInfo>, sonra: &[Element], baslik: Option<&WindowInfo>) -> bool {
+    const SOZ: &[&str] = &[
+        "hata", "başarısız", "bulunamadı", "açılamadı", "yapılamadı", "kaydedilemedi", "gönderilemedi", "emin misiniz", "istiyor musunuz", "ister misiniz",
+        "onaylıyor musunuz", "zaten var", "zaten mevcut", "kaydedilsin", "kaydetmek ist", "değiştirilsin", "geçersiz", "engellendi", "reddedildi", "izniniz yok", "kullanılamıyor", "kullanılamaz", "erişilemiyor", "ulaşılamıyor", "oynatılamıyor", "açılamıyor", "kaldırıldı",
+        "uyarı", "yanıt vermiyor", "tekrar dene", "yeniden dene", "izin ver", "oturum aç", "giriş yap", "yükleniyor", "yüklenmesini durdur", "lütfen bekle",
+        "error", "failed", "not found", "are you sure", "do you want", "would you like", "already exists", "invalid", "denied", "blocked", "warning", "try again",
+        "unavailable", "not available", "can't be reached", "sign in", "log in", "loading", "please wait",
+    ];
+    let soz: Vec<String> = SOZ.iter().map(|x| yalin(x)).collect();
+    // Yeni one gelen pencerede soru varsa cevap bekliyordur.
+    let kutu = baslik.zip(once_baslik).is_some_and(|(b, o)| b.hwnd != o.hwnd);
+    let vardi = |ad: &str| once.iter().any(|e| e.name == ad) || once_baslik.is_some_and(|w| w.title == ad);
+    sonra.iter().map(|e| e.name.as_str()).chain(baslik.map(|w| w.title.as_str())).any(|ad| {
+        let k = yalin(ad);
+        (kutu && k.trim_end().ends_with('?') || soz.iter().any(|x| k.contains(x.as_str()))) && !vardi(ad)
+    })
+}
+
+/// Cok adimli partide degisen ekran son adimi kanitlamaz; yazilan ya da tiklanan ad yeni baslikta gorunmelidir.
+fn son_adim_baslikta(actions: &[Action], once: Option<&Snapshot>, sonra: &Snapshot) -> bool {
+    let mut l = actions.iter().filter(|a| !matches!(a, Action::Wait { .. })).rev();
+    let aranan = match l.next() {
+        Some(Action::ClickElement { no, .. }) => once.and_then(|o| o.elements.iter().find(|e| e.no == *no)).map(|e| e.name.as_str()),
+        Some(Action::Key { combo }) if combo.eq_ignore_ascii_case("enter") => match l.next() {
+            Some(Action::Type { text, .. }) => Some(text.as_str()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(k) = aranan.map(|a| yalin(a.trim())).filter(|k| k.chars().count() >= 3) else { return false };
+    let var = |s: &Snapshot| s.window.as_ref().is_some_and(|w| yalin(&w.title).contains(&k));
+    var(sonra) && !once.is_some_and(var)
 }
 
 fn ekle(v: &mut VecDeque<u64>, x: u64) {
@@ -362,6 +427,7 @@ impl Fren {
             return None;
         }
         self.biten += 1;
+        self.kesin = false;
         let (once, sonra) = (b.once.map(Durum::new), b.sonra.map(Durum::new));
         let onek = onekler(b.actions, b.once);
         let Some(son) = onek.iter().flatten().last().copied() else {
@@ -409,6 +475,13 @@ impl Fren {
             && !yeni_liste
             && adimlar().all(|a| matches!(a, Action::ClickElement { .. } | Action::SetText { .. }));
         if yeni && !(ogeye && b.hareketli) {
+            // Tiklama ve acmada yalniz pikselin degismesi yetmez: dalga efekti ve video da degistirir.
+            let klavye = adimlar().all(|a| matches!(a, Action::Key { .. } | Action::Type { .. } | Action::Scroll { .. }));
+            let temiz = |x: &Snapshot| {
+                let (o, w) = b.once.map_or((&[][..], None), |o| (&o.elements[..], o.window.as_ref()));
+                !sorun_belirdi(o, w, &x.elements, x.window.as_ref()) && (adimlar().count() == 1 || son_adim_baslikta(b.actions, b.once, x))
+            };
+            self.kesin = s.dolu && (yeni_liste || klavye && !b.hareketli) && b.sonra.is_some_and(temiz);
             self.sayaclari_sil();
             return None;
         }
@@ -587,6 +660,7 @@ impl Fren {
             return;
         }
         if let Some(g) = g {
+            self.gonderdi = true;
             // Araya baska bir gonderim girdi: oncekiler artik kesin tekrar degildir.
             if self.gonderilen.back().is_some_and(|k| k.g.icerik != g.icerik) {
                 self.gonderilen.iter_mut().for_each(|k| k.ara = true);
@@ -682,6 +756,15 @@ const ADIM_ARACLARI: [&str; 10] =
 /// `tarayici` kendi adimini `dis_bitti` ile bildirir.
 const BAKAN_ARACLAR: [&str; 7] = ["ekrani_gor", "pencereler", "durum", "dosya_oku", "ekrana_ciz", "cizimi_temizle", "tarayici"];
 
+const BITIS_KORUMASI: Duration = Duration::from_secs(20);
+
+#[derive(Default)]
+pub(crate) struct Bitis {
+    acik: bool,
+    aday: Option<String>,
+    soylenen: Option<(String, Instant)>,
+}
+
 impl Engine {
     /// Kullanicinin yeni istegi. Acik tutulan model sureci ayni oturumla surdugunden sinir yalniz buradan bilinir.
     pub fn yeni_gorev(&self, tekrar: Tekrar) {
@@ -698,7 +781,7 @@ impl Engine {
         let mut f = lock(&self.fren);
         f.sayaclari_sil();
         f.gorev += 1;
-        (f.emin_degil, f.arac, f.son) = (false, 0, SonAdim::Yok);
+        (f.emin_degil, f.arac, f.son, f.iz_yok) = (false, 0, SonAdim::Yok, true);
     }
 
     /// Is guclu modele gecti: gonderilenler ve denenenler kalir, yalniz toplam sinirda pay acilir.
@@ -710,6 +793,71 @@ impl Engine {
     pub fn kanit(&self) -> Kanit {
         let f = lock(&self.fren);
         Kanit { arac: f.arac, son: f.son }
+    }
+
+    /// Son cagri isi gorunur bicimde ilerletti ve bu gorevde geri alinamaz adim yok.
+    pub(crate) fn kesin_oldu(&self) -> bool {
+        let f = lock(&self.fren);
+        f.gorevli && f.kesin && !f.gonderdi && f.son == SonAdim::Goruldu
+    }
+
+    /// Onay istenen is sorulmadan yinelenmez.
+    pub(crate) fn iz_birak(&self) {
+        lock(&self.fren).iz_yok = true;
+    }
+    pub(crate) fn iz_ekle(&self, gorev: u64, once: Option<&Snapshot>, actions: &[Action], hata: bool, gitti: bool) {
+        let mut f = lock(&self.fren);
+        if f.gorev != gorev || !f.gorevli || f.iz_yok || !gitti {
+            return;
+        }
+        if hata || matches!(f.son, SonAdim::Etkisiz) || f.iz.len() == IZ_SINIRI {
+            (f.iz_yok, f.iz) = (true, vec![]);
+            return;
+        }
+        f.iz.push(IzParti {
+            window: once.and_then(|o| o.window.clone()),
+            elements: once.map_or(vec![], |o| o.elements.clone()),
+            actions: actions.iter().filter(|a| !matches!(a, Action::Wait { .. })).cloned().collect(),
+        });
+    }
+    /// Is, sonucu ekranda gorulen son adimla bittiyse (`bitis`) ve adimlari yeniden yapilabilirse kaydi.
+    pub fn gorev_izi(&self) -> Option<GorevIzi> {
+        let (son, bitince) = (self.son_bakis()?, self.bitis()?);
+        let f = lock(&self.fren);
+        if f.iz_yok || f.gonderdi || f.iz.is_empty() || f.son != SonAdim::Goruldu {
+            return None;
+        }
+        Some(GorevIzi { partiler: f.iz.clone(), bitince, window: son.window.clone(), elements: son.elements.clone() })
+    }
+
+    /// Modelin `bitince` cumlesi bundan sonra kabul edilir; onceki isin cumlesi silinir.
+    pub fn bitis_ac(&self) {
+        *lock(&self.bitis) = Bitis { acik: true, ..Default::default() };
+    }
+    /// Bu isin bittigini bildiren cumle beklenmez; araclar serbesttir.
+    pub fn bitis_kapat(&self) {
+        *lock(&self.bitis) = Bitis::default();
+    }
+    /// Isi bitiren adim basariyla yapildiysa kullaniciya soylenecek cumle.
+    pub fn bitis(&self) -> Option<String> {
+        lock(&self.bitis).soylenen.as_ref().map(|x| x.0.clone())
+    }
+    pub(crate) fn bitis_aday(&self, metin: String) -> bool {
+        let mut b = lock(&self.bitis);
+        if b.acik {
+            b.aday = Some(metin);
+        }
+        b.acik
+    }
+    pub(crate) fn bitis_kesinles(&self) {
+        let mut b = lock(&self.bitis);
+        if let Some(m) = b.aday.take() {
+            (b.soylenen, b.acik) = (Some((m, Instant::now())), false);
+        }
+    }
+    /// Is bitti dendi: ayni modelin gec kalan cagrisi ekrana dokunmasin.
+    pub(crate) fn bitti_mi(&self) -> bool {
+        lock(&self.bitis).soylenen.as_ref().is_some_and(|x| x.1.elapsed() < BITIS_KORUMASI)
     }
 
     /// Sure gunlugune yalniz sabit kod yazar.
@@ -756,6 +904,8 @@ impl Engine {
     pub(crate) fn arac_bitti(&self, ad: &str, once: u64, hata: bool) {
         let mut f = lock(&self.fren);
         f.arac += 1;
+        // Dosya, komut ve tarayici sonucu her seferinde baska olabilir.
+        f.iz_yok |= !ADIM_ARACLARI.contains(&ad) && !matches!(ad, "ekrani_gor" | "pencereler" | "durum" | "ekrana_ciz" | "cizimi_temizle");
         f.okudu |= !hata && matches!(ad, "dosya_oku" | "komut_calistir");
         if ADIM_ARACLARI.contains(&ad) {
             // Motora hic ulasmayan (bozuk ya da eski numarali) adim.

@@ -848,8 +848,8 @@ fn screen_by_time(k: &Kit, f: impl Fn(u128) -> u64 + Send + 'static) {
 fn early(o: &ActOutcome) -> bool {
     assert!(o.ok() && o.observation.is_some(), "{o:?}");
     let s = &o.steps[0];
-    assert!(s.message == "tamam" || s.message.starts_with("ekran duruldu, "), "{s:?}");
-    s.message != "tamam"
+    assert!(s.message == "tamam" || s.message.contains("gerekirse yeniden bekle") || s.message.starts_with("ekran duruldu, "), "{s:?}");
+    s.message.starts_with("ekran duruldu, ")
 }
 
 #[test]

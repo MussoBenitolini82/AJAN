@@ -46,7 +46,7 @@ pub(crate) fn sinifla(metin: &str) -> Option<AnindaKomut> {
         "sesi kapat" | "sustur" | "sessize al" | "sesi kes" => Some(AnindaKomut::SesSustur),
         "muzigi durdur" | "sarkiyi durdur" | "muzigi duraklat" | "sarkiyi duraklat" | "videoyu durdur" | "videoyu duraklat"
         | "calan videoyu durdur" | "calan videoyu duraklat" => Some(AnindaKomut::MedyaDurdur),
-        "muzigi baslat" | "sarkiyi baslat" | "videoyu devam ettir" | "muzigi devam ettir" => Some(AnindaKomut::MedyaBaslat),
+        "muzigi baslat" | "sarkiyi baslat" | "videoyu devam ettir" | "videoyu baslat" | "videoyu oynat" | "muzigi devam ettir" => Some(AnindaKomut::MedyaBaslat),
         "oynat duraklat" => Some(AnindaKomut::MedyaOynatDuraklat),
         "sonraki sarki" | "sarkiyi gec" | "siradaki sarki" | "sonraki parca" => {
             Some(AnindaKomut::MedyaSonraki)

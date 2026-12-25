@@ -126,7 +126,7 @@ fn gizli_metin(a: &Action) -> bool {
     }
 }
 
-fn gizli_mi(s: &str) -> bool {
+pub(crate) fn gizli_mi(s: &str) -> bool {
     let kucuk = s.to_lowercase();
     ["şifre", "sifre", "parola", "password", "api_key", "apikey", "sk-ant-", "aiza"].iter().any(|k| kucuk.contains(k))
         || s.split_whitespace().any(crate::panolar::sifre_benzeri_mi)

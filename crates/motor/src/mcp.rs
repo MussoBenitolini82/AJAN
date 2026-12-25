@@ -108,11 +108,20 @@ pub fn call_direct(engine: &Engine, name: &str, args: Map<String, Value>, cancel
     saydir(engine, name, args, cancel).unwrap_or_else(|| text_result("İptal edildi.".into(), true))
 }
 
+/// Isi bitiren adimdan sonra modele donen kisa cevap.
+const BITTI: &str = "İŞ BİTTİ, cümle kullanıcıya söylendi. Araç çağırma; yalnız `tamam` yaz.";
+const BITINCE_SINIRI: usize = 400;
+
 /// Araci calistirir ve sonucunu kanit icin sayar.
 fn saydir(engine: &Engine, name: &str, args: Map<String, Value>, cancel: &Cancel) -> Option<Value> {
+    if engine.bitti_mi() {
+        return Some(text_result(BITTI.into(), false));
+    }
     let once = engine.fren_sayisi();
     let r = call(engine, name, args, cancel);
     engine.arac_bitti(name, once, r.as_ref().is_none_or(|r| r["isError"] == true));
+    // Kanit sayildiktan sonra: cumleyi bekleyen, son adimi da gormus olsun.
+    engine.bitis_kesinles();
     r
 }
 
@@ -634,6 +643,7 @@ fn see(engine: &Engine, args: Map<String, Value>) -> Result<Value> {
 fn run_steps(engine: &Engine, name: &str, mut args: Map<String, Value>, cancel: &Cancel) -> Result<Value> {
     let id: Option<u64> = args.remove("ekran_id").map(parse).transpose()?;
     let image = args.remove("goruntu").map(parse).transpose()?.unwrap_or(true);
+    let bitince: Option<String> = args.remove("bitince").map(parse).transpose()?;
     let raw: Vec<Value> = if name == "adimlar" {
         let list = args.remove("adimlar").ok_or_else(|| Error::Unsupported("adimlar gerekli".into()))?;
         if let Some(k) = args.keys().next() {
@@ -662,6 +672,15 @@ fn run_steps(engine: &Engine, name: &str, mut args: Map<String, Value>, cancel: 
         }
     }
     let out = engine.act_frenli(id, actions, &ActOptions { image, cancel: cancel.clone() });
+    if let Some(m) = bitince.as_deref().map(str::trim) {
+        let ozel = ["DEVRET", "SORU:", "KOMUT:"].iter().any(|o| m.starts_with(o));
+        let olur = !m.is_empty() && !ozel && m.chars().count() <= BITINCE_SINIRI;
+        if olur && out.ok() && out.observation.is_some() && engine.kesin_oldu() && engine.bitis_aday(m.to_string()) {
+            let mut r = look_result(BITTI.into(), None, false);
+            r[SEEN_KEY] = json!(out.observation.as_ref().map(|o| o.id));
+            return Ok(r);
+        }
+    }
     let mut text = String::new();
     for s in &out.steps {
         let tag = if matches!(s.status, StepStatus::Failed(_)) { "HATA: " } else { "" };
@@ -790,6 +809,7 @@ fn tools() -> Value {
     let dx = || delta("çark adımı, + sağa");
     let dy = || delta("çark adımı, + aşağı");
     let id = || int("ekranın kimliği (screen id); verilmezse sana gösterilen son ekran");
+    let bitince = || json!({"type":"string","maxLength":BITINCE_SINIRI,"description":"Bu çağrı işi bitiriyorsa kullanıcıya söylenecek kısa cümle; ekran beklendiği gibi değişirse program bunu söyler ve iş biter, değişmezse sana döner"});
     let goruntu = || json!({"type":"boolean","default":true,"description":"false: yalnız öğe listesi, daha hızlı cevap"});
 
     let tool = |name: &str, desc: &str, props: Value, required: &[&str], read_only: bool| {
@@ -804,35 +824,35 @@ fn tools() -> Value {
                 "max_kenar":{"type":"integer","minimum":MIN_EDGE,"maximum":MAX_EDGE,"description":"görüntünün uzun kenarı"}}),
             &[], true),
         tool("tikla", "Öğeye (no) ya da görüntü noktasına (x,y) tıklar; ikisinden yalnız birini ver. Yeni ekranı döndürür. (Click.)",
-            json!({"ekran_id":id(),"no":no(),"x":px(),"y":px(),"dugme":dugme(),"adet":adet(),"goruntu":goruntu()}),
+            json!({"ekran_id":id(),"no":no(),"x":px(),"y":px(),"dugme":dugme(),"adet":adet(),"goruntu":goruntu(),"bitince":bitince()}),
             &[], false),
         tool("yaz", "no verilirse o alanın içeriğini metinle değiştirir, verilmezse odaktaki yere yazar. (Type text / set field.)",
-            json!({"ekran_id":id(),"metin":metin(),"no":no(),"goruntu":goruntu()}), &["metin"], false),
+            json!({"ekran_id":id(),"metin":metin(),"no":no(),"goruntu":goruntu(),"bitince":bitince()}), &["metin"], false),
         tool("tus", "Tuşa ya da kısayola basar. (Press key or chord.)",
-            json!({"ekran_id":id(),"tuslar":tuslar(),"goruntu":goruntu()}), &["tuslar"], false),
+            json!({"ekran_id":id(),"tuslar":tuslar(),"goruntu":goruntu(),"bitince":bitince()}), &["tuslar"], false),
         tool("kaydir", "Pencerenin ortasında ya da x,y noktasında kaydırır. (Scroll.)",
-            json!({"ekran_id":id(),"dx":dx(),"dy":dy(),"x":px(),"y":px(),"goruntu":goruntu()}), &[], false),
+            json!({"ekran_id":id(),"dx":dx(),"dy":dy(),"x":px(),"y":px(),"goruntu":goruntu(),"bitince":bitince()}), &[], false),
         tool("surukle", "Bir noktadan ötekine sürükler. (Drag.)",
-            json!({"ekran_id":id(),"x1":px(),"y1":px(),"x2":px(),"y2":px(),"goruntu":goruntu()}),
+            json!({"ekran_id":id(),"x1":px(),"y1":px(),"x2":px(),"y2":px(),"goruntu":goruntu(),"bitince":bitince()}),
             &["x1","y1","x2","y2"], false),
-        tool("uygulama_ac", "Uygulama açar. (Open app.)", json!({"ad":ad(),"goruntu":goruntu()}), &["ad"], false),
+        tool("uygulama_ac", "Uygulama açar. (Open app.)", json!({"ad":ad(),"goruntu":goruntu(),"bitince":bitince()}), &["ad"], false),
         tool("adres_ac", "Web adresini varsayılan tarayıcıda açar. (Open URL.)",
-            json!({"adres":adres(),"goruntu":goruntu()}), &["adres"], false),
+            json!({"adres":adres(),"goruntu":goruntu(),"bitince":bitince()}), &["adres"], false),
         tool("pencere_sec", "Pencereyi öne getirir. (Focus window.)",
-            json!({"pencere":hwnd(),"goruntu":goruntu()}), &["pencere"], false),
+            json!({"pencere":hwnd(),"goruntu":goruntu(),"bitince":bitince()}), &["pencere"], false),
         tool("pencereler", "Açık pencereleri listeler. (List windows.)", json!({}), &[], true),
         tool("adimlar", "Birden çok eylemi sırayla, tek çağrıda yapar; ilk hatada durur ve sonunda yeni ekranı döndürür. \
             (Batch of actions, fastest.) Pencere değişirse kalan adımlar reddedilir. Her adımda yalnız o türün alanlarını ver: \
             tikla(no | x,y, dugme, adet), yaz(metin, no), tus(tuslar), kaydir(dx, dy, x, y), surukle(x1,y1,x2,y2), \
             uygulama_ac(ad), adres_ac(adres), pencere_sec(pencere), bekle(ms).",
-            json!({"ekran_id":id(),"goruntu":goruntu(),"adimlar":{"type":"array","minItems":1,"maxItems":MAX_ACTIONS,"items":{
+            json!({"ekran_id":id(),"goruntu":goruntu(),"bitince":bitince(),"adimlar":{"type":"array","minItems":1,"maxItems":MAX_ACTIONS,"items":{
                 "type":"object","additionalProperties":false,"required":["tur"],"properties":{
                     "tur":{"type":"string","enum":["tikla","yaz","tus","kaydir","surukle","uygulama_ac","adres_ac","pencere_sec","bekle"]},
                     "no":no(),"x":px(),"y":px(),"dugme":dugme(),"adet":adet(),"metin":metin(),"tuslar":tuslar(),
                     "dx":dx(),"dy":dy(),"x1":px(),"y1":px(),"x2":px(),"y2":px(),
                     "ad":ad(),"adres":adres(),"pencere":hwnd(),"ms":ms()}}}}),
             &["adimlar"], false),
-        tool("bekle", "En çok ms kadar bekler, sonra yeni ekranı döndürür; ekran değişip durulursa erken döner. \
+        tool("bekle", "En çok ms kadar (bir çağrıda en çok 4000) bekler, sonra yeni ekranı döndürür; ekran değişip durulursa erken döner. \
             (Wait up to ms, returns early once the screen changes and settles.)",
             json!({"ms":ms(),"goruntu":goruntu()}), &["ms"], true),
         tool("durum", "Kip, durma durumu ve son ekran_id; eylem sürerken de cevap verir. (Status.)", json!({}), &[], true),
