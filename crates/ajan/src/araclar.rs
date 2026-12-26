@@ -1086,6 +1086,8 @@ mod tests {
         // Denetim gectikten sonra beliren dosya.
         assert!(adini_degistir(&a, &b).is_err() || cfg!(not(windows)));
         assert!(cfg!(not(windows)) || fs::read_to_string(&b).unwrap() == "b" && a.exists());
+        // Windows disinda ad degistirme hedefi ezer: kaynak yeniden yazilir.
+        fs::write(&a, "a").unwrap();
         fs::remove_file(&b).unwrap();
         ezmeden_tasi(&a, &b).unwrap();
         assert!(b.exists() && !a.exists());
