@@ -527,6 +527,17 @@
   }
   .emblem:hover { transform: scale(1.10); }
   .emblem svg { width: 19px; height: 19px; }
+  /* Canlı yüz: ifadeleri aşağıdaki betik çizer. */
+  .emblem .yuz { display: none; width: 42px; height: 30px; flex: none; overflow: visible; }
+  .yuzlu .emblem > svg:not(.yuz) { display: none; }
+  .yuzlu .emblem .yuz { display: block; }
+  .yuzlu .emblem { width: 40px; height: 30px; opacity: 1; }
+  .yuzlu .emblem.working, .yuzlu .emblem.listening { animation: none; }
+  .yuzlu .mini .emblem { width: 34px; }
+  .yuzlu .mini .emblem .yuz { width: 36px; height: 26px; }
+  .yuz { --sol: #5AD4FF; --sag: #B98AFF; --agiz: #8FB0FF; }
+  [data-theme="light"] .yuz { --sol: #0A86CC; --sag: #7A45E6; --agiz: #4A66D8; }
+  .emblem.stopped .yuz { --sol: var(--stop); --sag: var(--stop); --agiz: var(--stop); }
   .emblem.working { color: var(--accent); animation: spin 3s linear infinite; }
   .emblem.listening { color: var(--listen); animation: breathe 1s ease-in-out infinite; }
   .emblem.paused { color: var(--warn); }
@@ -732,6 +743,10 @@
           <input id="sIslandPill" type="checkbox" />
         </div>
         <div class="srow">
+          <label for="sFace">Adada yüz (gözler ve ağız)</label>
+          <input id="sFace" type="checkbox" />
+        </div>
+        <div class="srow">
           <label for="sGlassEdge">Cam kenar (ekrana bakarken)</label>
           <input id="sGlassEdge" type="checkbox" />
         </div>
@@ -777,6 +792,7 @@
     <div class="mini" id="miniBar" title="Tıkla: Ajan'a sor">
       <div class="mini-left">
         <div class="emblem" id="miniEmblem">
+          <svg class="yuz" id="yuzMini" viewBox="0 0 64 46" aria-hidden="true"></svg>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
             <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>
@@ -803,6 +819,7 @@
     <!-- Anchored Bottom Skydive Bar (opens when clicked) -->
     <div class="bar hidden" id="dragBar">
       <div class="emblem" id="emblem" title="Sohbeti aç / daralt">
+        <svg class="yuz" id="yuzBar" viewBox="0 0 64 46" aria-hidden="true"></svg>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
           <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>
@@ -1330,6 +1347,7 @@ $("btnSettingsSave").addEventListener("click", () => {
       gorunum: $("sLook").value,
       ada_hap: $("sIslandPill").checked,
       cam_kenar: $("sGlassEdge").checked,
+      yuz: $("sFace").checked,
       uyandirma: wake ? wake : null,
       ollama_model: ollama,
       onaysiz_calis: $("sAutoApprove").checked,
@@ -1391,6 +1409,139 @@ $("cmd").addEventListener("keydown", (e) => {
   }
 });
 
+// Yüz: iki göz ve ağız. Sayılar ve yay adadakiyle aynıdır (surat.rs). Durunca kare istemez.
+const yuz = (() => {
+  const DUZ = { r: 3.9, w: 4.3, h: 7.4, c: 0, a: 0, x: 0, y: 0, b: 0, mw: 3.2, mh: 0, mc: -1.6 };
+  const HAL = {
+    duz: {},
+    uyku: { r: 1.7, w: 5.6, h: 0, c: -4, mw: 2, mc: 0 },
+    dinle: { r: 4.5, w: 5, h: 8.8, mw: 2, mc: 0 },
+    dusun: { h: 6.6, x: 5, y: -4, mw: 2.4, mc: 0 },
+    konus: { h: 7, mw: 3, mh: 1, mc: 0 },
+    bitti: { r: 2, w: 6.4, h: 0, c: 9, y: 2, mw: 5, mc: -5 },
+    hata: { r: 2, w: 5.8, h: 0, a: 16, y: 1, mw: 3.4, mc: 3 },
+    soru: { h: 6.2, b: 2, y: -1, mw: 2.2, mc: 0 },
+  };
+  const sakin = !!window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const p = Object.assign({}, DUZ), v = {};
+  for (const k in DUZ) v[k] = 0;
+  let acik = false, hal = "duz", anlik = null, anlikSaat = 0, mik = 0, soz = null;
+  let bakis = [0, 0], bakisSaat = 0, kirpan = 0, kirpSaat = 0, yanSaat = 0, yan = 1, kare = 0, once = 0;
+  // Sürekli dinlemede durum hep "dinle"dir; sonuç ifadesi, yeni söz başlayana dek öne geçer.
+  const simdi = () => (soz !== null ? "konus" : anlik || hal);
+  const bicim = (x, y, w, h, c, a) =>
+    `<path transform="translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${a.toFixed(1)})" ` +
+    `d="M${-w} ${-h}Q0 ${-h - c} ${w} ${-h}L${w} ${h}Q0 ${h - c} ${-w} ${h}Z"/>`;
+  const goz = (q, x, yon, renk) => {
+    const b = yon > 0 ? q.b : 0;
+    return `<g fill="${renk}" stroke="${renk}" stroke-width="${(2 * q.r).toFixed(2)}">` +
+      bicim(x + q.x, 17 + q.y, Math.max(0.05, q.w - q.r + b * 0.4), Math.max(0.02, q.h - q.r + b), q.c, q.a * yon) + "</g>";
+  };
+  function ciz(t) {
+    const q = Object.assign({}, p);
+    if (kirpan) {
+      const g = (t - kirpan) / 170;
+      if (g >= 1) kirpan = 0;
+      else if (q.h > 3) {
+        const m = Math.abs(1 - 2 * g);
+        q.r = 1.7 + (q.r - 1.7) * m;
+        q.h = q.r + (q.h - q.r) * m;
+      }
+    }
+    const s = '<g stroke-linejoin="round">' + goz(q, 20, -1, "var(--sol)") + goz(q, 44, 1, "var(--sag)") +
+      '<g fill="var(--agiz)" stroke="var(--agiz)" stroke-width="2.6">' +
+      bicim(32 + q.x * 0.6, 34 + q.y * 0.4, Math.max(0.3, q.mw), Math.max(0, q.mh), q.mc, 0) + "</g></g>";
+    $("yuzBar").innerHTML = $("yuzMini").innerHTML = s;
+  }
+  function adim(z) {
+    kare = 0;
+    if (!acik) return;
+    const dt = Math.min(0.033, Math.max(0.001, (z - once) / 1000));
+    once = z;
+    const k = simdi(), h = Object.assign({}, DUZ, HAL[k]), g = Math.sqrt(Math.min(1, Math.max(0, k === "konus" ? soz : mik)));
+    if (k === "dusun" && !sakin) h.x *= yan;
+    else if (k !== "bitti" && k !== "hata") { h.x += bakis[0]; h.y += bakis[1]; }
+    if (!sakin && k === "dinle") { h.h += 1.8 * g - 0.6; h.y -= 0.8 * g; }
+    if (!sakin && k === "konus") { h.mh = 0.2 + 3.4 * g; h.mw = 2.4 + 0.9 * g; }
+    let oynuyor = false;
+    for (const i in h) {
+      if (sakin) { p[i] = h[i]; continue; }
+      v[i] += ((h[i] - p[i]) * 210 - v[i] * 21) * dt;
+      p[i] += v[i] * dt;
+      if (Math.abs(h[i] - p[i]) > 0.03 || Math.abs(v[i]) > 0.3) oynuyor = true;
+    }
+    if (!oynuyor) for (const i in h) { p[i] = h[i]; v[i] = 0; }
+    ciz(z);
+    if (oynuyor || kirpan) kare = requestAnimationFrame(adim);
+  }
+  function uyan() {
+    if (!acik || kare) return;
+    once = performance.now() - 16;
+    kare = requestAnimationFrame(adim);
+  }
+  function kirp() {
+    clearTimeout(kirpSaat);
+    if (!acik || sakin) return;
+    kirpSaat = setTimeout(() => {
+      if (!document.hidden) { kirpan = performance.now(); uyan(); }
+      kirp();
+    }, 2200 + Math.random() * 3000);
+  }
+  // Düşünürken bir yana bakar, durur, öbür yana geçer.
+  function gezdir() {
+    clearInterval(yanSaat);
+    yan = 1;
+    if (acik && !sakin && hal === "dusun") yanSaat = setInterval(() => { yan = -yan; uyan(); }, 1700);
+  }
+  return {
+    ac(v) {
+      if (acik === v) return;
+      acik = v;
+      document.documentElement.classList.toggle("yuzlu", v);
+      kirp();
+      gezdir();
+      uyan();
+    },
+    durum(yeni) {
+      if (hal === yeni) return;
+      hal = yeni;
+      if (yeni === "dusun") anlik = null;
+      if (yeni !== "dinle") mik = 0;
+      gezdir();
+      uyan();
+    },
+    goster(k) {
+      if (!acik) return;
+      anlik = k;
+      clearTimeout(anlikSaat);
+      anlikSaat = setTimeout(() => { anlik = null; uyan(); }, 4500);
+      uyan();
+    },
+    duy(d) {
+      mik = d;
+      if (d > 0.25) anlik = null;
+      uyan();
+    },
+    konus(d) { soz = d; uyan(); },
+    // Pencere içinde fareye, yazarken imlece bakar; sonra karşıya döner.
+    bak(x, y) {
+      if (!acik) return;
+      const k = $(viewMode === "mini" ? "yuzMini" : "yuzBar").getBoundingClientRect();
+      const f = (a, m) => Math.max(-1, Math.min(1, a / m));
+      bakis = [5 * f(x - k.left - k.width / 2, 160), 4 * f(y - k.top - k.height / 2, 120)];
+      clearTimeout(bakisSaat);
+      bakisSaat = setTimeout(() => { bakis = [0, 0]; uyan(); }, 2500);
+      uyan();
+    },
+  };
+})();
+window.addEventListener("pointermove", (e) => yuz.bak(e.clientX, e.clientY));
+$("cmd").addEventListener("input", () => {
+  const k = $("cmd").getBoundingClientRect();
+  yuz.bak(k.left + Math.min(k.width, $("cmd").value.length * 7.5), k.top + k.height / 2);
+});
+window.ajanKonusma = (d) => yuz.konus(d);
+
 window.ajanState = function(s) {
   const dinliyordu = state.status === "listening";
   state = Object.assign(state, s);
@@ -1403,6 +1554,8 @@ window.ajanState = function(s) {
   $("frame").className = "frame " + state.status;
   $("emblem").className = "emblem " + state.status;
   $("miniEmblem").className = "emblem " + state.status;
+  yuz.ac(!!state.yuz);
+  yuz.durum({ listening: "dinle", working: "dusun", paused: "uyku", stopped: "hata" }[state.status] || "duz");
   $("btnMiniMic").classList.toggle("on-listen", state.status === "listening");
   $("btnMiniChat").classList.toggle("active", !!state.chat_mode);
   $("btnMiniChat").style.color = state.chat_mode ? "var(--accent)" : "";
@@ -1494,6 +1647,7 @@ window.ajanDinleme = function(sn, seviye) {
   dinleme = sn;
   $("miniWave").style.setProperty("--sev", String(seviye));
   $("wave").style.setProperty("--sev", String(seviye));
+  yuz.duy(seviye);
   if (yeni) miniEtiket();
 };
 
@@ -1521,8 +1675,9 @@ window.ajanOnizleme = function(metin) {
   addMsg("status", onizleme);
 };
 
-window.ajanSay = function(text, isFinal) {
+window.ajanSay = function(text, isFinal, olumsuz) {
   if (!text) return;
+  if (isFinal) yuz.goster(olumsuz ? "hata" : text.trimEnd().endsWith("?") ? "soru" : "bitti");
   onizleme = "";
   // Okutulan cümlenin altında Tekrar / Atla / Bitir.
   document.documentElement.classList.toggle("ses-ayari", !isFinal && /^Ses ayarı \d+\/\d+ · /.test(text));
@@ -1558,6 +1713,7 @@ window.ajanSettings = function(a) {
   $("sLook").value = ["cam", "cubuk"].includes(a.gorunum) ? a.gorunum : "ada";
   $("sIslandPill").checked = !!a.ada_hap;
   $("sGlassEdge").checked = a.cam_kenar !== false;
+  $("sFace").checked = a.yuz !== false;
   $("sWake").value = a.uyandirma || "";
   $("sOllama").value = a.ollama_model || "qwen3:4b";
   $("sAutoApprove").checked = !!a.onaysiz_calis;

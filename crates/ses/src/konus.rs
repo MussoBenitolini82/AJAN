@@ -75,6 +75,45 @@ pub fn soylenen(pay: Duration) -> Option<Soylenen> {
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+/// Calinan sesin 40 ms'lik duzeyleri ve duyulacaklari an: yuzun agzi sozle birlikte oynasin.
+type Zarf = std::collections::VecDeque<(Instant, f32)>;
+static ZARF: Mutex<Zarf> = Mutex::new(Zarf::new());
+const ZARF_ADIM: Duration = Duration::from_millis(40);
+
+/// Ajan sesli okuyorsa o anki ses duzeyi (0-1).
+pub fn konusma_duzeyi() -> Option<f32> {
+    if !matches!(SOYLENEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref(), Some((_, None))) {
+        return None;
+    }
+    Some(zarf_duzeyi(&mut ZARF.lock().unwrap_or_else(|e| e.into_inner()), Instant::now()))
+}
+
+fn zarf_duzeyi(z: &mut Zarf, simdi: Instant) -> f32 {
+    while z.front().is_some_and(|(t, _)| *t + ZARF_ADIM <= simdi) {
+        z.pop_front();
+    }
+    match z.front() {
+        Some((t, d)) if *t <= simdi => *d,
+        Some(_) => 0.0,
+        // Yedek sesin dalgasi bilinmez, EMA'nin cumle arasi da buraya duser.
+        None => 0.12,
+    }
+}
+
+/// 16 bit tek kanal ses `bas` aninda duyulmaya baslayacak.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn zarf_ekle(z: &mut Zarf, ses: &[u8], hiz: u32, bas: Instant, simdi: Instant) {
+    let n = (hiz as usize * ZARF_ADIM.as_millis() as usize / 1000).max(1) * 2;
+    z.retain(|(t, _)| *t + ZARF_ADIM > simdi);
+    for (i, p) in ses.chunks(n).enumerate() {
+        let (kare, adet) = p.chunks_exact(2).fold((0.0f32, 0.0f32), |(k, a), b| {
+            let v = f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0;
+            (k + v * v, a + 1.0)
+        });
+        z.push_back((bas + ZARF_ADIM * i as u32, ((kare / adet.max(1.0)).sqrt() * 5.0).min(1.0)));
+    }
+}
+
 fn soylenen_yaz(metin: &str, bitis: Option<Instant>) {
     *SOYLENEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((metin.to_string(), bitis));
 }
@@ -493,7 +532,12 @@ fn dongu(
         let bitti = match calan.as_mut() {
             Some(Calan::Ema(c)) => {
                 let kalan = cikis.as_mut().and_then(|d| {
-                    let caldi = c.parcalar.drain(..).all(|p| d.ekle(p));
+                    let caldi = c.parcalar.drain(..).all(|p| {
+                        let simdi = Instant::now();
+                        let bas = simdi + d.kalan().unwrap_or_default();
+                        zarf_ekle(&mut ZARF.lock().unwrap_or_else(|e| e.into_inner()), &p, ema::HIZ, bas, simdi);
+                        d.ekle(p)
+                    });
                     if caldi && !c.olmadi { d.kalan() } else { None }
                 });
                 if kalan.is_none() {
@@ -572,6 +616,7 @@ fn dongu(
         }
         if let Some(metin) = yedege {
             cikis = None;
+            ZARF.lock().unwrap_or_else(|e| e.into_inner()).clear();
             if yedek.seslendir(&metin) {
                 calan = Some(Calan::Yedek);
             } else {
@@ -623,6 +668,7 @@ fn dongu(
             if let Some(d) = cikis.as_mut() {
                 d.kes();
             }
+            ZARF.lock().unwrap_or_else(|e| e.into_inner()).clear();
             yedek.sustur();
             let suren = siradaki.take().is_some_and(|c| !c.uretildi) | matches!(calan.take(), Some(Calan::Ema(c)) if !c.uretildi);
             if suren {
@@ -957,6 +1003,27 @@ mod testler {
         assert!(bas.elapsed() < Duration::from_secs(10) && c.try_wait().unwrap().is_some());
     }
 
+    #[test]
+    fn agiz_calinan_sesin_duzeyini_izler() {
+        let ms = Duration::from_millis;
+        let bayt = |v: i16, sure: usize| v.to_le_bytes().repeat(48 * sure);
+        let simdi = Instant::now();
+        let bas = simdi + ms(60);
+        let mut z = Zarf::new();
+        zarf_ekle(&mut z, &[bayt(0, 200), bayt(6000, 400)].concat(), 48_000, bas, simdi);
+        assert_eq!(z.len(), 15);
+        assert_eq!(zarf_duzeyi(&mut z, simdi), 0.0, "henuz duyulmadi");
+        assert_eq!(zarf_duzeyi(&mut z, bas + ms(150)), 0.0);
+        assert!(zarf_duzeyi(&mut z, bas + ms(300)) > 0.5);
+        // Sonraki parca oncekinin ardina eklenir, calinmislar birikmez.
+        zarf_ekle(&mut z, &bayt(300, 80), 48_000, bas + ms(600), bas + ms(560));
+        assert!(z.len() <= 4);
+        assert!(zarf_duzeyi(&mut z, bas + ms(610)) < 0.1);
+        assert_eq!(zarf_duzeyi(&mut z, bas + ms(900)), 0.12);
+        // Bozuk ya da bos parca.
+        zarf_ekle(&mut z, &[], 48_000, simdi, simdi);
+        zarf_ekle(&mut z, &[1], 0, simdi, simdi);
+    }
     #[test]
     fn ilk_parca_uretim_bitmeden_calinir() {
         let d = kur(4, Kayit::default());

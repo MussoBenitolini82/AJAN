@@ -19,6 +19,8 @@ mod katman;
 #[cfg(windows)]
 mod ada;
 #[cfg(windows)]
+mod surat;
+#[cfg(windows)]
 mod sag;
 #[cfg(windows)]
 mod kenar;
@@ -202,6 +204,10 @@ pub struct UiConfig {
     pub ada_cam: bool,
     /// Ekrana bakilirken kenarlarda cam cerceve.
     pub cam_kenar: bool,
+    /// Adada yuz gorunsun.
+    pub yuz: bool,
+    /// Ajan sesli okurken o anki ses duzeyi (0-1).
+    pub konusma: fn() -> Option<f32>,
     /// Sag Ctrl ile konusma.
     pub sag_ctrl: bool,
     /// Testler icin: pencereler ekranin disinda acilir.
@@ -222,6 +228,8 @@ impl Default for UiConfig {
             ada_hap: false,
             ada_cam: false,
             cam_kenar: true,
+            yuz: true,
+            konusma: || None,
             sag_ctrl: false,
             offscreen: false,
         }

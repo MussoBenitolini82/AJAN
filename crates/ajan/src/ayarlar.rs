@@ -75,6 +75,8 @@ pub struct Ayarlar {
     pub ada_hap: bool,
     /// Ajan ekrana bakarken kenarlarda cam cerceve gorunsun mu.
     pub cam_kenar: bool,
+    /// Adada yuz (gozler ve agiz) gorunsun mu.
+    pub yuz: bool,
     /// Ses bu kadar dakika kullanilmazsa konusma modeli bellekten birakilir; 0: hic birakilmaz.
     pub ses_bosta_dk: u32,
     /// Konusma tanima ayari; "sesimi ayarla" kullanicinin kendi kayitlariyla secer.
@@ -119,6 +121,7 @@ impl Default for Ayarlar {
             gorunum: "ada".into(),
             ada_hap: false,
             cam_kenar: true,
+            yuz: true,
             ses_bosta_dk: 10,
             ses_ayari: Default::default(),
         }

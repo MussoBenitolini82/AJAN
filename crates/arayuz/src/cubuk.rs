@@ -95,6 +95,8 @@ pub(crate) struct Bar {
     pub istendi: Cell<bool>,
     ambient_tick: Cell<u32>,
     last_ambient: Cell<(u8, u8, u8, u8)>,
+    /// Sayfaya son bildirilen konusma duzeyi.
+    konusma: Cell<Option<f32>>,
 }
 
 pub(crate) fn status_color(s: Status) -> Color {
@@ -275,6 +277,7 @@ impl Bar {
             istendi: Cell::new(false),
             ambient_tick: Cell::new(0),
             last_ambient: Cell::new((0, 0, 0, 0)),
+            konusma: Cell::new(None),
         };
         let init_dpi = screens().first().map_or(96, |s| s.dpi);
         if !app.cfg.offscreen {
@@ -440,6 +443,7 @@ impl Bar {
             "dark": app.tema().dark,
             "ada": app.ada.get(),
             "ada_cam": app.ada_cam.get(),
+            "yuz": app.yuz.get(),
             "active_app": active_app,
             "chips": chips,
         });
@@ -513,8 +517,8 @@ impl Bar {
         }
         let Ok(js_text) = serde_json::to_string(text) else { return };
         let _ = web.view.evaluate_script(&format!(
-            "window.ajanSay && window.ajanSay({js_text}, {});",
-            if is_final { "true" } else { "false" }
+            "window.ajanSay && window.ajanSay({js_text}, {is_final}, {});",
+            is_final && crate::surat::olumsuz(text)
         ));
     }
 
@@ -543,6 +547,7 @@ impl Bar {
         obj.entry("gorunum").or_insert_with(|| serde_json::json!("ada"));
         obj.entry("ada_hap").or_insert_with(|| serde_json::json!(false));
         obj.entry("cam_kenar").or_insert_with(|| serde_json::json!(true));
+        obj.entry("yuz").or_insert_with(|| serde_json::json!(true));
         let val = serde_json::Value::Object(crate::dosya::sayfaya(obj));
         let _ = web.view.evaluate_script(&format!("window.ajanSettings && window.ajanSettings({val});"));
     }
@@ -561,6 +566,9 @@ impl Bar {
                 }
                 if let Some(k) = patch.get("cam_kenar").and_then(|k| k.as_bool()) {
                     app.cam_kenar(k);
+                }
+                if let Some(y) = patch.get("yuz").and_then(|y| y.as_bool()) {
+                    app.yuz_ayarla(y);
                 }
             }
             Err(e) => self.push_web_say(&format!("Ayarlar kaydedilmedi: {e}."), true),
@@ -691,6 +699,19 @@ impl Bar {
         let _ = web.view.evaluate_script(&match d {
             Some((sn, seviye)) => format!("window.ajanDinleme && window.ajanDinleme({sn},{seviye:.2});"),
             None => "window.ajanDinleme && window.ajanDinleme(null);".to_owned(),
+        });
+    }
+
+    /// Ajan sesli okurken sohbetteki yuzun agzi da oynar.
+    pub(crate) fn konusma_yansit(&self, app: &App) {
+        let duzey = if app.yuz.get() && self.visible.get() { (app.cfg.konusma)() } else { None };
+        if duzey == self.konusma.replace(duzey) {
+            return;
+        }
+        let Some(ref web) = *self.web.borrow() else { return };
+        let _ = web.view.evaluate_script(&match duzey {
+            Some(d) => format!("window.ajanKonusma && window.ajanKonusma({d:.2});"),
+            None => "window.ajanKonusma && window.ajanKonusma(null);".to_owned(),
         });
     }
 
@@ -1508,10 +1529,33 @@ E(el("sProvider").options.some((o) => o.value === "openai"), "bilinmeyen saglayi
 gonderilen(); el("btnSettingsSave").dinle.click();
 E(giden.some((g) => g.type === "save_settings" && g.data.saglayici === "openai"), "kaydet");
 
+// Yuz: ifade duruma ve cevaba uyar, ses agzi oynatir, durunca kare istenmez; ayar kapatinca eski simge.
+const K = document.documentElement.classList;
+var performance = { now: () => an };
+const oynat = (n = 120) => { let i = 0; while (kare.length && i++ < n) { an += 16; const k = kare; kare = []; k.forEach((f) => f(an)); } return i; };
+kare = []; window.ajanState({ status: "ready", dinleme: false, yuz: true }); oynat();
+const duz = el("yuzBar").html;
+E(K.contains("yuzlu") && duz.includes("var(--sol)") && duz === el("yuzMini").html && !/NaN|undefined/.test(duz), "yuz cizilir");
+E(!kare.length, "duran yuz kare istemez");
+window.ajanSay("Tamam.", true, false); oynat(); const gulen = el("yuzBar").html;
+window.ajanSay("Açamadım.", true, true); oynat(); const uzgun = el("yuzBar").html;
+window.ajanSay("Hangisi?", true, false); oynat(); const soran = el("yuzBar").html;
+E(new Set([duz, gulen, uzgun, soran]).size === 4, "ifadeler farkli");
+window.ajanKonusma(0); oynat(); const kapali = el("yuzBar").html;
+window.ajanKonusma(0.9); oynat(); E(el("yuzBar").html !== kapali, "agiz sesle oynar");
+window.ajanDinleme(1, 0.1); oynat(); const konusan = el("yuzBar").html;
+window.ajanDinleme(1, 0); oynat(); E(el("yuzBar").html === konusan, "mikrofon agzi oynatmaz");
+window.ajanKonusma(null); durum({ yuz: true }); oynat(); const dinleyen = el("yuzBar").html;
+window.ajanSay("Tamam.", true, false); durum({ yuz: true }); oynat(); E(el("yuzBar").html === gulen, "surekli dinlemede sonuc gorunur");
+window.ajanDinleme(2, 0.6); window.ajanDinleme(2, 0.1); oynat(); E(el("yuzBar").html !== gulen && dinleyen !== gulen, "soz baslayinca dinler");
+durum({ yuz: true }); oynat(); E(!/NaN/.test(el("yuzBar").html), "dinler");
+window.ajanState({ status: "ready", dinleme: false, yuz: false }); E(!K.contains("yuzlu"), "ayar kapali");
+
 // Ipuclari dugmenin yaptigini soyler.
 E(el("btnMic").title.startsWith("Konuş"), "konus ipucu");
 durum({ chat_mode: false }); E(el("btnMiniMic").title.includes("yazıya çevir"), "bitir ipucu");
 durum({ chat_mode: true }); E(el("btnMic").title.includes("atla"), "atla ipucu");
+process.exit(0);
 "#;
         let yol = std::env::temp_dir().join(format!("ajan-sayfa-{}.js", std::process::id()));
         std::fs::write(&yol, format!("{on}\n{betik}\n{son}")).unwrap();

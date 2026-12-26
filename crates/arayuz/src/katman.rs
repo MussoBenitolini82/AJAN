@@ -366,6 +366,11 @@ impl Overlay {
     pub(crate) fn visible(&self) -> bool {
         self.canvas.shown() || self.anim.is_some()
     }
+    /// Gosterilen imlecin ucu.
+    pub(crate) fn imlec(&self) -> Option<(i32, i32)> {
+        let f = self.anim.as_ref().filter(|a| a.pointer)?.frame().0;
+        Some((f.x as i32, f.y as i32))
+    }
     pub(crate) fn moving(&self) -> bool {
         self.anim.is_some()
     }

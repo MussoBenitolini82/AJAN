@@ -248,6 +248,23 @@ impl Pen<'_> {
         };
         let _ = run();
     }
+    /// Kenari yuvarlak, dolu kapali bicim.
+    pub(crate) fn yumusak(&self, points: &[(f32, f32)], kalin: f32, c: Color, a: f32) {
+        let Some((first, rest)) = points.split_first() else { return };
+        let run = || unsafe {
+            let g = self.d2d.CreatePathGeometry()?;
+            let sink = g.Open()?;
+            sink.BeginFigure(pt(*first), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLines(&rest.iter().copied().map(pt).collect::<Vec<_>>());
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            let b = D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
+            self.t.DrawGeometry(&g, self.ink(c, a), kalin, &self.d2d.CreateStrokeStyle(&b, None)?);
+            self.t.FillGeometry(&g, self.ink(c, a), None);
+            windows::core::Result::Ok(())
+        };
+        let _ = run();
+    }
     fn stops(&self, stops: &[(f32, Color, f32)]) -> windows::core::Result<ID2D1GradientStopCollection> {
         let v: Vec<_> = stops.iter().map(|s| D2D1_GRADIENT_STOP { position: s.0, color: color(s.1, s.2) }).collect();
         unsafe { self.t.CreateGradientStopCollection(&v, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }
@@ -528,15 +545,14 @@ pub(crate) fn draw_icon(g: &Gfx, d: &Dib, back: Color, front: Color) -> Result<(
     let s = d.w as f32;
     g.paint(d.dc, d.w, d.h, |p| {
         p.fill(Rect { x: 0, y: 0, w: d.w, h: d.h }, s * 0.36, back, 1.0);
-        // Ada ve uc ses cizgisi; 16 pikselde bulanmasin diye tam piksele oturur.
+        // Ada ve iki goz; 16 pikselde bulanmasin diye tam piksele oturur.
         let t = |v: f32| (s * v).round().max(1.0);
         let (x, h) = (t(0.0625), t(0.5));
         let y = ((s - h) / 2.0).round();
         p.fill_f((x, y, s - 2.0 * x, h), h / 2.0, 0x080A14, 1.0);
-        let (w, orta) = (2.0 * t(0.055) + (s % 2.0), y + h / 2.0);
-        for (k, boy) in [(-1.0, 0.22), (0.0, 0.36), (1.0, 0.22)] {
-            let b = (t(boy) / 2.0).round().max(1.0);
-            p.fill_f(((s - w) / 2.0 + k * t(0.22), orta - b, w, 2.0 * b), w / 2.0, front, 1.0);
+        let (w, b) = (t(0.125), t(0.125));
+        for x in [t(0.28), s - t(0.28) - w] {
+            p.fill_f((x, y + h / 2.0 - b, w, 2.0 * b), w / 2.0, front, 1.0);
         }
     })
 }

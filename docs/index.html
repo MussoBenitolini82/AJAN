@@ -85,9 +85,10 @@ h1{font-size:clamp(32px,4.4vw,50px);line-height:1.05;letter-spacing:-.02em;margi
 .kat p{margin:0;flex:1;font-size:15px}.tek p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kat svg{flex:none;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .dalga{flex:1;display:flex;align-items:center;justify-content:center;gap:3px;height:26px}.dalga i{width:3px;height:100%;border-radius:2px;background:linear-gradient(var(--mor),var(--mavi));transform:scaleY(.12)}
-.halka{flex:none;width:20px;height:20px;border-radius:50%;background:conic-gradient(#38bdf800,var(--mavi));mask:radial-gradient(circle,#0000 7px,#000 7.6px);animation:don .9s linear infinite}@keyframes don{to{rotate:1turn}}
+.kat .yuz{width:58px;height:42px;margin-left:-8px;fill:currentColor;stroke:none}.ust{display:flex;align-items:center;gap:12px}
 .yuv{flex:none;width:32px;height:32px;border-radius:50%;background:#ffffff1f;display:grid;place-items:center}.yuv:hover{background:#ffffff3a}
-#k-soru{flex-direction:column;align-items:stretch;padding:16px 18px;gap:12px}#k-soru p{flex:none}
+.yuv{flex:none;width:32px;height:32px;border-radius:50%;background:#ffffff1f;display:grid;place-items:center}.yuv:hover{background:#ffffff3a}
+#k-soru{flex-direction:column;align-items:stretch;padding:12px 18px 16px;gap:8px}#k-soru p{flex:none}
 .iki{display:flex;gap:10px;margin-top:auto}.iki button{flex:1;height:42px;border-radius:21px;background:#ffffff24;font-weight:600}.iki button:first-child{background:#fff;color:#0b0d12}
 .duy{position:absolute;z-index:4;top:70px;left:50%;translate:-50% 0;width:max-content;max-width:88%;padding:8px 18px;border-radius:20px;background:#0b0e1ae0;opacity:0;transition:opacity .3s;text-align:center;pointer-events:none}.duy.var{opacity:1}
 
@@ -129,10 +130,10 @@ footer{padding-block:22px;color:var(--soluk);font-size:14px}
    <div class="duy" id="duy" aria-live="polite"></div>
    <div class="imlec" id="imlec" aria-hidden="true"><svg viewBox="0 0 30 34"><defs><linearGradient id="im" x2="1" y2="1"><stop stop-color="#5cc8ff"/><stop offset="1" stop-color="#b06cff"/></linearGradient></defs><path fill="url(#im)" stroke="#fff" stroke-width="2" stroke-linejoin="round" d="M3 3l22 11-10 3.5L10 28z"/></svg><span id="etiket"></span></div>
    <div class="ada" id="ada" data-d="bos">
-    <div class="kat" id="k-dinle"><svg viewBox="0 0 24 24" style="color:var(--mor)"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><div class="dalga" id="dalga"></div><small id="sure" style="padding-right:8px">0:00</small></div>
-    <div class="kat tek" id="k-calis"><span class="halka"></span><p id="adim" aria-live="polite"></p><button class="yuv" id="dur" aria-label="Durdur"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button></div>
-    <div class="kat" id="k-bitti"><svg viewBox="0 0 24 24" id="tik" style="color:var(--yesil)"><path id="tikyol" d="M5 12.5l4.5 4.5L19 7.500"/></svg><p id="sonuc" aria-live="polite"></p></div>
-    <div class="kat" id="k-soru"><p id="soru"></p><div class="iki"><button id="evet">Evet, sil</button><button id="hayir">Vazgeç</button></div></div>
+    <div class="kat" id="k-dinle"><svg class="yuz" viewBox="0 0 64 46" aria-hidden="true"></svg><div class="dalga" id="dalga"></div><small id="sure" style="padding-right:8px">0:00</small></div>
+    <div class="kat tek" id="k-calis"><svg class="yuz" viewBox="0 0 64 46" aria-hidden="true"></svg><p id="adim" aria-live="polite"></p><button class="yuv" id="dur" aria-label="Durdur"><svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></svg></button></div>
+    <div class="kat" id="k-bitti"><svg class="yuz" viewBox="0 0 64 46" aria-hidden="true"></svg><p id="sonuc" aria-live="polite"></p></div>
+    <div class="kat" id="k-soru"><div class="ust"><svg class="yuz" viewBox="0 0 64 46" aria-hidden="true"></svg><p id="soru"></p></div><div class="iki"><button id="evet">Evet, sil</button><button id="hayir">Vazgeç</button></div></div>
    </div>
   </section>
  </div>
@@ -146,16 +147,34 @@ footer{padding-block:22px;color:var(--soluk);font-size:14px}
 <footer class="en">Açık kaynak, MIT lisansı. Pencereler ve örnekler temsilidir.</footer>
 <script>
 {
+const yuz=(()=>{
+ const sakin=matchMedia('(prefers-reduced-motion:reduce)').matches,T={r:3.9,ew:4.3,eh:7.4,ec:0,ea:0,ex:0,ey:0,b:0,mw:3.2,mh:0,mc:-1.6};
+ const D={dinle:{r:4.5,ew:5,eh:8.8,mw:2,mc:0},dusun:{eh:6.6,ex:5,ey:-4,mw:2.4,mc:0},calis:{eh:7,mc:-1.4},konus:{eh:7,mw:3,mh:1,mc:0},bitti:{r:2,ew:6.4,eh:0,ec:9,ey:2,mw:5,mc:-5},hata:{r:2,ew:5.8,eh:0,ea:16,ey:1,mw:3.4,mc:3},soru:{eh:6.2,b:2,ey:-1,mw:2.2,mc:0}};
+ const bic=(x,y,w,h,c,a)=>`<path transform="translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${a.toFixed(1)})" d="M${-w} ${-h}Q0 ${-h-c} ${w} ${-h}L${w} ${h}Q0 ${h-c} ${-w} ${h}Z"/>`;
+ const goz=(p,x,s,f)=>{const b=s>0?p.b:0;return `<g fill="${f}" stroke="${f}" stroke-width="${(2*p.r).toFixed(2)}">${bic(x+p.ex,17+p.ey,Math.max(.05,p.ew-p.r+b*.4),Math.max(.02,p.eh-p.r+b),p.ec,p.ea*s)}</g>`};
+ const hepsi=[...document.querySelectorAll('.yuz')],p={...T},v={};for(const k in T)v[k]=0;
+ let d='dinle',kirp=2,once=0,cizilen='',acik=false,calisiyor=false;
+ function kare(z){if(!acik){calisiyor=false;return}requestAnimationFrame(kare);const dt=Math.min(.033,(z-once)/1000),t=z/1000,h={...T,...D[d]};once=z;
+  if(!sakin){const s=Math.abs(Math.sin(t*6.1)*Math.cos(t*2.7+1));if(d==='dinle'){h.eh+=s*1.6-.6;h.ey-=s*.8}
+   if(d==='konus'){h.mh=.2+Math.abs(Math.sin(t*9)*Math.cos(t*3.7))*2.6;h.mw=2.4+Math.sin(t*5)*.8}
+   if(d==='dusun'&&Math.floor(t/1.7)%2)h.ex=-5}
+  if(d==='calis'){const i=document.getElementById('imlec').getBoundingClientRect(),a=document.getElementById('ada').getBoundingClientRect(),q=(n,m)=>Math.max(-1,Math.min(1,n/m));h.ex=5.5*q(i.left-a.left-32,260);h.ey=4*q(i.top-a.top-22,260)}
+  for(const k in h){if(sakin)p[k]=h[k];else{v[k]+=((h[k]-p[k])*210-v[k]*21)*dt;p[k]+=v[k]*dt}}
+  const c={...p};if(!sakin&&t>kirp){const g=(t-kirp)/.17;if(g>1||c.eh<3)kirp=t+2.2+Math.random()*3;else{const m=Math.abs(1-2*g);c.r=1.7+(c.r-1.7)*m;c.eh=c.r+(c.eh-c.r)*m}}
+  const s=`<g stroke-linejoin="round">${goz(c,20,-1,'#5ad4ff')}${goz(c,44,1,'#b98aff')}</g><g stroke-width="2.6" stroke-linejoin="round" fill="#8fb0ff" stroke="#8fb0ff">${bic(32+c.ex*.6,34+c.ey*.4,c.mw,Math.max(0,c.mh),c.mc,0)}</g>`;
+  if(s!==cizilen){cizilen=s;for(const y of hepsi)y.innerHTML=s}}
+ return k=>{acik=k!=='bos';if(!acik)return;d=k;if(!calisiyor){calisiyor=true;once=performance.now();requestAnimationFrame(kare)}}})();
 const $=i=>document.getElementById(i),sahne=$('sahne'),ada=$('ada'),im=$('imlec');
-const BOY={bos:[96,30,15],dinle:[320,46,23],calis:[300,46,23],bitti:[260,46,23],cevap:[430,112,30],soru:[370,126,30]};
+const BOY={bos:[96,30,15],dinle:[340,46,23],calis:[320,46,23],bitti:[280,46,23],cevap:[440,112,30],soru:[370,126,30]};
 $('dalga').innerHTML='<i></i>'.repeat(24);const cub=[...$('dalga').children];
 {const n=40,z=.62,w=11,wd=w*Math.sqrt(1-z*z),p=[];for(let i=0;i<=n;i++){const t=i/n;p.push((1-Math.exp(-z*w*t)*(Math.cos(wd*t)+z*w/wd*Math.sin(wd*t))).toFixed(4))}p[n]=1;const e=`linear(${p.join()})`;if(CSS.supports('transition-timing-function',e))document.documentElement.style.setProperty('--yay',e)}
 let kare=0,bas=0,no=0,yanit=null;
 function dalga(){const t=(performance.now()-bas)/1000;$('sure').textContent='0:0'+Math.min(9,Math.floor(t));cub.forEach((c,i)=>{const o=1-Math.abs(i-11.5)/14;c.style.transform=`scaleY(${Math.max(.1,o*(.35+.6*Math.abs(Math.sin(t*7+i*.9)*Math.cos(t*4.3+i*1.7)))).toFixed(3)})`});kare=requestAnimationFrame(dalga)}
-function hal(d){ada.dataset.d=d;const [w,h,k]=BOY[d];for(const [a,v] of [['--w',w],['--h',h],['--k',k]])ada.style.setProperty(a,v+'px');
+let yuzu='';
+function hal(d){yuz(d==='calis'?(im.classList.contains('var')?'calis':'dusun'):d==='bitti'||d==='cevap'?yuzu:d);ada.dataset.d=d;const [w,h,k]=BOY[d];for(const [a,v] of [['--w',w],['--h',h],['--k',k]])ada.style.setProperty(a,v+'px');
  const g=d==='cevap'?'bitti':d;for(const k of ['dinle','calis','bitti','soru']){const o=$('k-'+k);o.classList.toggle('acik',k===g);o.inert=k!==g}
  cancelAnimationFrame(kare);if(d==='dinle'){bas=performance.now();dalga()}}
-function son(m,iyi=true){$('tik').style.color=iyi?'var(--yesil)':'var(--kirmizi)';$('tikyol').setAttribute('d',iyi?'M5 12.5l4.5 4.5L19 7.500':'M7 7l10 10M17 7L7 17');$('sonuc').textContent=m;hal(m.length>28?'cevap':'bitti')}
+function son(m,iyi=true){yuzu=iyi?'bitti':'hata';$('sonuc').textContent=m;hal(m.length>28?'cevap':'bitti')}
 const ac=id=>{for(const p of sahne.querySelectorAll('.pen'))p.classList.toggle('acik',p.id===id)};
 const ekle=(t,c)=>{const d=document.createElement('div');d.textContent=t;if(c)d.className=c;$('konus').append(d)};
 function sifirla(){ac('');hal('bos');im.classList.remove('var','bas');$('duy').classList.remove('var');$('kenar').classList.remove('var');
@@ -179,7 +198,7 @@ const IS=[
   im.classList.remove('var');$('soru').textContent='6 aydan eski 3 dosya silinsin mi?';hal('soru');const evet=await new Promise(r=>yanit=r);y.canli();
   if(evet){e.forEach(l=>l.classList.add('git'));son('3 dosya silindi')}else{e.forEach(l=>l.classList.remove('sec'));son('Dokunmadım',false)}}},
  {s:'Canlı konuşalım',n:'Karşılıklı, sesli konuşur',k:/konuş|canlı|sohbet|merhaba|selam/,a:'Tuşa basmadan karşılıklı konuşursun; Ajan doğal bir Türkçe sesle cevap verir. Bu sayfada ses yok, yazısını görüyorsun.',async f(y){
-  ac('p-konus');for(const [b,c] of [['Gökyüzü neden mavi?','Hava, güneş ışığının mavisini öbür renklerden çok saçar. O yüzden her yönden mavi görürüz.'],['Peki gün batımı neden kızıl?','Işık daha uzun yol gelir, mavisi yolda dağılır. Geriye kızıl ve turuncu kalır.']]){hal('dinle');await y.bekle(1700);ekle(b,'ben');$('adim').textContent='Cevap veriyor';hal('calis');await y.bekle(900);ekle(c);await y.bekle(2300)}
+  ac('p-konus');for(const [b,c] of [['Gökyüzü neden mavi?','Hava, güneş ışığının mavisini öbür renklerden çok saçar. O yüzden her yönden mavi görürüz.'],['Peki gün batımı neden kızıl?','Işık daha uzun yol gelir, mavisi yolda dağılır. Geriye kızıl ve turuncu kalır.']]){hal('dinle');await y.bekle(1700);ekle(b,'ben');$('adim').textContent='Cevap veriyor';hal('calis');await y.bekle(900);ekle(c);yuz('konus');await y.bekle(2600)}
   son('Konuşma bitti')}}];
 $('liste').innerHTML=IS.map((x,i)=>`<button data-i="${i}" aria-pressed="false"><strong>${x.s}</strong><span>${x.n}</span></button>`).join('');
 
@@ -191,7 +210,7 @@ async function calis(i,soz){
   adim:async m=>{$('adim').textContent=m;hal('calis');await bekle(450)},
   tikla:async(id,ad)=>{const k=sahne.getBoundingClientRect(),h=$(id).getBoundingClientRect(),px=h.left-k.left+Math.min(h.width/2,170),py=h.top-k.top+h.height/2;
    $('etiket').textContent=ad;im.classList.toggle('sol',px>k.width-170);if(!im.classList.contains('var')){im.style.transform=`translate(${k.width*.5}px,${k.height*.55}px)`;im.getBoundingClientRect()}
-   im.classList.add('var');im.style.transform=`translate(${px}px,${py}px)`;await bekle(820);im.classList.remove('bas');im.getBoundingClientRect();im.classList.add('bas');await bekle(330)},
+   im.classList.add('var');yuz('calis');im.style.transform=`translate(${px}px,${py}px)`;await bekle(820);im.classList.remove('bas');im.getBoundingClientRect();im.classList.add('bas');await bekle(330)},
   yaz:async(id,m)=>{for(const c of m){$(id).textContent+=c;await bekle(48)}await bekle(350)}};
  try{
   if(x.once){ac(x.once);await bekle(500)}else await bekle(200);

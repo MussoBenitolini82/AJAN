@@ -64,6 +64,7 @@ Bu özelliklerin modele giden metni araçsız gönderilir; not, PDF ve ders dök
 - [~] "Sesimi ayarla" (`/ses-ayari`, `ajan ses-ayari`): 25 kısa cümle okutur, kurulu modelleri ve ses ayarlarını bu kayıtlarla ölçer; ancak belirgin ve tutarlı kazanç varsa değiştirir (`ses_ayari`). Yarıda kalırsa kaldığı yerden sürer. Kayıtlar yalnız bu bilgisayarda; "ses örneklerimi sil" hepsini siler
 - [~] Yaparken gösterme: Ajan'ın kendi imleci (arayüzün mavi-mor renklerinde) yumuşak bir yolla hedefe kayar, varınca tıklar, yanında ne yaptığını yazar; adımlar arasında ekranda bekler. Kullanıcının imlecinden ayrıdır, tıklamayı engellemez. Çerçeve yalnız rehber modunda
 - [~] Konuşarak araya girme: iş sürerken “dur” ya da “Ajan, …”
+- [~] Yüz (`yuz`, açık gelir): adada ve sohbette iki göz ile ağız; dinlerken, düşünürken, çalışırken, konuşurken, iş bitince ve olmayınca ifadesi değişir, ağzı sesle oynar, gözleri Ajan'ın imlecini (sohbette fareyi) izler
 - [~] Cam kenar (`cam_kenar`, açık gelir): Ajan ekrana bakarken ekranın dört kenarında cam çerçeve belirir, `/izle` sürerken kalır; tıklamayı geçirir, Ajan'ın aldığı görüntüye girmez
 - [~] Dokununca bekleme: fare ya da klavye kullanılınca Ajan durup elin çekilmesini bekler, ekrana yeniden bakıp sürdürür; Esc bırakır, iki Esc acil durdurur
 - [~] Benzer cümle: hatırlanan iş ek, sıra ve dolgu sözler değişse de Claude'suz yinelenir; emin değilse modele gider

@@ -84,7 +84,7 @@ pub(crate) fn ayar_oku(yol: &Path) -> Result<Map<String, Value>, String> {
 /// Ayarlar sayfasinin gosterdigi alanlar. Anahtarlar model metni de gosteren sayfaya verilmez.
 const SAYFADAKI: &[&str] = &[
     "saglayici", "claude_hizli", "claude_guclu", "claude_acik_tut", "sohbet_modu", "ekrana_gore", "gorunum", "ada_hap",
-    "cam_kenar", "uyandirma", "ollama_model", "onaysiz_calis",
+    "cam_kenar", "yuz", "uyandirma", "ollama_model", "onaysiz_calis",
 ];
 pub(crate) fn sayfaya(mut ayar: Map<String, Value>) -> Map<String, Value> {
     ayar.retain(|k, _| SAYFADAKI.contains(&k.as_str()));

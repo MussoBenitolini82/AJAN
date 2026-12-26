@@ -118,7 +118,7 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
         {
             // Kisa omurlu komutlar ve MCP sunucusu eski cubukla calisir; sag Ctrl tek surecindir.
             let ada = crate::kilit::masaustu_mu();
-            UiConfig { mode: s.mode, ada: ada && ayar.gorunum != "cubuk", ada_cam: ayar.gorunum == "cam", ada_hap: ayar.ada_hap, cam_kenar: ayar.cam_kenar, sag_ctrl: ada, ..UiConfig::default() }
+            UiConfig { mode: s.mode, ada: ada && ayar.gorunum != "cubuk", ada_cam: ayar.gorunum == "cam", ada_hap: ayar.ada_hap, cam_kenar: ayar.cam_kenar, yuz: ayar.yuz, konusma: ses::konus::konusma_duzeyi, sag_ctrl: ada, ..UiConfig::default() }
         },
     )?;
 

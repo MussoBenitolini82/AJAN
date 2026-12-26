@@ -106,6 +106,8 @@ pub(crate) struct App {
     pub ada_hap: Cell<bool>,
     /// Ada siyah degil, yari saydam cam.
     pub ada_cam: Cell<bool>,
+    /// Adada yuz var mi.
+    pub yuz: Cell<bool>,
     pub ada_pencere: OnceCell<Ada>,
     pub sag: RefCell<SagCtrl>,
     /// Sag Ctrl'nin baslattigi dinleme suruyor.
@@ -461,6 +463,7 @@ impl App {
             ada: Cell::new(p.cfg.ada),
             ada_hap: Cell::new(p.cfg.ada_hap),
             ada_cam: Cell::new(p.cfg.ada_cam),
+            yuz: Cell::new(p.cfg.yuz),
             ada_pencere: OnceCell::new(),
             sag: RefCell::default(),
             tutuldu: Cell::new(false),
@@ -702,6 +705,7 @@ impl App {
         if bar && !self.cfg.offscreen {
             if let Some(b) = self.bar.get() {
                 b.update_ambient(false);
+                b.konusma_yansit(self);
             }
         }
         // Cubuk gizlense de dugmenin birakildigi gorulmeli.
@@ -726,6 +730,19 @@ impl App {
         if self.kenar_ms.replace(ms) != ms {
             self.timer(T_KENAR, ms);
         }
+    }
+    /// Ayar degisti.
+    pub(crate) fn yuz_ayarla(&self, acik: bool) {
+        if self.yuz.replace(acik) != acik {
+            if let Some(a) = self.ada_pencere.get() {
+                a.yenile(self);
+            }
+            self.refresh();
+        }
+    }
+    /// Ajan'in kendi imlecinin ekrandaki yeri.
+    pub(crate) fn imlec_yeri(&self) -> Option<(i32, i32)> {
+        self.overlay.try_borrow().ok()?.imlec()
     }
     /// Ayar degisti.
     pub(crate) fn cam_kenar(&self, acik: bool) {

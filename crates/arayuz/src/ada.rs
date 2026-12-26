@@ -3,6 +3,7 @@
 //! penceresindedir; ada onlar acikken cekilir.
 use crate::cizim::*;
 use crate::pencere::*;
+use crate::surat::{self, Ifade, Surat};
 use crate::yerlesim::*;
 use crate::{Status, UiEvent};
 use ortak::{Rect, Result};
@@ -50,8 +51,10 @@ pub(crate) enum Yuz {
     Bitti,
 }
 
-/// Durgun goruntuyu belirleyenler: yuz, ileti turu, durmus mu, cam mi, surekli dinleme, izleme, saydamlik.
-type Cizilen = (Yuz, Option<Tur>, bool, bool, bool, bool, f32);
+/// Durgun goruntuyu belirleyenler: yuz, ileti turu, durmus mu, cam mi, surekli dinleme, izleme, saydamlik, ifade.
+type Cizilen = (Yuz, Option<Tur>, bool, bool, bool, bool, f32, Option<Ifade>);
+/// Yuz varken yazi bu kadar saga kayar.
+const YUZ_PAYI: f32 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tur {
@@ -126,6 +129,23 @@ fn omur(tur: Tur, harf: usize) -> Duration {
     }
 }
 
+/// Adadaki yuzun ifadesi; None: bu gorunumde yuz yok.
+fn ifade(h: &Hal, durmus: bool, konusuyor: bool, imlec: bool) -> Option<Ifade> {
+    Some(match h.yuz {
+        Yuz::Hap if durmus => Ifade::Hata,
+        Yuz::Hap => Ifade::Uyku,
+        Yuz::Dinle => Ifade::Dinle,
+        Yuz::Calis | Yuz::Bitti if konusuyor => Ifade::Konus,
+        Yuz::Calis if imlec => Ifade::Calis,
+        Yuz::Calis => Ifade::Dusun,
+        Yuz::Bitti if durmus || surat::olumsuz(&h.metin) => Ifade::Hata,
+        Yuz::Bitti if h.metin.trim_end().ends_with('?') => Ifade::Soru,
+        Yuz::Bitti if h.ileti.as_ref().is_some_and(|i| i.tur == Tur::Bilgi) => Ifade::Duz,
+        Yuz::Bitti => Ifade::Bitti,
+        Yuz::Gizli | Yuz::Cizgi | Yuz::Bekle => return None,
+    })
+}
+
 /// Sonumlu yay.
 #[derive(Debug, Clone, Copy, Default)]
 struct Yay {
@@ -189,12 +209,17 @@ struct Hal {
     seviye: f32,
     /// Durgun yuzun son cizimi; degismedikce yeniden cizilmez.
     cizildi: Option<Cizilen>,
+    surat: Surat,
+    /// Gorunen ifade; None: yuz kapali.
+    ifade: Option<Ifade>,
+    sakin: bool,
 }
 impl Hal {
     fn oynuyor(&self) -> bool {
         self.gosterildi
             && (!(self.en.durdu() && self.boy.durdu() && self.ust.durdu())
                 || matches!(self.yuz, Yuz::Dinle | Yuz::Bekle)
+                || (self.ifade.is_some() && !self.surat.durdu())
                 || self.yeni.is_some_and(|t| t.elapsed() < Duration::from_millis(260)))
     }
     /// Hapin pencere icindeki yeri (piksel).
@@ -358,7 +383,9 @@ impl Ada {
             (h.gosterildi && r.contains(x, y), h.gosterildi && grow(r, px(YAKIN, h.dpi.max(96))).contains(x, y))
         };
         // Okunan uzun cevap imlec ustundeyken kaybolmaz.
-        let okunuyor = h.genis && h.yuz == Yuz::Bitti && imlec.0;
+        let konusma = if app.yuz.get() { (app.cfg.konusma)() } else { None };
+        // Sesli okunan cevap da soz bitene dek durur.
+        let okunuyor = h.yuz == Yuz::Bitti && (h.genis && imlec.0 || konusma.is_some());
         if h.yuz == Yuz::Bitti {
             if let Some(i) = h.ileti.as_mut() {
                 let b = *i.bas.get_or_insert_with(Instant::now);
@@ -416,7 +443,7 @@ impl Ada {
             }
         }
         let isik = if gecsin && imlec.1 && h.yuz != Yuz::Cizgi { HAYALET } else { 1.0 };
-        self.kare(app, h, isik, bekle.unwrap_or(0.0), suren);
+        self.kare(app, h, isik, bekle.unwrap_or(0.0), suren, konusma);
     }
 
     fn yuzu_degistir(&self, app: &App, h: &mut Hal, yeni: Yuz) {
@@ -441,12 +468,14 @@ impl Ada {
             (h.en, h.boy, h.ust) = (Yay { x: 96.0, ..Yay::default() }, Yay { x: 26.0, ..Yay::default() }, Yay { x: -40.0, ..Yay::default() });
             h.isik = 1.0;
             h.son = None;
+            h.sakin = surat::sakin();
         }
+        let pay = if app.yuz.get() { YUZ_PAYI } else { 0.0 };
         let (mut en, mut boy, mut ust) = match yeni {
             Yuz::Gizli => (h.en.hedef.min(200.0), h.boy.hedef.min(SATIR as f32), -(h.boy.hedef + 14.0)),
             Yuz::Cizgi => (130.0, 4.0, 0.0),
             Yuz::Hap | Yuz::Bekle => (96.0, 26.0, UST),
-            Yuz::Dinle => (320.0, SATIR as f32, UST),
+            Yuz::Dinle => (320.0 + pay, SATIR as f32, UST),
             Yuz::Calis | Yuz::Bitti => (300.0, SATIR as f32, UST),
         };
         if yeni != Yuz::Gizli {
@@ -461,10 +490,10 @@ impl Ada {
             if sigar || yeni == Yuz::Calis {
                 let t = app.gfx.text(&metin, f, h.dpi, 300.0 * olcek, true).ok();
                 let w = t.as_ref().map_or(0.0, |t| t.w / olcek);
-                en = (w + if yeni == Yuz::Calis { 100.0 } else { 66.0 }).clamp(170.0, 420.0);
+                en = (w + if yeni == Yuz::Calis { 100.0 } else { 66.0 } + pay).clamp(170.0, 420.0);
                 h.yazi = t;
             } else {
-                let t = app.gfx.text(&metin, f, h.dpi, YAZI_EN * olcek, false).ok();
+                let t = app.gfx.text(&metin, f, h.dpi, (YAZI_EN - pay) * olcek, false).ok();
                 en = 440.0;
                 boy = (t.as_ref().map_or(0.0, |t| t.h / olcek) + 28.0).clamp(SATIR as f32, (BOY - 20) as f32);
                 h.yazi = t;
@@ -492,7 +521,7 @@ impl Ada {
         (clamp_into(x - w / 2, 0, w, 0, s.area).0, s.area.y)
     }
 
-    fn kare(&self, app: &App, h: &mut Hal, isik: f32, dolum: f32, suren: Option<(u32, f32)>) {
+    fn kare(&self, app: &App, h: &mut Hal, isik: f32, dolum: f32, suren: Option<(u32, f32)>, konusma: Option<f32>) {
         let now = Instant::now();
         let dt = h.son.replace(now).map_or(0.016, |o| (now - o).as_secs_f32()).min(0.1);
         for y in [&mut h.en, &mut h.boy, &mut h.ust] {
@@ -511,10 +540,21 @@ impl Ada {
             *h = Hal { ileti, ..Hal::default() };
             return;
         }
+        let t = app.ms() as f32 / 1000.0;
+        let imlec = app.imlec_yeri();
+        h.ifade = app.yuz.get().then(|| ifade(h, app.view() == Status::Stopped, konusma.is_some(), imlec.is_some())).flatten();
+        if let Some(i) = h.ifade {
+            let r = h.hap();
+            let (x, y) = (h.yer.0 + r.x + px(32, h.dpi), h.yer.1 + r.y + r.h / 2);
+            let uzak = |v: i32, m: i32| v as f32 / px(m, h.dpi) as f32;
+            let bakis = imlec.map(|(a, b)| (uzak(a - x, 500), uzak(b - y, 500)));
+            let ses = if i == Ifade::Konus { konusma.unwrap_or(0.0) } else { h.seviye };
+            h.surat.ilerle(surat::Girdi { ifade: i, ses, bakis, sakin: h.sakin }, t, dt);
+        }
         let durgun = matches!(h.yuz, Yuz::Cizgi | Yuz::Hap | Yuz::Bitti) && !h.oynuyor() && self.basis.get().is_none();
         let tur = h.ileti.as_ref().map(|i| i.tur);
         let durmus = app.view() == Status::Stopped;
-        let hali = durgun.then_some((h.yuz, tur, durmus, app.ada_cam.get(), app.chat_mode.get(), app.izleme.get(), h.isik));
+        let hali = durgun.then_some((h.yuz, tur, durmus, app.ada_cam.get(), app.chat_mode.get(), app.izleme.get(), h.isik, h.ifade));
         if hali.is_some() && h.cizildi == hali {
             return;
         }
@@ -523,7 +563,6 @@ impl Ada {
             h.dib = Dib::new(w, b).ok();
         }
         let Some(dib) = &h.dib else { return };
-        let t = app.ms() as f32 / 1000.0;
         if app.gfx.paint(dib.dc, w, b, |p| ciz(app, p, h, t, dolum, suren)).is_err() {
             return;
         }
@@ -686,6 +725,15 @@ fn ciz(app: &App, p: &Pen, h: &Hal, t: f32, dolum: f32, suren: Option<(u32, f32)
     }
     let a = h.yeni.map_or(1.0, |n| ((n.elapsed().as_secs_f32() - 0.07) / 0.17).clamp(0.0, 1.0));
     let orta = y + boy / 2.0;
+    let pay = if h.ifade.is_some() { YUZ_PAYI * u } else { 0.0 };
+    let yuz = |yer: (f32, f32), olcek: f32| {
+        if h.ifade.is_some() {
+            let renk = (app.view() == Status::Stopped).then_some(KIRMIZI);
+            h.surat.ciz(p, yer, u * olcek, a, renk);
+        }
+        h.ifade.is_some()
+    };
+    let solda = |y: f32| (x + (5.0 + surat::EN / 2.0) * u, y);
     let dugme = |c: Color| {
         let cx = x + en - 24.0 * u;
         p.dot((cx, orta), 14.0 * u, c, 0.22 * a);
@@ -699,17 +747,20 @@ fn ciz(app: &App, p: &Pen, h: &Hal, t: f32, dolum: f32, suren: Option<(u32, f32)
                 p.fill_f((x + 3.0 * u, y + 3.0 * u, w, boy - 6.0 * u), (r - 3.0 * u).max(1.0).min(w / 2.0), MOR, 0.85);
             }
         }
+        Yuz::Hap if yuz((x + en / 2.0, orta), 0.6) => {}
         Yuz::Hap => p.dot((x + en / 2.0, orta), 3.0 * u, if app.view() == Status::Stopped { KIRMIZI } else { MAVI }, 0.9 * a),
         Yuz::Dinle => {
             let sn = suren.map_or(0, |s| s.0);
             let gl = 0.5 + 0.5 * (t * 4.0).sin();
-            p.dot((x + 24.0 * u, orta), (5.0 + 3.0 * gl) * u, MOR, 0.25 * a);
-            p.dot((x + 24.0 * u, orta), 4.5 * u, MOR, a);
+            if !yuz(solda(orta), 1.0) {
+                p.dot((x + 24.0 * u, orta), (5.0 + 3.0 * gl) * u, MOR, 0.25 * a);
+                p.dot((x + 24.0 * u, orta), 4.5 * u, MOR, a);
+            }
             if let Ok(s) = app.gfx.text(&format!("{}:{:02}", sn / 60, sn % 60), bold(13.0), h.dpi, 80.0 * u, true) {
-                p.text_a(&s, x + 40.0 * u, orta - s.h / 2.0, YAZI, a);
+                p.text_a(&s, x + 40.0 * u + pay * 1.2, orta - s.h / 2.0, YAZI, a);
             }
             let (n, ad) = (17, 7.6 * u);
-            let bas = x + en / 2.0 + 8.0 * u - (n - 1) as f32 * ad / 2.0;
+            let bas = x + en / 2.0 + 8.0 * u + pay * 0.7 - (n - 1) as f32 * ad / 2.0;
             for i in 0..n {
                 let k = i as f32;
                 let zarf = 1.0 - ((k - 8.0) / 10.5).powi(2);
@@ -721,21 +772,23 @@ fn ciz(app: &App, p: &Pen, h: &Hal, t: f32, dolum: f32, suren: Option<(u32, f32)
             dugme(MOR);
         }
         Yuz::Calis => {
-            for i in 0..8 {
+            let var = yuz(solda(orta), 1.0);
+            for i in 0..if var { 0 } else { 8 } {
                 let ac = i as f32 * std::f32::consts::TAU / 8.0;
                 let iz = ((i as f32 / 8.0 - t * 1.1).rem_euclid(1.0)).powi(2);
                 let c = (x + 24.0 * u + ac.cos() * 7.5 * u, orta + ac.sin() * 7.5 * u);
                 p.dot(c, 1.9 * u, MAVI, (0.15 + 0.85 * iz) * a);
             }
             if let Some(s) = &h.yazi {
-                p.text_a(s, x + 44.0 * u, (orta - s.h / 2.0).round(), YAZI, a);
+                p.text_a(s, x + 44.0 * u + pay, (orta - s.h / 2.0).round(), YAZI, a);
             }
             dugme(KIRMIZI);
         }
         Yuz::Bitti => {
             let c = (x + 24.0 * u, if h.genis { y + 23.0 * u } else { orta });
             let bilgi = h.ileti.as_ref().is_some_and(|i| i.tur == Tur::Bilgi);
-            if app.view() == Status::Stopped {
+            if yuz(solda(c.1), 1.0) {
+            } else if app.view() == Status::Stopped {
                 p.dot(c, 9.0 * u, KIRMIZI, 0.22 * a);
                 p.fill_f((c.0 - 3.6 * u, c.1 - 3.6 * u, 7.2 * u, 7.2 * u), 2.0 * u, KIRMIZI, a);
             } else if bilgi {
@@ -751,7 +804,7 @@ fn ciz(app: &App, p: &Pen, h: &Hal, t: f32, dolum: f32, suren: Option<(u32, f32)
                 let ty = if h.genis { y + 14.0 * u } else { orta - s.h / 2.0 };
                 // Acilirken yazi hapin disina tasmaz.
                 let kirp = Rect { x: x as i32, y: y as i32, w: en as i32, h: (boy - 6.0 * u) as i32 };
-                p.clip(kirp, || p.text_a(s, x + 44.0 * u, ty.round(), if bilgi { soluk } else { YAZI }, a));
+                p.clip(kirp, || p.text_a(s, x + 44.0 * u + pay, ty.round(), if bilgi { soluk } else { YAZI }, a));
             }
         }
         Yuz::Gizli | Yuz::Cizgi => {}
@@ -840,6 +893,30 @@ mod tests {
         app.ada.set(false);
         app.handle(Cmd::Is(true));
         assert!(!pencere(), "eski gorunumde ada yok");
+    }
+    #[test]
+    fn yuz_durumu_gosterir_kapatilinca_kalkar() {
+        use crate::pencere::Cmd;
+        let app = crate::canli::local_app();
+        app.ada.set(true);
+        let a = app.ada_pencere.get().unwrap();
+        let hal = || (a.hal.borrow().ifade, a.hal.borrow().en.hedef);
+        app.handle(Cmd::Is(true));
+        assert_eq!(hal().0, Some(Ifade::Dusun));
+        app.handle(Cmd::Dinleme(Some((1, 0.4)), true));
+        assert_eq!(hal(), (Some(Ifade::Dinle), 340.0));
+        app.yuz_ayarla(false);
+        assert_eq!(hal(), (None, 320.0), "kapaliyken eski olcu");
+        app.yuz_ayarla(true);
+        app.handle(Cmd::Dinleme(None, false));
+        app.handle(Cmd::Is(false));
+        for (m, i) in [("Tamam", Ifade::Bitti), ("Dosya bulunamadı.", Ifade::Hata), ("Hangisi?", Ifade::Soru)] {
+            app.handle(Cmd::Notify(m.into()));
+            assert_eq!(hal().0, Some(i), "{m}");
+        }
+        let h = a.hal.borrow();
+        assert_eq!(ifade(&h, false, true, false), Some(Ifade::Konus));
+        assert_eq!(ifade(&h, true, false, false), Some(Ifade::Hata));
     }
     /// Gercek ada ve sohbet sayfasi ekranda gorunur; girdi gonderilmez. Islemci payini yazar.
     #[test]
@@ -950,6 +1027,10 @@ mod tests {
         cek("4_bitti", 50);
         app.handle(Cmd::Notify("**Ankara'nın nüfusu** 5.910.320. Türkiye'nin ikinci büyük şehri; en kalabalık ilçesi Çankaya, onu Keçiören ve Yenimahalle izliyor. Kaynak: Vikipedi.".into()));
         cek("5_uzun", 60);
+        app.handle(Cmd::Notify("Sayfa açılamadı.".into()));
+        cek("5a_hata", 50);
+        app.handle(Cmd::Notify("Bunu mu demek istedin?".into()));
+        cek("5b_soru", 50);
         app.handle(Cmd::ChatMode(true));
         app.handle(Cmd::Say("".into()));
         cek("6_cizgi", 60);
