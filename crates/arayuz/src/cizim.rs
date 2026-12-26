@@ -527,11 +527,20 @@ pub(crate) fn cursor() -> (i32, i32) {
 pub(crate) fn draw_icon(g: &Gfx, d: &Dib, back: Color, front: Color) -> Result<()> {
     let s = d.w as f32;
     g.paint(d.dc, d.w, d.h, |p| {
-        p.fill(Rect { x: 0, y: 0, w: d.w, h: d.h }, s * 0.28, back, 1.0);
-        p.poly(&pointer_shape(s * 0.72, s * 0.28, s * 0.15), front, None);
+        p.fill(Rect { x: 0, y: 0, w: d.w, h: d.h }, s * 0.36, back, 1.0);
+        // Ada ve uc ses cizgisi; 16 pikselde bulanmasin diye tam piksele oturur.
+        let t = |v: f32| (s * v).round().max(1.0);
+        let (x, h) = (t(0.0625), t(0.5));
+        let y = ((s - h) / 2.0).round();
+        p.fill_f((x, y, s - 2.0 * x, h), h / 2.0, 0x080A14, 1.0);
+        let (w, orta) = (2.0 * t(0.055) + (s % 2.0), y + h / 2.0);
+        for (k, boy) in [(-1.0, 0.22), (0.0, 0.36), (1.0, 0.22)] {
+            let b = (t(boy) / 2.0).round().max(1.0);
+            p.fill_f(((s - w) / 2.0 + k * t(0.22), orta - b, w, 2.0 * b), w / 2.0, front, 1.0);
+        }
     })
 }
-/// Durum renginde kucuk imlec simgesi.
+/// Durum renginde kucuk ada simgesi.
 pub(crate) fn tray_icon(g: &Gfx, size: i32, back: Color, front: Color) -> Result<HICON> {
     let dib = Dib::new(size, size)?;
     draw_icon(g, &dib, back, front)?;
@@ -544,13 +553,6 @@ pub(crate) fn tray_icon(g: &Gfx, size: i32, back: Color, front: Color) -> Result
         icon
     }
 }
-/// Ucu (x, y)'de olan ok imleci.
-pub(crate) fn pointer_shape(h: f32, x: f32, y: f32) -> Vec<(f32, f32)> {
-    [(0.0, 0.0), (0.0, 0.86), (0.2, 0.67), (0.34, 1.0), (0.49, 0.94), (0.35, 0.62), (0.63, 0.62)]
-        .map(|(a, b)| (x + a * h, y + b * h))
-        .to_vec()
-}
-
 pub(crate) fn pxf(v: f32, dpi: u32) -> f32 {
     v * dpi as f32 / 96.0
 }
