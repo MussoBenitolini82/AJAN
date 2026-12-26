@@ -66,7 +66,7 @@ fn hata_mi(satir: &str) -> bool {
     // "Hata yok", "Errors: 0", "Hata Ayıkla" menusu.
     const SONRA: &[&str] = &["yok", "bulunamadi", "bulunmadi", "olusmadi", "ayikla", "ayiklama", "ayiklayici"];
     let mut f = fold(satir);
-    for iyi in ["hata bulunamadi", "sorun bulunamadi", "tehdit bulunamadi", "virus bulunamadi"] {
+    for iyi in ["hata bulunamadi", "sorun bulunamadi", "tehdit bulunamadi", "virus bulunamadi", "sonuc bulunamadi", "kayit bulunamadi", "eslesme bulunamadi"] {
         f = f.replace(iyi, "");
     }
     let ayrik = f.replace([':', '='], " : ");
@@ -75,7 +75,7 @@ fn hata_mi(satir: &str) -> bool {
         let sonra = match v[i + 1..] {
             // Etiketin sayisi varsa karari o verir: "Errors: 0, Failed: 3". "Error: 0 bytes received" sayac degildir.
             [":", n, ref kalan @ ..] if n.bytes().all(|b| b.is_ascii_digit()) => {
-                let sayac = v[i] != "error" || kalan.is_empty() || kalan.get(1) == Some(&":");
+                let sayac = !matches!(v[i], "error" | "hata") || kalan.is_empty() || kalan.get(1) == Some(&":");
                 return sayac && n.bytes().all(|b| b == b'0');
             }
             [":", w, ..] | [w, ..] => SONRA.contains(&w),
@@ -90,6 +90,28 @@ fn hata_mi(satir: &str) -> bool {
 /// Sekme basligindaki sayac ("(3) Gelen") ayni sayfadir.
 fn sayfa_adi(baslik: &str) -> String {
     baslik.chars().filter(|c| c.is_alphabetic()).collect()
+}
+
+/// Ayni tarayici penceresinde baska bir sayfa mi acildi? Basliginin yarisi duran sayfa aynidir:
+/// "Tükendi - Kulaklık" stok gelince "Stokta - Kulaklık" olur.
+fn baska_sayfa(ilk: &str, simdi: &str) -> bool {
+    if sayfa_adi(ilk) == sayfa_adi(simdi) {
+        return false;
+    }
+    let sozler = |b: &str| -> HashSet<String> {
+        let b = tarayici_adini_at(b).unwrap_or(b);
+        fold(b).split(|c: char| !c.is_alphanumeric()).filter(|w| w.contains(char::is_alphabetic)).map(String::from).collect()
+    };
+    let (a, b) = (sozler(ilk), sozler(simdi));
+    let ortak = a.intersection(&b).count();
+    ortak == 0 || ortak * 2 < a.len().min(b.len())
+}
+
+/// "Mağaza - Google Chrome" -> "Mağaza"; tarayici penceresi degilse None.
+fn tarayici_adini_at(baslik: &str) -> Option<&str> {
+    let (sayfa, ad) = baslik.rsplit_once(['-', '—', '–'])?;
+    let ad = fold(ad);
+    ["chrome", "edge", "firefox", "opera", "brave", "vivaldi", "yandex", "chromium"].iter().any(|t| ad.contains(t)).then_some(sayfa)
 }
 
 /// "%10" beklenirken "%100" esmez.
@@ -145,7 +167,7 @@ fn izle(o: &dyn Ortam, kosul: &Kosul, pencere: Option<(isize, String)>) -> Optio
             Okuma::Kapandi => return Some("İzlediğim pencere kapandı, izlemeyi bıraktım.".into()),
             Okuma::Atla => {}
             // Tarayicida baska sekmeye gecildi: o sayfa donene dek beklenir.
-            Okuma::Ekran { baslik, .. } if pencere.as_ref().is_some_and(|p| sayfa_adi(&p.1) != sayfa_adi(&baslik)) && matches!(kosul, Kosul::Anlam(_)) => {}
+            Okuma::Ekran { baslik, .. } if pencere.as_ref().is_some_and(|p| matches!(kosul, Kosul::Anlam(_)) && baska_sayfa(&p.1, &baslik)) => {}
             Okuma::Ekran { hwnd, baslik, satirlar, oge } => match kosul {
                 Kosul::Hata => {
                     let ilk = pencereler.insert(hwnd);
@@ -177,7 +199,12 @@ fn izle(o: &dyn Ortam, kosul: &Kosul, pencere: Option<(isize, String)>) -> Optio
                 Kosul::Yazi(y) => {
                     let y2 = fold(y);
                     if satirlar.iter().chain([&baslik]).any(|s| geciyor(&fold(s), &y2)) {
-                        return Some(format!("“{y}” ekranda göründü."));
+                        // Ayni sekme yeni sayfaya gecmis de olabilir (odeme bitince): haber verilir, yeri de soylenir.
+                        let yeni = tarayici_adini_at(&baslik).filter(|_| pencere.as_ref().is_some_and(|p| baska_sayfa(&p.1, &baslik)));
+                        return Some(match yeni {
+                            Some(ad) => format!("“{y}” göründü, ama başka bir sayfada: {}", kisalt(ad.trim(), 80)),
+                            None => format!("“{y}” ekranda göründü."),
+                        });
                     }
                 }
                 Kosul::Anlam(k) => {
@@ -242,7 +269,9 @@ pub fn coz(arg: &str) -> Kosul {
     let k = v[bas..son].join(" ");
     let f: Vec<String> = v[bas..son].iter().map(|w| sade(w)).collect();
     // Yalniz tirnak icindeki yazi aynen aranir.
-    if let Some(y) = k.split(['"', '“', '”']).nth(1).map(str::trim).filter(|y| y.chars().count() >= 2) {
+    let mut tirnak = k.split(['"', '“', '”']).skip(1);
+    // Kapanmayan tirnak inc isareti olabilir: 15" ekran.
+    if let (Some(y), Some(_)) = (tirnak.next().map(str::trim).filter(|y| y.chars().count() >= 2), tirnak.next()) {
         return Kosul::Yazi(y.into());
     }
     if f.is_empty() || (f.iter().any(|w| HATA_SOZU.contains(&w.as_str())) && f.len() <= 4 && !hata_gitsin_mi(&f)) {
@@ -268,16 +297,22 @@ pub fn cumle(metin: &str) -> Option<String> {
         return None;
     }
     // "hata varsa söyle" simdiki durumu sorar.
-    let kosullu = |w: &str| !matches!(w, "varsa" | "yoksa") && ["ince", "inca", "unca", "unce", "irsa", "irse", "ursa", "urse", "arsa", "erse", "iginda", "iginde", "ugunda", "ugunde"].iter().any(|e| w.len() > e.len() && w.ends_with(e));
+    let kosullu = |w: &str| !matches!(w, "varsa" | "yoksa" | "bursa" | "boyunca" | "derse" | "kursa") && ["ince", "inca", "unca", "unce", "irsa", "irse", "ursa", "urse", "arsa", "erse", "iginda", "iginde", "ugunda", "ugunde"].iter().any(|e| w.len() > e.len() && w.ends_with(e));
     if !v.iter().any(|w| kosullu(w)) {
         return None;
     }
     let burada = v[0] == "ekranda" || (matches!(v[0], "bu" | "su") && v.get(1).is_some_and(|w| matches!(*w, "sayfada" | "pencerede" | "ekranda" | "sitede")));
     let hata = v.iter().any(|w| matches!(*w, "hata" | "hatasi")) && !hata_gitsin_mi(&v);
     if hata && !(burada && metin.contains(['"', '“', '”'])) {
-        return Some("/izle hata".into());
+        // "Ahmet'e hata çıkarsa söyle": haber baskasina gidecek.
+        let birine = metin.split_whitespace().any(|w| w.rsplit_once(['\'', '’']).is_some_and(|(_, e)| matches!(fold(e).as_str(), "e" | "a" | "ye" | "ya")));
+        return (!birine).then(|| "/izle hata".into());
     }
-    burada.then(|| format!("/izle {}", metin.trim().trim_end_matches('.')))
+    // "Bu sayfada fiyat düşünce ne oluyor söyle" simdi cevap bekler; "ne zaman stok gelirse" bekletir.
+    let soru = v.iter().enumerate().any(|(i, w)| {
+        matches!(*w, "kac" | "kacta" | "kim" | "nerede" | "nasil" | "neden" | "hangi" | "mi" | "mu") || *w == "ne" && v.get(i + 1) != Some(&"zaman")
+    });
+    (burada && !soru).then(|| format!("/izle {}", metin.trim().trim_end_matches('.')))
 }
 
 /// Pencerenin gorunen yazilari. Parola alani olan pencere okunmaz; yazilan alanlarin icerigi alinmaz.
@@ -394,7 +429,15 @@ impl Gozcu {
     ) -> String {
         match fold(arg.trim()).as_str() {
             "birak" | "durdur" | "kapat" | "bitir" => {
-                return if self.birak() { "Ekranı izlemeyi bıraktım." } else { "Zaten ekranı izlemiyorum." }.into();
+                let birakti = self.birak();
+                // Is parcacigi bir okumada bekliyor olabilir; isaret hemen kalksin.
+                if birakti {
+                    let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.is_none() {
+                        goster(false, None);
+                    }
+                }
+                return if birakti { "Ekranı izlemeyi bıraktım." } else { "Zaten ekranı izlemiyorum." }.into();
             }
             "" | "durum" => {
                 let g = self.0.lock().unwrap_or_else(|e| e.into_inner());

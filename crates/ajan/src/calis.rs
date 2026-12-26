@@ -172,6 +172,7 @@ impl Calis {
         let sonuc = match f.as_str() {
             "" => self.durum(),
             f if bitir_mi(f) => self.bitir(),
+            _ if !komut && self.cevap_bu_mu(t) => self.cevapla(t, sor, iptal, durum),
             f if ipucu_mu(f) => self.ipucu(),
             f if gec_mi(f) => self.gec(),
             f if baska_mi(f) || komut && f == "baska" => self.baska(sor, iptal, durum),
@@ -241,21 +242,23 @@ impl Calis {
         let kaynak = match secilen[..] {
             [] => return Err(format!("\"{}\" adında kaynak yok.", goster(&ad))),
             [k] => k.clone(),
+            // Windows'ta ad buyuk/kucuk harfle ayrilmaz: ikisi ayni dosyadir.
+            [k, ref ote @ ..] if ote.iter().all(|x| fold(x) == fold(k)) => k.clone(),
             _ => {
                 let adlar: Vec<String> = secilen.iter().map(|k| goster(k)).collect();
                 return Err(format!("Birden çok kaynak uyuyor, tam adını yaz: {}", adlar.join(", ")));
             }
         };
-        let mut adet = 0;
+        let (mut adet, silinen) = (0, fold(&kaynak));
         self.kayit_degistir(|l| {
             let once = l.len();
-            l.retain(|k| k.kaynak != kaynak);
+            l.retain(|k| fold(&k.kaynak) != silinen);
             adet = once - l.len();
             adet > 0
         })?;
         // Acik oturumun sonraki cevabi silineni geri yazmasin.
         let mut ic = self.kilit();
-        if ic.oturum.as_ref().is_some_and(|o| o.kartlar.iter().any(|k| k.kaynak == kaynak)) {
+        if ic.oturum.as_ref().is_some_and(|o| o.kartlar.iter().any(|k| fold(&k.kaynak) == silinen)) {
             ic.oturum = None;
         }
         Ok(format!("**{}** kaynağının {adet} sorusu silindi.", goster(&kaynak)))
@@ -516,6 +519,12 @@ impl Calis {
         s
     }
 
+    /// Acik kisa sorunun dogru cevabi bir komut sozcugu mu ("pas")?
+    fn cevap_bu_mu(&self, metin: &str) -> bool {
+        let ic = self.kilit();
+        ic.oturum.as_ref().and_then(|o| o.kartlar.get(o.sira)).is_some_and(|k| k.siklar.is_empty() && kisa_sade(&k.dogru) == kisa_sade(metin))
+    }
+
     fn ipucu(&self) -> Result<String, String> {
         let mut ic = self.kilit();
         let o = ic.oturum.as_mut().ok_or(OTURUM_YOK)?;
@@ -686,12 +695,32 @@ fn ipucu_yaz(k: &Kart, kacinci: usize) -> String {
             .take(kacinci.min(k.siklar.len().saturating_sub(2))).map(|(i, _)| harf(i).to_string()).collect();
         return format!("İpucu: {} değil.", elenen.join(", "));
     }
-    let gizli = k.dayanak.replace(&k.dogru, "____");
+    let gizli = cevabi_gizle(&k.dayanak, &k.dogru);
     if kacinci == 1 && gizli != k.dayanak {
         return format!("İpucu, kaynakta: “{}”", goster(&gizli));
     }
-    let ilk: String = k.dogru.chars().take(kacinci.min(3)).collect();
+    let boy = k.dogru.chars().count();
+    if boy < 2 {
+        return "İpucu: cevap tek karakter.".into();
+    }
+    let ilk: String = k.dogru.chars().take(kacinci.min(3).min(boy - 1)).collect();
     format!("İpucu: cevap {} kelime, “{}…” diye başlıyor.", k.dogru.split_whitespace().count(), goster(&ilk))
+}
+
+/// Cevabin gectigi yerleri buyuk/kucuk harfe bakmadan kapatir.
+fn cevabi_gizle(metin: &str, cevap: &str) -> String {
+    let (h, aranan, boy) = (metin.chars().collect::<Vec<_>>(), fold(cevap), cevap.chars().count());
+    let (mut o, mut i) = (String::new(), 0);
+    while i < h.len() {
+        if boy > 0 && i + boy <= h.len() && fold(&h[i..i + boy].iter().collect::<String>()) == aranan {
+            o.push_str("____");
+            i += boy;
+        } else {
+            o.push(h[i]);
+            i += 1;
+        }
+    }
+    o
 }
 
 // ---------------------------------------------------------------------------
@@ -1148,6 +1177,9 @@ fn yerel_puan(beklenen: &str, cevap: &str) -> Option<(Puan, String)> {
         return (b.chars().count() > 1 || beklenen.trim() == cevap.trim()).then(|| (Puan::Dogru, String::new()));
     }
     let (b, c) = (sayi_coz(beklenen)?, sayi_coz(cevap)?);
+    if !b.ad.is_empty() && !c.ad.is_empty() && b.ad != c.ad {
+        return None;
+    }
     let (carpan, not) = if b.birim == c.birim {
         (1.0, String::new())
     } else {
@@ -1175,6 +1207,8 @@ fn yerel_puan(beklenen: &str, cevap: &str) -> Option<(Puan, String)> {
 }
 
 struct Sayi {
+    /// "x = 5"teki "x".
+    ad: String,
     /// "1.500" hem 1,5 hem 1500 olabilir.
     degerler: Vec<f64>,
     birim: String,
@@ -1201,9 +1235,10 @@ fn sayi_coz(s: &str) -> Option<Sayi> {
             c => c,
         }));
     }
-    let m = match m.split('=').collect::<Vec<_>>()[..] {
-        [t] => t.trim(),
-        [_, t] => t.trim(),
+    let (ad, m) = match m.split('=').collect::<Vec<_>>()[..] {
+        [t] => ("", t.trim()),
+        // "x != 5" ve "x <= 5" esitlik degil.
+        [ad, t] if !ad.ends_with(['!', '<', '>']) => (ad, t.trim()),
         _ => return None,
     };
     let isaret = if m.starts_with('-') { -1.0 } else { 1.0 };
@@ -1237,6 +1272,7 @@ fn sayi_coz(s: &str) -> Option<Sayi> {
         h[..i].iter().rev().find(|c| !"^-".contains(**c) && !c.is_ascii_digit()).is_some_and(|c| c.is_alphabetic())
     });
     uygun.then(|| Sayi {
+        ad: kisa_sade(ad),
         degerler: degerler.iter().map(|d| d * isaret).collect(),
         birim: kalan.chars().filter(|c| !c.is_whitespace() && !"*^.".contains(*c)).collect(),
         kesirli,

@@ -600,6 +600,34 @@ fn is_sirayla_tekrarlanir() {
 }
 
 #[test]
+fn tus_adlari_okunur_yazilir() {
+    let t = |v: &[&str]| depo::tuslari_yaz(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(t(&["tab", "tab", "ctrl+s"]), "Tab (2 kez), Ctrl+S");
+    assert_eq!(t(&["ctrl++", "+"]), "Ctrl++, +");
+}
+
+/// Kalabalik pencerede dugmenin ortasindaki yazi gorulur: dugme onun altinda sayilmaz.
+#[test]
+fn kalabalik_pencerede_dugmenin_yazisi_dugmedir() {
+    let s = Sahne::yeni("kalabalik", Mode::Drive);
+    s.k.fake.with(|w| {
+        for i in 0..160 {
+            w.elements.push(Element { rect: Rect { x: 700, y: i, w: 5, h: 1 }, ..element(1000 + i as u32, "text", "satır", 0, &[]) });
+        }
+        let dugme = element(9001, "button", "Onayla", 500, &[]);
+        w.elements.push(Element { role: "text".into(), runtime_id: vec![9, 9], ..dugme.clone() });
+        w.elements.push(dugme);
+    });
+    s.ogret(vec![tikla("button", "Onayla", 505)]);
+    s.oynat().unwrap();
+    assert_eq!(s.giden().len(), 1, "{:?}", s.giden());
+    // Ustunde baska adli bir sey varsa yine tiklanmaz.
+    s.k.fake.with(|w| w.elements.iter_mut().filter(|e| e.role == "text" && e.name == "Onayla").for_each(|e| e.name = "Sil".into()));
+    assert!(s.oynat().unwrap_err().contains("altında"));
+    assert_eq!(s.giden().len(), 1);
+}
+
+#[test]
 fn bulunamayan_ya_da_belirsiz_ogede_durur() {
     let s = Sahne::yeni("yok", Mode::Drive);
     // Konumda baska bir dugme var: kor tiklanmaz.

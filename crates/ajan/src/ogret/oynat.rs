@@ -375,7 +375,12 @@ impl<'a> Oynatici<'a> {
                     }
                     let (x, y) = e.rect.center();
                     let canli = self.elements.at_point(x, y).ok().flatten();
-                    if canli.is_some_and(|c| !uyanlar(std::slice::from_ref(&c), oge).is_empty()) {
+                    // Dugmenin ortasinda kendi yazisi ya da simgesi gorulebilir.
+                    let ici = |c: &Element| {
+                        let (cx, cy) = c.rect.center();
+                        c.hwnd == e.hwnd && matches!(c.role.as_str(), "text" | "image") && c.name.trim() == oge.ad && e.rect.contains(cx, cy)
+                    };
+                    if canli.is_some_and(|c| ici(&c) || !uyanlar(std::slice::from_ref(&c), oge).is_empty()) {
                         return self.yap(Some(o.id), vec![Action::ClickPoint { x, y, button, count }]);
                     }
                     neden = format!("{} başka bir şeyin altında", oge.anlat());

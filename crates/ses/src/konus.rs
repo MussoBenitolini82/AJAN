@@ -685,6 +685,24 @@ fn piper_sustur(aktif_wav: &mut Option<Vec<u8>>) {
     }
 }
 
+/// En uzun metin yavas bilgisayarda da bu surede hazir olur; asan surec takilmistir.
+const PIPER_SURE: Duration = Duration::from_secs(60);
+
+/// Surec basariyla bitti mi? Sure dolarsa kapatilir.
+fn bitmesini_bekle(cocuk: &mut std::process::Child, sure: Duration) -> bool {
+    let bas = Instant::now();
+    while bas.elapsed() < sure {
+        match cocuk.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            Ok(None) => thread::sleep(Duration::from_millis(5)),
+            Err(_) => break,
+        }
+    }
+    let _ = cocuk.kill();
+    let _ = cocuk.wait();
+    false
+}
+
 fn piper_seslendir(p: &PiperAyar, metin: &str, aktif_wav: &mut Option<Vec<u8>>) -> Option<Duration> {
     let seq = WAV_SAYAC.fetch_add(1, Ordering::Relaxed);
     let yol = std::env::temp_dir().join(format!("ajan_tts_{}_{seq}.wav", std::process::id()));
@@ -702,7 +720,7 @@ fn piper_seslendir(p: &PiperAyar, metin: &str, aktif_wav: &mut Option<Vec<u8>>) 
         let _ = stdin.write_all(metin.as_bytes());
         let _ = stdin.write_all(b"\n");
     }
-    let ok = child.wait().is_ok_and(|s| s.success());
+    let ok = bitmesini_bekle(&mut child, PIPER_SURE);
     let wav = if ok { std::fs::read(&yol).ok() } else { None };
     let _ = std::fs::remove_file(&yol);
     let wav = wav.filter(|b| b.len() > 44)?;
@@ -923,6 +941,20 @@ mod testler {
             self.bekle(|d| d.k.konusuyor());
             self.bekle(|d| !d.k.konusuyor());
         }
+    }
+
+    #[test]
+    fn takilan_surec_kapatilir() {
+        let ac = |k: &str| {
+            Command::new("cmd").args(["/c", k]).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap()
+        };
+        assert!(bitmesini_bekle(&mut ac("exit 0"), Duration::from_secs(20)));
+        assert!(!bitmesini_bekle(&mut ac("exit 3"), Duration::from_secs(20)));
+        // Girdisi acik kaldikca bitmez.
+        let (mut c, bas) = (ac("set /p x="), Instant::now());
+        let _gir = c.stdin.take();
+        assert!(!bitmesini_bekle(&mut c, Duration::from_millis(300)));
+        assert!(bas.elapsed() < Duration::from_secs(10) && c.try_wait().unwrap().is_some());
     }
 
     #[test]

@@ -531,13 +531,13 @@ fn cagir(engine: &Engine, name: &str, args: Map<String, Value>, cancel: &Cancel)
         "ekrani_gor" => see(engine, args),
         "pencereler" if args.is_empty() => engine.windows().map(|w| text_result(windows_text(&w), false)),
         "pencereler" => Err(Error::Unsupported("pencereler parametre almaz".into())),
-        "ekrana_ciz" => draw_tool(engine, args),
+        "ekrana_ciz" => engine.not_stopped().and_then(|()| draw_tool(engine, args)),
         "cizimi_temizle" if args.is_empty() => {
             engine.clear_overlay();
             Ok(text_result("Ekrandaki çizimler temizlendi.".into(), false))
         }
         "cizimi_temizle" => Err(Error::Unsupported("cizimi_temizle parametre almaz".into())),
-        "dosya_oku" => read_file_tool(args),
+        "dosya_oku" => engine.not_stopped().and_then(|()| read_file_tool(args)),
         "komut_calistir" => crate::terminal::calistir(engine, &args, cancel).map(|(m, hata)| text_result(m, hata)),
         "tarayici" => crate::dis::arac(engine, args, cancel).map(|(m, hata)| text_result(m, hata)),
         _ => run_steps(engine, name, args, cancel),
@@ -654,8 +654,13 @@ fn read_file_tool(args: Map<String, Value>) -> Result<Value> {
     if yerel_degil(yol) {
         return Err(agda());
     }
+    // "dosya:akis" yazimi ad denetimini atlatir.
+    if cfg!(windows) && yol.chars().skip(2).any(|c| c == ':') {
+        return Err(Error::Blocked("Güvenlik: dosya yolunda ':' olamaz.".into()));
+    }
     // Kisa ad ve baglanti (or. `SSH~1`) asil yola cevrilip yeniden bakilir.
-    let asil = std::fs::canonicalize(yol).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let p = std::fs::canonicalize(yol).map_err(|e| Error::NotFound(format!("Dosya bulunamadı: {e}")))?;
+    let asil = p.to_string_lossy().into_owned();
     if asil_agda(&asil) {
         return Err(agda());
     }
@@ -667,12 +672,11 @@ fn read_file_tool(args: Map<String, Value>) -> Result<Value> {
         .and_then(Value::as_u64)
         .unwrap_or(120)
         .clamp(1, 400) as usize;
-    let p = std::path::Path::new(yol);
-    let meta = std::fs::metadata(p).map_err(|e| Error::NotFound(format!("Dosya bulunamadı: {e}")))?;
+    let meta = std::fs::metadata(&p).map_err(|e| Error::NotFound(format!("Dosya bulunamadı: {e}")))?;
     if !meta.is_file() {
         return Err(Error::Unsupported("Belirtilen yol bir dosya değil.".into()));
     }
-    let icerik = bas_oku(p).map_err(|e| Error::Os(format!("Dosya okunamadı: {e}")))?;
+    let icerik = bas_oku(&p).map_err(|e| Error::Os(format!("Dosya okunamadı: {e}")))?;
     let mut cikti = String::new();
     for (i, satir) in icerik.lines().take(satir_siniri).enumerate() {
         cikti.push_str(&format!("{}: {}\n", i + 1, satir));

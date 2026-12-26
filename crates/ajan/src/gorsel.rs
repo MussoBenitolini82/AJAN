@@ -217,6 +217,10 @@ fn gif_ekrani(b: &[u8]) -> Option<((u32, u32), [u8; 4], (u32, u32))> {
     }
     // Ilk goruntu blogundan onceki uzantilar atlanir.
     while *b.get(i)? == 0x21 {
+        // Zemin rengi saydam renkse kenar da saydamdir.
+        if *b.get(i + 1)? == 0xf9 && b.get(i + 3)? & 1 != 0 && b.get(i + 6)? == b.get(11)? {
+            zemin = [0; 4];
+        }
         i += 2;
         loop {
             let n = usize::from(*b.get(i)?);
@@ -531,6 +535,9 @@ mod tests {
         let mut b = b"GIF89a\x1e\0\x14\0\x80\0\0\0\0\xff\xff\0\0".to_vec();
         b.extend(b"\x21\xf9\x04\x01\0\0\x01\0\x2c\x05\0\x04\0\x0a\0\x08\0\0");
         assert_eq!(gif_ekrani(&b), Some(((30, 20), [255, 0, 0, 255], (5, 4))));
+        let mut saydam = b.clone();
+        saydam[25] = 0;
+        assert_eq!(gif_ekrani(&saydam), Some(((30, 20), [0; 4], (5, 4))));
         for n in 0..32 {
             assert_eq!(gif_ekrani(&b[..n]), None, "{n}");
         }

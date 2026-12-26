@@ -41,7 +41,6 @@ pub fn is_guveni(sozler: &[(String, f32)], is: &Is) -> f32 {
     g
 }
 
-/// Metnin
 /// Metnin kendisi yanlis duyulmus gibi mi duruyor?
 pub fn bozuk(metin: &str) -> bool {
     /// Whisper'in sessizlikte ve gurultude uydurdugu kaliplar.
@@ -185,7 +184,8 @@ pub fn cevap(is: &Is, metin: &str) -> Cevap {
         _ => 0,
     };
     let n = v.len();
-    let bas = bas.min(n);
+    // `s`, yalniz noktalama olan sozleri atlar: ayni yer `v`de daha ileride olabilir.
+    let bas = if bas == 0 { 0 } else { (0..n).filter(|i| !v.s[*i].is_empty()).nth(bas - 1).map_or(n, |i| i + 1) };
     let ham = v.ara(bas, n);
     // "hayır, WhatsApp'ta Mehmet'e selam yaz": bastan ve tam soylendi.
     if bas > 0 {
@@ -280,7 +280,9 @@ fn tek_alici(y: &Soz) -> Option<(String, bool)> {
 fn degilsiz<'a>(ham: &'a str, is: &Is) -> (&'a str, bool) {
     let k = Soz::yeni(ham);
     let n = k.len();
-    let eski = |a: usize, b: usize| -> Option<bool> {
+    // "Ankara'ya değil İzmir'e gidiyorum" metindir: baska alici ancak geriye yalniz bir alici kaliyorsa reddedilmistir.
+    let yalniz_kisi = |kalan: &str| fiilsiz(&Soz::yeni(kalan)).is_some_and(|(y, _)| tek_alici(&Soz::yeni(&y)).is_some());
+    let eski = |a: usize, b: usize, kalan: &str| -> Option<bool> {
         let p = Soz::yeni(k.ara(a, b));
         let sade = |s: &str| super::sozcukler(s).join(" ");
         let soz = sade(k.ara(a, b));
@@ -290,18 +292,19 @@ fn degilsiz<'a>(ham: &'a str, is: &Is) -> (&'a str, bool) {
                 return Some(true);
             }
         }
-        (soz == sade(&is.metin) || yalin.is_some() && kesmeli(p.ham(p.len() - 1)).is_some()).then_some(false)
+        (soz == sade(&is.metin) || yalin.is_some() && kesmeli(p.ham(p.len() - 1)).is_some() && yalniz_kisi(kalan)).then_some(false)
     };
     let temiz = |s: &'a str| s.trim_matches(|c: char| c.is_whitespace() || c == ',');
     for d in 1..n {
         if k.s[d] == "degil" {
-            if let Some(kisi) = eski(0, d) {
-                return (temiz(k.ara(d + 1, n)), kisi);
+            let kalan = temiz(k.ara(d + 1, n));
+            if let Some(kisi) = eski(0, d, kalan) {
+                return (kalan, kisi);
             }
         }
     }
     if n > 1 && k.s[n - 1] == "degil" {
-        if let Some((b, kisi)) = (1..n - 1).find_map(|b| eski(b, n - 1).map(|kisi| (b, kisi))) {
+        if let Some((b, kisi)) = (1..n - 1).find_map(|b| eski(b, n - 1, temiz(k.ara(0, b))).map(|kisi| (b, kisi))) {
             return (temiz(k.ara(0, b)), kisi);
         }
     }
@@ -321,6 +324,19 @@ mod testler {
         for m in ["yarın geliyorum değil akşam ararım yaz", "akşam ararım, yarın geliyorum değil"] {
             assert!(!matches!(cevap(&is("Ahmet"), m), Cevap::Gonder), "{m}");
         }
+    }
+
+    #[test]
+    fn bastaki_noktalama_hayiri_metne_katmaz() {
+        for m in ["... hayır, akşam ararım yaz", ", hayır, akşam ararım yaz"] {
+            assert_eq!(degisen(m).1, "akşam ararım", "{m}");
+        }
+    }
+
+    #[test]
+    fn metindeki_yer_adi_reddedilen_kisi_sanilmaz() {
+        assert_eq!(degisen("hayır, Ankara'ya değil İzmir'e gidiyorum yaz").1, "Ankara'ya değil İzmir'e gidiyorum");
+        assert_eq!(degisen("hayır, Zeynep'e değil Mehmet'e yaz").0, "Mehmet");
     }
 
     #[test]

@@ -250,8 +250,9 @@ fn coz(arg: &str) -> Result<(Kosul, Eylem), String> {
 /// `/` yazilmadan da beklemeye cevrilebilecek kadar acik mi: bilinen kosul, baglac ve eylem.
 pub fn net_mi(metin: &str) -> bool {
     let f = fold(metin);
-    // "hata çıkınca", "sonuçlar çıkınca": cikan sey program degildir.
-    if f.contains(" cikinca") && !f.split_whitespace().any(|k| k.starts_with("program") || k.starts_with("uygulama") || k.contains(".exe")) {
+    // "hata çıkınca", "ekran kapanınca": cikan ya da kapanan sey program degildir.
+    let donanim = f.split_whitespace().next().is_some_and(|k| ["ekran", "monitor", "kapak", "kapag", "isik"].iter().any(|d| k.starts_with(d)));
+    if (donanim || f.contains(" cikinca")) && !f.split_whitespace().any(|k| k.starts_with("program") || k.starts_with("uygulama") || k.contains(".exe")) {
         return false;
     }
     f.split_whitespace().any(|k| [BITIS, KAPANIS, INIS, DUSUS, OLUSUM].iter().any(|t| t.contains(&k))) && coz(metin).is_ok()
@@ -2029,6 +2030,7 @@ mod testler {
     fn net_cumlede_dusus_ve_olusum() {
         assert!(net_mi("işlemci düşünce uyut"));
         assert!(!net_mi("bunu düşününce üzülüyorum") && !net_mi("ahmet gelince haber ver"));
+        assert!(!net_mi("ekran kapanınca uyut") && !net_mi("kapak kapanınca kapat") && net_mi("blender kapanınca uyut"));
     }
 
     #[test]

@@ -228,6 +228,13 @@ impl Default for UiConfig {
     }
 }
 
+/// Bir olayin islenmesi cokerse sonraki olaylar (devam et, komut, cikis) susmasin.
+fn olay_ver(on_event: &(dyn Fn(UiEvent) + Send + Sync), e: UiEvent) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_event(e))).is_err() {
+        eprintln!("arayuz olayi islenirken hata olustu");
+    }
+}
+
 /// Arayuz parcacigindan disariya bilgi.
 #[cfg(windows)]
 #[derive(Debug, Default)]
@@ -296,7 +303,7 @@ impl Ui {
         let fail = |e: std::io::Error| Error::Os(e.to_string());
         std::thread::Builder::new()
             .name("arayuz-olay".into())
-            .spawn(move || inbox.iter().for_each(on_event))
+            .spawn(move || inbox.iter().for_each(|e| olay_ver(&on_event, e)))
             .map_err(fail)?;
         let report = Arc::new(Mutex::new(Report::default()));
         let (ready, started) = mpsc::sync_channel(1);
@@ -494,6 +501,22 @@ mod tests {
         assert_eq!(Status::Working.seen(GuardState::Paused), Status::Paused);
         assert_eq!(Status::Stopped.seen(GuardState::Ready), Status::Ready);
         assert_eq!(Status::Listening.seen(GuardState::Ready), Status::Listening);
+    }
+    #[test]
+    fn cokme_sonraki_olayi_susturmaz() {
+        let gelen = std::sync::Mutex::new(Vec::new());
+        let on = |e: UiEvent| {
+            if e == UiEvent::OpenSettings {
+                panic!("deneme");
+            }
+            gelen.lock().unwrap().push(e);
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| [UiEvent::Stop, UiEvent::OpenSettings, UiEvent::Quit].into_iter().for_each(|e| {
+                olay_ver(&on, e)
+            }));
+        });
+        assert_eq!(*gelen.lock().unwrap(), [UiEvent::Stop, UiEvent::Quit]);
     }
     #[test]
     fn ui_paylasilabilir() {

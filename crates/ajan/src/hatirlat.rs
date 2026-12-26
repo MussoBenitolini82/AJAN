@@ -3,6 +3,7 @@
 //! çözer, etkin kayıtları `%LOCALAPPDATA%\Ajan\hatirlaticilar.json` dosyasında saklar
 //! ve arka plan iş parçacığıyla zamanı gelenleri bildirir.
 
+use guvenlik::fold;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +18,8 @@ const KULLANIM_ORNEK: &str =
     "Örnekler: `/hatirlat 25 dk mola`, `/hatirlat 10 sn test`, `/hatirlat 2 saat toplantı`, `/hatirlat 18:30 ders`";
 
 static DOSYA_KILIDI: Mutex<()> = Mutex::new(());
+/// Yeni kayit bostaki uzun uykuyu keser; "5 sn" gecikmesin.
+static YENI: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Hatirlatma {
@@ -67,7 +70,7 @@ impl Hatirlatici {
                     }
                     let dilim_sayisi = if etkin_var { aktif_dilim } else { bosta_dilim };
                     for _ in 0..dilim_sayisi {
-                        if dur_is.load(Ordering::Relaxed) {
+                        if dur_is.load(Ordering::Relaxed) || YENI.swap(false, Ordering::Relaxed) {
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(UYKU_DILIMI_MS));
@@ -138,7 +141,7 @@ fn yerel_saat_simdi() -> (u32, u32, u32) {
 }
 
 #[cfg(not(windows))]
-fn yerel_saat_simdi() -> (u32, u32, u32) {
+pub(crate) fn yerel_saat_simdi() -> (u32, u32, u32) {
     let simdi = simdi_unix() as i64;
     #[repr(C)]
     #[allow(dead_code)]
@@ -181,7 +184,7 @@ fn yerel_saat_simdi() -> (u32, u32, u32) {
 }
 
 fn birim_saniye(birim: &str) -> Option<u64> {
-    match birim.to_lowercase().as_str() {
+    match fold(birim).as_str() {
         "sn" | "saniye" | "s" => Some(1),
         "dk" | "dakika" | "d" => Some(60),
         "saat" | "sa" | "h" => Some(3600),
@@ -309,6 +312,7 @@ fn ekle_yola(yol: &Path, tetik_unix: u64, mesaj: &str) -> Result<Hatirlatma, Str
     liste.push(kayit.clone());
     sirala(&mut liste);
     kaydet_kilitsiz(yol, &liste)?;
+    YENI.store(true, Ordering::Relaxed);
     Ok(kayit)
 }
 
@@ -424,17 +428,8 @@ fn kalan_metni(tetik_unix: u64, simdi: u64) -> String {
 
 fn oneki_soy(arg: &str) -> &str {
     let t = arg.trim();
-    for onek in ["/hatirlat", "/hatırlat"] {
-        if t.eq_ignore_ascii_case(onek) {
-            return "";
-        }
-        if let Some(rest) = t.strip_prefix(onek) {
-            if rest.starts_with(char::is_whitespace) {
-                return rest.trim();
-            }
-        }
-    }
-    t
+    let (ilk, kalan) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+    if fold(ilk) == "/hatirlat" { kalan.trim() } else { t }
 }
 
 /// `/hatirlat` komutunu işler:
@@ -456,7 +451,8 @@ fn komut_isle_yolla(
     yerel_saat: (u32, u32, u32),
 ) -> String {
     let t = oneki_soy(arg);
-    if t.is_empty() || t.eq_ignore_ascii_case("listele") || t.eq_ignore_ascii_case("liste") {
+    let sade = fold(t);
+    if matches!(sade.as_str(), "" | "listele" | "liste") {
         let liste = listele_yoldan(yol);
         if liste.is_empty() {
             return format!("Etkin hatırlatıcı yok. {KULLANIM_ORNEK}");
@@ -473,7 +469,7 @@ fn komut_isle_yolla(
         return s.trim_end().to_string();
     }
 
-    if t.eq_ignore_ascii_case("temizle") {
+    if sade == "temizle" {
         return match temizle_yoldan(yol) {
             Ok(0) => "Silinecek etkin hatırlatıcı yok.".into(),
             Ok(n) => format!("{n} hatırlatıcı temizlendi."),
@@ -484,7 +480,7 @@ fn komut_isle_yolla(
     let (ilk, kalan) = t
         .split_once(char::is_whitespace)
         .map_or((t, ""), |(a, b)| (a, b.trim()));
-    if ilk.eq_ignore_ascii_case("sil") || ilk.eq_ignore_ascii_case("iptal") {
+    if matches!(fold(ilk).as_str(), "sil" | "iptal") {
         let id_s = kalan.trim_start_matches('#');
         let Ok(id) = id_s.parse::<u64>() else {
             return "Örnek: `/hatirlat sil 1`".into();
@@ -674,6 +670,14 @@ mod tests {
         let _ = komut_isle_yolla(&yol, "10 sn test", simdi, saat);
         let temiz = komut_isle_yolla(&yol, "temizle", simdi, saat);
         assert!(temiz.contains("1 hatırlatıcı temizlendi"));
+
+        for (komut, beklenen) in [
+            ("/HATIRLAT 10 SANİYE test", "#1"), ("/Hatırlat 5 DAKİKA mola", "#2"), ("LİSTELE", "mola"), ("SİL 1", "iptal edildi"),
+            ("İPTAL #2", "iptal edildi"), ("TEMİZLE", "Silinecek etkin"), ("/hatirlatma 5 dk", "Geçersiz süre"),
+        ] {
+            let y = komut_isle_yolla(&yol, komut, simdi, saat);
+            assert!(y.contains(beklenen), "{komut}: {y}");
+        }
 
         let _ = std::fs::remove_file(&yol);
     }

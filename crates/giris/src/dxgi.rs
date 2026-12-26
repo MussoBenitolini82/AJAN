@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
     D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED,
     DXGI_SAMPLE_DESC,
@@ -29,6 +30,10 @@ struct OutputDup {
     w: u32,
     h: u32,
     has_frame: bool,
+    /// Ilk kare beklendi ama gelmedi: durgun ekranda her cagri yeniden beklemesin.
+    beklendi: bool,
+    /// Son kare alinirken ondeki pencere.
+    on: isize,
 }
 
 #[derive(Default)]
@@ -128,6 +133,8 @@ fn create_output_dup(monitor: Rect) -> Option<OutputDup> {
                     w: 0,
                     h: 0,
                     has_frame: false,
+                    beklendi: false,
+                    on: 0,
                 });
             }
         }
@@ -166,7 +173,9 @@ where
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
 
-        let acquired = if !entry.has_frame {
+        let on = GetForegroundWindow().0 as isize;
+        let acquired = if !entry.has_frame && !entry.beklendi {
+            entry.beklendi = true;
             let mut res = Err(windows::core::Error::from_hresult(DXGI_ERROR_WAIT_TIMEOUT));
             for _ in 0..2 {
                 resource = None;
@@ -180,10 +189,18 @@ where
             }
             res
         } else {
-            entry.dupl.AcquireNextFrame(0, &mut info, &mut resource)
+            // Pencere yeni one geldiyse eldeki kare oncekini gosteriyor olabilir: cizilmesine pay ver.
+            let pay = if entry.has_frame && entry.on != on { 34 } else { 0 };
+            entry.dupl.AcquireNextFrame(pay, &mut info, &mut resource)
         };
 
+        entry.on = on;
         match acquired {
+            // Yalniz imlec degisti; ilk karede yuzey henuz bostur (siyah).
+            Ok(()) if info.LastPresentTime == 0 => {
+                drop(FrameGuard(&entry.dupl));
+                if entry.has_frame { Outcome::Ready } else { Outcome::KeepWait }
+            }
             Ok(()) => {
                 let frame_guard = FrameGuard(&entry.dupl);
                 let Some(res) = resource else {

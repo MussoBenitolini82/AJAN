@@ -103,6 +103,10 @@ pub fn tekrar(istek: &str) -> Tekrar {
         if !kez {
             continue;
         }
+        // "iki kez daha önce gönderdiğim": gecmisi anlatir.
+        if t.get(i + 1).is_some_and(|x| x == "daha") && t.get(i + 2).is_some_and(|x| x == "once") {
+            continue;
+        }
         if t.get(i + 1).is_some_and(|x| FIIL.iter().any(|f| x.starts_with(f))) {
             return Tekrar::Evet;
         }
@@ -179,7 +183,7 @@ mod tests {
             assert_eq!(tekrar(m), Tekrar::Evet, "{m}");
         }
         assert_eq!(tekrar("selamı iki kez ahmete gönder"), Tekrar::Belki);
-        for m in ["ahmete selam gönder", "tekrar gönder", "bir kez gönder", "ahmete \"iki kez gönder\" yaz", "ahmete şunu yaz: üç kez gönder", "1 kez bas"] {
+        for m in ["iki kez daha önce gönderdiğim mesajı bul", "ahmete selam gönder", "tekrar gönder", "bir kez gönder", "ahmete \"iki kez gönder\" yaz", "ahmete şunu yaz: üç kez gönder", "1 kez bas"] {
             assert_eq!(tekrar(m), Tekrar::Hayir, "{m}");
         }
     }

@@ -441,6 +441,8 @@ impl Baglam {
                 return Err(x);
             }
         }
+        // Arama sureyi kisa birakir; yavas uygulamada deger ve parola sorusu bosuna dusmesin.
+        self.sure(son.saturating_duration_since(Instant::now()));
         let Some((d, e)) = aday else { return Err(Error::Stale("oge artik ekranda yok".into())) };
         if !ayni_oge(o, &d) {
             return Err(Error::Stale("ogenin adi veya turu degismis".into()));
@@ -494,6 +496,7 @@ impl Baglam {
         basla: impl Fn() -> Result<()>,
     ) -> Result<()> {
         let (canli, e) = self.bul(o, k, Instant::now() + EYLEM.mul_f32(0.8))?;
+        self.sure(EYLEM);
         if !canli.enabled {
             return Err(Error::Blocked("oge devre disi".into()));
         }
@@ -851,6 +854,7 @@ impl Elements for UiaElements {
         self.havuz.calistir(TEK_OGE, move |b, _| {
             b.sure(TEK_OGE);
             let (_, e) = b.bul(&o, k, Instant::now() + TEK_OGE.mul_f32(0.9))?;
+            b.sure(TEK_OGE);
             let d = dugum(&e, None);
             if d.parola || unsafe { e.CurrentIsPassword() }.map_or(true, |p| p.as_bool()) {
                 return Ok(None);

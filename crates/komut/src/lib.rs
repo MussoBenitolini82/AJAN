@@ -1301,7 +1301,8 @@ fn parse_scroll(tokens: &[Token]) -> Option<Vec<Action>> {
                 magnitude = Some(DEFAULT_SCROLL_BIG);
             }
             "once" => {
-                if count.is_some() {
+                // Turkce "önce" de boyle duzlesir.
+                if count.is_some() || !words.iter().any(|w| matches!(*w, "up" | "down" | "left" | "right" | "scroll")) {
                     return None;
                 }
                 count = Some(1);
@@ -1345,6 +1346,12 @@ fn parse_scroll(tokens: &[Token]) -> Option<Vec<Action>> {
 
     // If "sayfayı" is used, require an explicit verb.
     if has_sayfayi && !has_verb {
+        return None;
+    }
+
+    // "2 çık", "5 in", "a bit in": kaydirma oldugu belli degil.
+    let ingilizce = words.iter().any(|w| matches!(*w, "a" | "bit" | "little" | "lot" | "way" | "far" | "much" | "slightly"));
+    if implied_only_in_or_cik && (ingilizce || count.is_some() && !has_times) {
         return None;
     }
 
@@ -1422,7 +1429,7 @@ fn parse_click_number(norm: &str) -> Option<u32> {
 fn parse_click_element(tokens: &[Token]) -> Option<Action> {
     let words = norm_slice(tokens);
     // "click on": buradaki "on" Turkce 10 degildir.
-    if words.contains(&"click") && words.last() == Some(&"on") {
+    if words.iter().any(|w| w.contains("click")) && words.last() == Some(&"on") {
         return None;
     }
     let make = |no: u32, button: Button, count: u8| Action::ClickElement { no, button, count };
@@ -2083,6 +2090,21 @@ fn is_domain_host(host: &str) -> bool {
             | "toml"
             | "ini"
             | "cfg"
+            | "sldprt"
+            | "sldasm"
+            | "slddrw"
+            | "stl"
+            | "step"
+            | "dwg"
+            | "dxf"
+            | "webm"
+            | "flac"
+            | "epub"
+            | "cpp"
+            | "tar"
+            | "apk"
+            | "vbs"
+            | "db"
     );
     !is_common_file_ext || labels[0].eq_ignore_ascii_case("www")
 }
@@ -2282,6 +2304,13 @@ mod tests {
                 at: None
             }])
         );
+        assert_eq!(
+            p.parse("scroll down once", 350),
+            Parsed::Actions(vec![Action::Scroll { dx: 0, dy: 5, at: None }])
+        );
+        for m in ["önce çık", "önce aşağı", "2 çık", "5 in", "a bit in", "right-click on", "doubleclick on", "parca.sldprt aç", "cizim.dwg aç"] {
+            assert_eq!(p.parse(m, 360), Parsed::NotInstant, "{m}");
+        }
         assert_eq!(
             p.parse("sağa kaydır", 400),
             Parsed::Actions(vec![Action::Scroll {

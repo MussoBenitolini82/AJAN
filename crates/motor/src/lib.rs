@@ -237,8 +237,10 @@ impl Engine {
             Mode::Guide => return Err(Error::Blocked("Göster modunda terminal komutu çalıştırılmaz.".into())),
             Mode::Background | Mode::Drive => {}
         }
-        if needs_confirm {
-            let req = ConfirmRequest { title: title.into(), detail: detail.into(), needs_click: true, siradan };
+        // Tek uygulamaya baglanmis Ajan'da komut o sinirin disina cikar: salt okuyan bile sorulur.
+        let tek = self.cfg.only_app.is_some();
+        if needs_confirm || tek {
+            let req = ConfirmRequest { title: title.into(), detail: detail.into(), needs_click: true, siradan: siradan && !tek };
             self.ask(req, cancel)?;
         }
         // Onay beklerken kip degistiyse izin eski kip icindi.

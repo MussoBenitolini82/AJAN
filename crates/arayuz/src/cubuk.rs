@@ -2,7 +2,7 @@
 use crate::cizim::*;
 use crate::gecmis::History;
 use crate::metin::{visible, wide};
-use crate::onay::real_click;
+use crate::onay::{real_click, recent};
 use crate::pencere::*;
 use crate::tepsi::{self, Item};
 use crate::yerlesim::*;
@@ -11,11 +11,12 @@ use ortak::{Mode, Rect, Result};
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
-use windows::core::{w, Interface, PCWSTR};
+use windows::core::{w, Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -428,7 +429,8 @@ impl Bar {
             .get()
             .and_then(window_title_short)
             .unwrap_or_default();
-        let chips: serde_json::Value = serde_json::from_str(&crate::cipler::cipler_json(&active_app))
+        let program = self.prev.get().and_then(program_adi).unwrap_or_default();
+        let chips: serde_json::Value = serde_json::from_str(&crate::cipler::cipler_json(cip_adi(&program, &active_app)))
             .unwrap_or_else(|_| serde_json::json!([]));
         let payload = serde_json::json!({
             "status": status,
@@ -475,16 +477,10 @@ impl Bar {
         let Some(ref web) = *self.web.borrow() else { return };
         let path = std::env::var_os("LOCALAPPDATA")
             .map(|d| std::path::PathBuf::from(d).join("Ajan").join("gecmis.jsonl"));
-        let mut items: Vec<serde_json::Value> = path
+        let items: Vec<serde_json::Value> = path
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|s| {
-                s.lines()
-                    .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-                    .collect()
-            })
+            .map(|s| s.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(20).collect())
             .unwrap_or_default();
-        items.reverse();
-        items.truncate(20);
         let val = serde_json::Value::Array(items);
         let _ = web.view.evaluate_script(&format!("window.ajanHistory && window.ajanHistory({val});"));
     }
@@ -506,7 +502,7 @@ impl Bar {
         let Some(ref web) = *self.web.borrow() else { return };
         if web.suspended.get() {
             // Gecici durum yazilari sonradan anlamsizdir.
-            if !text.is_empty() && !text.trim_end().ends_with('…') {
+            if !text.is_empty() && (is_final || !text.trim_end().ends_with('…')) {
                 let mut b = self.birikmis.borrow_mut();
                 if b.len() >= BIRIKEN {
                     b.remove(0);
@@ -528,9 +524,14 @@ impl Bar {
 
     fn send_settings_to_web(&self) {
         let Some(ref web) = *self.web.borrow() else { return };
-        let mut obj = Self::settings_path()
-            .and_then(|p| crate::dosya::ayar_oku(&p).ok())
-            .unwrap_or_default();
+        // Okunamayan dosya yerine varsayilanlar gosterilirse "Kaydet" secimleri onlarla ezerdi.
+        let mut obj = match Self::settings_path().map_or_else(|| Ok(Default::default()), |p| crate::dosya::ayar_oku(&p)) {
+            Ok(o) => o,
+            Err(e) => {
+                self.push_web_say(&format!("Ayarlar açılamadı: {e}."), true);
+                return;
+            }
+        };
         obj.entry("saglayici").or_insert_with(|| serde_json::json!("claude"));
         obj.entry("claude_hizli").or_insert_with(|| serde_json::json!("claude-sonnet-5-6"));
         obj.entry("claude_guclu").or_insert_with(|| serde_json::json!("claude-opus-5-6"));
@@ -542,12 +543,16 @@ impl Bar {
         obj.entry("gorunum").or_insert_with(|| serde_json::json!("ada"));
         obj.entry("ada_hap").or_insert_with(|| serde_json::json!(false));
         obj.entry("cam_kenar").or_insert_with(|| serde_json::json!(true));
-        let val = serde_json::Value::Object(obj);
+        let val = serde_json::Value::Object(crate::dosya::sayfaya(obj));
         let _ = web.view.evaluate_script(&format!("window.ajanSettings && window.ajanSettings({val});"));
     }
 
     fn save_settings_from_web(&self, app: &App, patch: &serde_json::Map<String, serde_json::Value>) {
         let Some(path) = Self::settings_path() else { return };
+        if crate::dosya::sormayi_kapatir(&path, patch) && !recent(app.physical.last(), std::time::Instant::now()) {
+            self.push_web_say("Sormadan çalışmayı yalnız sen açabilirsin: Kaydet'e kendin bas.", true);
+            return;
+        }
         match crate::dosya::ayar_kaydet(&path, patch) {
             Ok(()) => {
                 self.push_web_say("Ayarlar kaydedildi (sonraki komutta geçerli).", true);
@@ -569,11 +574,7 @@ impl Bar {
                 msgs.push(m);
             }
         }
-        let recent_physical = || {
-            app.physical
-                .last()
-                .is_some_and(|p| p.at.elapsed() <= std::time::Duration::from_millis(600))
-        };
+        let recent_physical = || recent(app.physical.last(), std::time::Instant::now());
         for raw in msgs {
             let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { continue };
             match v["type"].as_str().unwrap_or_default() {
@@ -668,9 +669,7 @@ impl Bar {
     /// tutma suruyorsa true.
     pub(crate) fn mic_yokla(&self, app: &App) -> bool {
         let Some(bas) = self.mic_web.get() else { return false };
-        // Tuslari yer degistirmis farede sol tus fiziksel sag tustur.
-        let basili = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0);
-        if basili || bas.elapsed() < std::time::Duration::from_millis(100) {
+        if fare_basili() || bas.elapsed() < std::time::Duration::from_millis(100) {
             return true;
         }
         self.mic_web.set(None);
@@ -803,13 +802,16 @@ impl Bar {
             }
         }
         self.resume_web();
+        if focus && !app.cfg.offscreen {
+            // Sayfa kullanicinin simdi geldigi uygulamanin onerilerini gostersin.
+            self.prev.set(other_foreground().or(self.prev.get()));
+        }
         self.sync_web(app);
         for (m, son) in self.birikmis.take() {
             self.push_web_say(&m, son);
         }
         self.update_ambient(true);
         if focus && !app.cfg.offscreen {
-            self.prev.set(other_foreground().or(self.prev.get()));
             unsafe {
                 let _ = SetForegroundWindow(self.hwnd);
             }
@@ -1227,10 +1229,10 @@ fn sample_behind_rect(r: Rect) -> Option<(u8, u8, u8, u8)> {
         }
         // Pencerenin dis kenarindan 6 px uzaktan ornekler (kendi penceremizle karismaz).
         let pts = [
-            (r.x + r.w / 6, (r.y - 6).max(0)),
-            (r.x + r.w / 2, (r.y - 6).max(0)),
-            (r.x + r.w * 5 / 6, (r.y - 6).max(0)),
-            ((r.x - 6).max(0), r.y + r.h / 2),
+            (r.x + r.w / 6, r.y - 6),
+            (r.x + r.w / 2, r.y - 6),
+            (r.x + r.w * 5 / 6, r.y - 6),
+            (r.x - 6, r.y + r.h / 2),
             (r.x + r.w + 6, r.y + r.h / 2),
             (r.x + r.w / 4, r.y + r.h + 6),
             (r.x + r.w * 3 / 4, r.y + r.h + 6),
@@ -1253,6 +1255,25 @@ fn sample_behind_rect(r: Rect) -> Option<(u8, u8, u8, u8)> {
         let luma = ((299u32 * r as u32 + 587u32 * g as u32 + 114u32 * b as u32) / 1000) as u8;
         Some((r, g, b, luma))
     }
+}
+
+/// Oneriler programin adina gore secilir; taninmiyorsa (ornegin magaza uygulamasi) basliga bakilir.
+fn cip_adi<'a>(program: &'a str, baslik: &'a str) -> &'a str {
+    use crate::cipler::cipler_icin;
+    if cipler_icin(program) == cipler_icin("") { baslik } else { program }
+}
+/// Pencerenin programi, uzantisiz: "SLDWORKS", "chrome".
+fn program_adi(hwnd: HWND) -> Option<String> {
+    let (mut pid, mut b, mut n) = (0, [0u16; 1024], 1024u32);
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let r = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
+        let _ = CloseHandle(p);
+        r.ok()?;
+    }
+    let yol = String::from_utf16_lossy(&b[..n as usize]);
+    std::path::Path::new(&yol).file_stem().map(|a| a.to_string_lossy().into_owned())
 }
 
 fn window_title_short(hwnd: HWND) -> Option<String> {
@@ -1293,6 +1314,16 @@ fn read_clipboard_text() -> Option<String> {
 mod tests {
     use super::*;
     #[test]
+    fn oneriler_programa_gore() {
+        use crate::cipler::cipler_icin;
+        // "SOLIDWORKS 2024 - [Parca1.SLDPRT]" basligindan yalniz belge adi kalir.
+        assert_eq!(cipler_icin(cip_adi("SLDWORKS", "[Parca1.SLDPRT]")), cipler_icin("solidworks"));
+        assert_eq!(cipler_icin(cip_adi("ApplicationFrameHost", "WhatsApp")), cipler_icin("whatsapp"));
+        let app = crate::canli::local_app();
+        let ad = program_adi(app.hub.get()).unwrap();
+        assert!(ad.starts_with("arayuz"), "{ad}");
+    }
+    #[test]
     fn sozcuk_silme() {
         let s: Vec<u16> = "merhaba güzel  dünya".encode_utf16().collect();
         assert_eq!(word_start(&s, s.len()), 15);
@@ -1330,6 +1361,13 @@ for (const m of saldiri) {
 }
 const yol = /data-path="([^"]*)"/.exec(renderMd("aç: `C:\\O'Brien & co\\a.txt`"))[1];
 if (yol !== "C:\\O&#39;Brien &amp; co\\a.txt") { console.log("yol: " + yol); process.exit(1); }
+// Kod ve yol icindeki `*` bicim sayilmaz, satir asan yol etiketi bolmez, `*` maddeleri egik yaziya donmez.
+for (const [m, b] of [
+  ["`a*b*c`", "<code>a*b*c</code>"], ["2 * 3 * 4", "2 * 3 * 4"], ["**kalın `x*y`**", "<strong>kalın <code>x*y</code></strong>"],
+  ["* bir\n* iki", "<ul><li>bir</li><li>iki</li></ul>"], ["*eğik* ve **kalın**", "<em>eğik</em> ve <strong>kalın</strong>"],
+]) if (renderMd(m) !== b) { console.log(m + " => " + renderMd(m)); process.exit(1); }
+const bolunen = renderMd("`C:\\a\n- b`");
+if (/data-path="[^"]*</.test(bolunen)) { console.log(bolunen); process.exit(1); }
 "#;
         let betik = format!("function renderMd{islev}\n}}\n{dene}");
         let Ok(o) = std::process::Command::new("node").args(["-e", &betik]).output() else { return };
@@ -1438,6 +1476,37 @@ E(sa() && balon() && el("miniBubbleTxt").textContent.startsWith("Ses ayarı 3/25
 window.ajanSay("Sesine göre ayarlar deneniyor… 2/9", false); E(!sa(), "olcumde dugme yok");
 window.ajanSay("Ses ayarı 4/25 · Şunu oku: “Line aracını seç.”", false); E(sa(), "siradaki cumle");
 window.ajanSay("Ses ayarı 4/25 · alıntı", true); E(!sa(), "yanitta dugme yok");
+
+// Kucuk balondaki dosya baglantisi dosyayi acar.
+gonderilen();
+el("miniBubble").dinle.click({ target: { closest: () => ({ dataset: { path: "C:\\a.txt" } }) } });
+E(giden.length === 1 && giden[0].type === "open_file" && giden[0].path === "C:\\a.txt", "balondaki dosya");
+
+// Surukleme fiziksel piksel gonderir, kesir birikir; birakma disarida kaldiysa surmez.
+window.devicePixelRatio = 1.5; gonderilen();
+const hedef = { closest: () => null };
+el("miniBar").dinle.mousedown({ button: 0, target: hedef, screenX: 100, screenY: 50 });
+for (const x of [101, 102, 103, 104]) olaylar.mousemove({ buttons: 1, screenX: x, screenY: 50 });
+E(giden.reduce((t, g) => t + g.dx, 0) === 6 && giden.every((g) => Number.isInteger(g.dx)), "surukleme " + JSON.stringify(giden));
+gonderilen(); olaylar.mousemove({ buttons: 0, screenX: 300, screenY: 50 });
+E(gonderilen().join() === "move_end", "birakilmis surukleme");
+
+// Buyuk harfli ve Turkce yazilan sayfa komutlari modele gitmez.
+const yaz = (m) => { gonderilen(); el("cmd").value = m; el("cmd").dinle.keydown({ key: "Enter", preventDefault() {} }); return gonderilen(); };
+E(!yaz("/TEMİZLE").includes("command"), "TEMİZLE");
+window.ajanState({ dark: true });
+E(yaz("/tema açık").includes("toggle_theme"), "tema açık");
+E(yaz("/GÖSTER").join() === "mode", "GÖSTER");
+
+// Ayarlar gelmeden kaydedilmez; listede olmayan saglayici kaybolmaz.
+gonderilen(); el("btnSettings").dinle.click(); el("btnSettingsSave").dinle.click();
+E(!gonderilen().includes("save_settings"), "okunmamis ayar kaydedilmez");
+var Option = class { constructor(t, v) { this.value = v; } };
+for (const i of ["sProvider", "sFast", "sStrong"]) { el(i).options = []; el(i).add = (o) => el(i).options.push(o); }
+el("btnSettings").dinle.click(); window.ajanSettings({ saglayici: "openai" });
+E(el("sProvider").options.some((o) => o.value === "openai"), "bilinmeyen saglayici");
+gonderilen(); el("btnSettingsSave").dinle.click();
+E(giden.some((g) => g.type === "save_settings" && g.data.saglayici === "openai"), "kaydet");
 
 // Ipuclari dugmenin yaptigini soyler.
 E(el("btnMic").title.startsWith("Konuş"), "konus ipucu");

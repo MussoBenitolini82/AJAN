@@ -366,12 +366,23 @@ fn validate(a: &Action) -> Result<()> {
 
 /// Secili uygulamadan cikaran sistem kisayollari.
 fn leaves_app(combo: &str) -> bool {
-    let low = combo.to_lowercase();
-    let k: Vec<&str> = low.split('+').map(str::trim).collect();
+    let low = crate::fren::tus_adi(combo);
+    let k: Vec<&str> = low.split('+').collect();
     let has = |names: &[&str]| k.iter().any(|p| names.contains(p));
     has(&["win", "lwin", "rwin", "windows", "super", "meta", "cmd"])
         || (has(&["alt", "lalt", "ralt", "menu"]) && has(&["tab", "esc", "escape"]))
         || (has(&["ctrl", "control", "lctrl", "rctrl"]) && has(&["esc", "escape"]))
+}
+
+#[cfg(test)]
+#[test]
+fn uygulamadan_cikaran_tuslar_turkce_adla_da_taninir() {
+    for k in ["alt+tab", "alt+sekme", "option+tab", "kontrol+kaçış", "ctrl+esc", "WİN+r", "w_in+s", "lwin"] {
+        assert!(leaves_app(k), "{k}");
+    }
+    for k in ["ctrl+s", "sekme", "alt+left", "kaçış"] {
+        assert!(!leaves_app(k), "{k}");
+    }
 }
 
 fn role_tr(role: &str) -> &'static str {

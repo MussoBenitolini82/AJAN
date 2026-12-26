@@ -36,6 +36,26 @@ fn net_mesaj_cumleleri_cozulur() {
 }
 
 #[test]
+fn iki_yonelmeli_ad_ve_dikte_sonu() {
+    // "merve yılmaz" mi, "merv" mi belli degil: yanlis kisiye bozuk metin gitmesin.
+    for m in ["WhatsApp'ta merve yılmaza selam yaz", "WhatsApp'ta fatma kayaya selam yaz", "WhatsApp'ta merhaba selam yaz"] {
+        assert_eq!(coz(m), None, "{m}");
+    }
+    for (m, metin) in [
+        ("WhatsApp'ta ahmete evde kaldım yaz", "evde kaldım"),
+        ("WhatsApp'ta ahmete gelme bugün yaz", "gelme bugün"),
+        ("WhatsApp'ta Ahmet'e şunu yaz: yarın beni ara lütfen", "yarın beni ara lütfen"),
+        ("WhatsApp'ta Ahmet'e şunu yaz: ne zaman ?", "ne zaman ?"),
+        ("WhatsApp'ta Ahmet'e yarın geliyorum yaz lütfen .", "yarın geliyorum"),
+    ] {
+        assert_eq!(coz(m).unwrap().metin, metin, "{m}");
+    }
+    assert_eq!(is_("WhatsApp'ta ayşe demire selam yaz").unwrap().0, Hedef::WhatsApp("ayşe demir".into()), "unlu uyumu ilk sozcugu ekli saydirmaz");
+    let b = coz("Not Defteri'ne şunu yazıp gönder: deneme").unwrap();
+    assert!(!b.gonder && b.metin == "deneme", "belgede gonderilecek yer yok");
+}
+
+#[test]
 fn uygulamaya_yazma_yalniz_yazar() {
     for (m, ad, metin, gonder) in [
         ("Not Defteri'ne şunu yaz: süt, ekmek", "Not Defteri", "süt, ekmek", false),
@@ -268,6 +288,36 @@ fn saatli_satir_ve_dugme_de_taninir() {
     let k = kur(Wa { kisiler: vec![("Ahmet 14:20 tamam görüşürüz", "button")], yanlis_acilir: Some("Ahmet"), ..Wa::default() });
     assert!(matches!(k.yap(M), Sonuc::Bitti(_)));
     assert_eq!(k.giden().len(), 1);
+}
+
+#[test]
+fn gun_adi_soyadsa_ad_kesilmez() {
+    assert_eq!(satir_adi("Ali Cuma 14:20 selam"), "ali cuma");
+    assert_eq!(satir_adi("Ali Cuma selam"), "ali");
+    assert_eq!(onizlemesiz("Ali Cuma 14:20 gizli"), "Ali Cuma");
+}
+
+#[test]
+fn mesaj_sonuclari_sohbet_sayilmaz() {
+    let mut w = World::new();
+    let oge = |no, rol: &str, ad: &str, y| {
+        let mut e = element(no, rol, ad, y, &[]);
+        e.rect = Rect { x: 10, y, w: 250, h: 40 };
+        e
+    };
+    w.elements = vec![
+        oge(1, "row", "Ahmet", 110),
+        oge(2, "text", "Mesajlar", 200),
+        oge(3, "row", "Ahmet", 250),
+        oge(4, "text", "Diğer kişiler", 500),
+        oge(5, "row", "🚀 Ahmet Kaya 14:20 selam", 550),
+    ];
+    let o = Observation {
+        id: 1, frame: None, view: None, elements: w.elements, window: None, unchanged: false, notes: vec![], timing: Default::default(),
+    };
+    let arama = Rect { x: 10, y: 60, w: 250, h: 30 };
+    assert_eq!(adaylar(&o, arama, "ahmet").iter().map(|e| e.no).collect::<Vec<_>>(), [1]);
+    assert_eq!(sohbet_adlari(&o, arama), ["Ahmet", "Diğer kişiler", "🚀 Ahmet Kaya"]);
 }
 
 #[test]
@@ -587,6 +637,11 @@ fn yarim_yazilan_metin_tamamlanir() {
     assert!(matches!(k.kaldigi_yerden(M, Asama::Yazildi), Sonuc::Bitti(m) if m.contains("gönderdim")));
     assert_eq!(k.giden(), [("Ahmet".to_string(), "yarın geliyorum".to_string())]);
     assert_eq!((k.say("yaz iyorum"), k.say("yaz yarın geliyorum")), (1, 0));
+    // Zengin metin kutusu degerin sonuna satir sonu ekler.
+    let k = kur(kisiler(&["Ahmet"]));
+    k.wa.lock().unwrap().taslak = "yarın gel\n";
+    k.kaldigi_yerden(M, Asama::Yazildi);
+    assert_eq!((k.say("yaz iyorum"), k.say("yaz yarın geliyorum")), (1, 0));
     // Kutudaki yazi bizim degilse dokunulmaz.
     for t in ["başka bir taslak", "yarın geliyorum ama"] {
         let k = kur(kisiler(&["Ahmet"]));
@@ -649,6 +704,10 @@ fn surdururken_dogrulanamayan_is_modele_yazilmadi_diye_gitmez() {
 #[test]
 fn belgeye_ikinci_kez_yazilmaz() {
     let k = defter("alışveriş süt");
+    assert!(matches!(k.kaldigi_yerden("Not Defteri'ne şunu yaz: süt", Asama::Yazildi), Sonuc::Bitti(m) if m.contains("zaten yazılı")));
+    let uzun: &'static str = Box::leak(format!("{}süt", "eski satır ".repeat(40)).into_boxed_str());
+    let k = defter(uzun);
+    k.fake.with(|w| w.tam_okunur = true);
     assert!(matches!(k.kaldigi_yerden("Not Defteri'ne şunu yaz: süt", Asama::Yazildi), Sonuc::Bitti(m) if m.contains("zaten yazılı")));
     let k = defter("s");
     assert!(matches!(k.kaldigi_yerden("Not Defteri'ne şunu yaz: süt", Asama::Yazildi), Sonuc::Teyit(_)));

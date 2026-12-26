@@ -270,7 +270,7 @@ fn try_dxgi_window_with<T>(
     let Some(Ok(out)) = dxgi::capture_region(m, part, |buf, stride| f(buf, stride, part, seen)) else {
         return Ok(None);
     };
-    if window_rects(same_window(w)?)?.1 != seen {
+    if window_rects(same_window(w)?)?.1 != seen || unsafe { GetForegroundWindow() } != hwnd {
         return Ok(None);
     }
     Ok(Some(out))

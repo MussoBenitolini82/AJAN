@@ -373,6 +373,10 @@ impl State {
     }
 
     fn tick(&mut self, down: impl Fn(u8) -> bool) {
+        // Kilit ekraninda birakilan Ctrl'nin birakisi kancaya gelmez.
+        if !down(VK_LCONTROL.0 as u8) {
+            self.log.0.sol_ctrl.store(false, Ordering::SeqCst);
+        }
         if self.entry.swap(false, Ordering::SeqCst) {
             let held = HOLDABLE.iter().map(|k| k.0 as u8).filter(|&vk| down(vk));
             self.logic.pause_held(held, self.now());

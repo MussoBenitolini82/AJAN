@@ -291,6 +291,10 @@ pub(crate) fn to_screen(hwnd: HWND, r: Rect) -> Rect {
 pub(crate) fn point(lp: LPARAM) -> (i32, i32) {
     (i32::from(lp.0 as i16), i32::from((lp.0 >> 16) as i16))
 }
+/// Tuslari yer degistirmis farede sol tus fiziksel sag tustur; ikisine de bakilir.
+pub(crate) fn fare_basili() -> bool {
+    [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0)
+}
 pub(crate) fn redraw(hwnd: HWND) {
     unsafe {
         let _ = InvalidateRect(hwnd, None, false);
@@ -591,8 +595,10 @@ impl App {
         };
         self.timer(T_SAG, (o == SagCtrlOlay::Bas).then_some(BEKLE_MS as u32 + 5));
         let esc = o == SagCtrlOlay::Esc && self.ada.get() && self.dinleme.get().is_some();
+        // Surekli dinlemede sag Ctrl'nin kendi baslattigi dinleme yoktur; Esc yine de suren sozu atar.
+        let atildi = istek == Istek::Vazgec && self.tutuldu.get();
         self.sag_yap(istek);
-        if esc && istek != Istek::Vazgec {
+        if esc && !atildi {
             self.emit(UiEvent::MicVazgec);
         }
         // Her tusta degil, yalniz kisayolu ilgilendirende.
@@ -1060,6 +1066,25 @@ pub(crate) fn run(p: Parts, ready: mpsc::SyncSender<Result<isize>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Sag Ctrl ile baslayan dinlemeyi Esc tam bir kez atar; surekli dinlemede de.
+    #[test]
+    fn esc_dinlemeyi_bir_kez_atar() {
+        for surekli in [true, false] {
+            let cfg = UiConfig { hotkey: None, place_file: None, tray: false, offscreen: true, ada: true, ..Default::default() };
+            let ((tx, rx), (events, gelen)) = (mpsc::channel(), mpsc::channel());
+            drop(tx);
+            let app = App::build(App::parts(StopToken::new(), PhysicalLog::default(), cfg, rx, events, Default::default())).unwrap();
+            app.chat_mode.set(surekli);
+            app.dinleme.set(Some((0, 0.0)));
+            let t = app.ms();
+            app.sag.borrow_mut().bas(t);
+            let i = app.sag.borrow_mut().zaman(t + BEKLE_MS);
+            app.sag_yap(i);
+            app.sag_olay(SagCtrlOlay::Esc);
+            let n = gelen.try_iter().filter(|e| *e == UiEvent::MicVazgec).count();
+            assert_eq!(n, 1, "surekli: {surekli}");
+        }
+    }
     #[test]
     fn imleci_kim_tasidi() {
         assert!(moved_by_agent(false, Origin::Injected, true));

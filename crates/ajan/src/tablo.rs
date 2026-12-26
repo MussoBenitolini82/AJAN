@@ -383,7 +383,7 @@ fn dosya_ayir(m: &str) -> (Option<&str>, &str) {
         return if uygun(d) { (Some(d), k) } else { (None, m) };
     }
     let kucuk = m.to_ascii_lowercase();
-    let Some(son) = UZANTI.iter().flat_map(|u| kucuk.match_indices(u).map(|(i, _)| i + u.len())).filter(|i| {
+    let Some(son) = UZANTI.iter().flat_map(|u| kucuk.match_indices(u).filter(|(i, _)| *i > 0).map(|(i, _)| i + u.len())).filter(|i| {
         !m[*i..].starts_with(|c: char| c.is_alphanumeric())
     }).min() else { return (None, m) };
     let d = &m[..son];
@@ -544,6 +544,7 @@ mod tests {
 
     #[test]
     fn cumleler() {
+        assert_eq!(cumle(".pdf dosyasını excel'e aktar"), None, "yalniz uzanti dosya degildir");
         for (m, k) in [
             ("ekrandaki tabloyu excel'e aktar", "/tablo"),
             ("Bu faturayı Excel’e aktarır mısın?", "/tablo"),

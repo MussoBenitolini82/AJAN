@@ -87,10 +87,22 @@ pub fn izin(komut: &str, istek: &str) -> Izin {
         "/bekle" | "/izle" => Izin::Dogrudan,
         // Adresi kullanici yazmadiysa baska yerden gelmistir.
         "/sayfa" | "/youtube" if f.is_empty() => Izin::Yok,
-        "/sayfa" | "/youtube" if istek.contains(arg) => Izin::Dogrudan,
+        "/sayfa" | "/youtube" if adres_istekte(arg, istek) => Izin::Dogrudan,
         "/sayfa" | "/youtube" | "/ders" | "/vram" | "/rutin" | "/ac" | "/panolar" => Izin::Onay,
         _ => Izin::Yok,
     }
+}
+
+/// Adres istekte tam olarak yaziyor mu? "not.com.tr" yazildiysa "not.com" o adres degildir.
+fn adres_istekte(adres: &str, istek: &str) -> bool {
+    istek.match_indices(adres).any(|(i, _)| {
+        let mut sonra = istek[i + adres.len()..].chars();
+        let bitti = match sonra.next() {
+            Some('.' | '!' | '?' | ':' | ';') => sonra.next().is_none_or(char::is_whitespace),
+            c => c.is_none_or(|c| c.is_whitespace() || "'’\"”),".contains(c)),
+        };
+        bitti && !istek[..i].ends_with(|c: char| c.is_alphanumeric() || "-_./?=&%#@:".contains(c))
+    })
 }
 
 /// Ders adi ya da kullanicinin kendi yazdigi yol.
@@ -214,7 +226,7 @@ pub fn komut(metin: &str) -> Option<String> {
     }
     let v = ayir(metin);
     let s: Vec<&str> = v.iter().map(|x| x.sade.as_str()).collect();
-    if let Some(k) = sabit(&s.join(" ")).or_else(|| canli_ekran(&s)) {
+    if let Some(k) = sabit(&s.join(" ").replace("ajan'in ", "ajanin ")).or_else(|| canli_ekran(&s)) {
         return Some(k.into());
     }
     hatirlat(&v, &s).or_else(|| bekle(&s)).or_else(|| crate::gozcu::cumle(metin)).or_else(|| kasa(&v, &s, metin)).or_else(|| ciz(&v, &s, metin)).or_else(|| ara(&v, &s)).or_else(|| duzenle(&v, &s)).or_else(|| gorsel(metin))
@@ -328,6 +340,12 @@ fn not_al(metin: &str) -> Option<String> {
     let icerik = kalan.trim();
     // "not al ve kaydet", "not al sonra kapat": icerik degil, ikinci is.
     let ilk_soz = fold(icerik.split_whitespace().next()?);
+    // "Not ekle butonuna tıkla" ekrandaki dugmedir.
+    let dugme = ["buton", "dugme", "tus", "simge", "ikon", "secene"].iter().any(|d| ilk_soz.starts_with(d));
+    let tikla = icerik.split_whitespace().next_back().is_some_and(|w| matches!(fold(w.trim_end_matches(['.', '!'])).as_str(), "tikla" | "bas" | "sec"));
+    if dugme && tikla {
+        return None;
+    }
     (!matches!(ilk_soz.as_str(), "ve" | "sonra" | "defteri" | "defterine")).then(|| format!("/not {icerik}"))
 }
 
@@ -423,9 +441,11 @@ fn ciz(v: &[Soz], s: &[&str], metin: &str) -> Option<String> {
     }
     const SEKIL: [&str; 13] =
         ["plaka", "silindir", "mil", "boru", "flans", "kutu", "blok", "delik", "parca", "disk", "pul", "braket", "levha"];
+    // "100 milyonluk grafik", "5000 parçalık tablo"
+    const DEGIL: [&str; 6] = ["mily", "milim", "milil", "milli", "parcali", "kutup"];
     let (son, bas) = s.split_last()?;
     let rakam = bas.iter().any(|x| x.contains(|c: char| c.is_ascii_digit()));
-    let sekil = bas.iter().any(|x| x.starts_with("solidworks") || SEKIL.iter().any(|k| x.starts_with(k)));
+    let sekil = bas.iter().any(|x| x.starts_with("solidworks") || SEKIL.iter().any(|k| x.starts_with(k)) && !DEGIL.iter().any(|k| x.starts_with(k)));
     let baska = bas.iter().any(|x| ["paint", "ekran", "kagit", "autocad", "fusion"].iter().any(|k| x.starts_with(k)));
     if !(*son == "ciz" && rakam && sekil && !baska) {
         return None;
@@ -539,6 +559,20 @@ mod tests {
     }
 
     #[test]
+    fn adres_tam_yazilmali() {
+        for (a, i, b) in [
+            ("https://ornek.com/a", "https://ornek.com/a sayfasını özetle", Izin::Dogrudan),
+            ("not.com", "not.com'u özetle", Izin::Dogrudan),
+            ("not.com", "şunu özetle: not.com.", Izin::Dogrudan),
+            ("not.com", "not.com.tr sitesini özetle", Izin::Onay),
+            ("not.com", "https://banka-not.com özetle", Izin::Onay),
+            ("not.com", "not.com/gizli özetle", Izin::Onay),
+        ] {
+            assert!(izin(&format!("/sayfa {a}"), i) == b, "{a} / {i}");
+        }
+    }
+
+    #[test]
     fn net_cumleler_komuta_cevrilir() {
         for (m, k) in [
             ("Bugün ne var?", "/sabah"),
@@ -583,6 +617,10 @@ mod tests {
             ("bilgisayarım neden yavaş?", "/bakim"),
             ("ajan ayarlarını aç", "/ayarlar"),
             ("Ajan tarayıcısını aç", "/tarayici"),
+            ("Ajan'ın tarayıcısını aç", "/tarayici"),
+            ("Ajan'ın ayarlarını aç", "/ayarlar"),
+            ("not ekle düğme rengi mavi olsun", "/not düğme rengi mavi olsun"),
+            ("20 çapında 100 boyunda mil çiz", "/ciz 20 çapında 100 boyunda mil"),
             ("ajanın tarayıcısını açar mısın?", "/tarayici"),
             ("Ajan tarayıcısını kapat", "/tarayici kapat"),
             ("geçmişi göster", "/gecmis"),
@@ -618,7 +656,8 @@ mod tests {
             "paint'te 2 kutu çiz", "kedi çiz", "google'da lineer özet dosyasını ara", "bu dosyayı bul", "kargom ne zaman gelecek", "sınav",
             "ayarları aç", "Windows ayarlarını aç", "chrome geçmişini aç", "tarayıcı geçmişini aç", "belgeyi düzenle", "resmi düzenle",
             "bu metni düzenle", "windows'u koyu temaya geçir", "resmi jpg yap", "bu resim.png'yi jpg yap", "a.png'yi sil", "paint'i küçült",
-            "masaüstünü göster", "belgeler klasörünü aç",
+            "masaüstünü göster", "belgeler klasörünü aç", "not ekle butonuna tıkla", "Not ekle düğmesine bas.",
+            "100 milyonluk grafik çiz", "200 mililitre ölçek çiz", "5000 parçalık tablo çiz",
             "not al", "not al ve kaydet", "/kasa x", "ahmet'e yaz: not al sütü", "sesi 30 yap", "saat kaç", "ders programını aç", "",
         ] {
             assert_eq!(komut(m), None, "{m}");

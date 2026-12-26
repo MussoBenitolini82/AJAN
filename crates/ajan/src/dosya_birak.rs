@@ -14,11 +14,13 @@
 
 use crate::ayarlar::Ayarlar;
 use serde_json::{json, Value};
+use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 pub(crate) const EN_BUYUK_DOSYA: u64 = 25 * 1024 * 1024;
 const EN_COK_METIN_KARAKTER: usize = 6_000;
+const EN_COK_OKUMA: u64 = 256 * 1024;
 const ONIZLEME_KARAKTER: usize = 800;
 const OCR_ONIZLEME_KARAKTER: usize = 1_400;
 
@@ -53,11 +55,19 @@ pub fn argumanlari_ayir(girdi: &str) -> (String, String) {
     let ilk = s.as_bytes()[0];
     if ilk == b'"' || ilk == b'\'' {
         let tirnak = ilk as char;
-        if let Some(bitis) = s[1..].find(tirnak) {
+        // 'C:\Ali'nin Notu.pdf': kapanis tirnagindan sonra bosluk gelir.
+        let kapanis = s[1..].match_indices(tirnak).map(|(i, _)| i).find(|i| s[i + 2..].chars().next().is_none_or(char::is_whitespace));
+        if let Some(bitis) = kapanis.or_else(|| s[1..].find(tirnak)) {
             let yol = s[1..1 + bitis].trim().to_string();
             let soru = s[2 + bitis..].trim().to_string();
             return (yol, soru);
         }
+    }
+    // Tirnaksiz bosluklu yol: var olan en uzun dosya adi alinir.
+    let sinirlar = s.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| i).skip(1);
+    let sinirlar: Vec<usize> = sinirlar.chain([s.len()]).collect();
+    if let Some(i) = sinirlar.into_iter().rev().take(40).find(|i| Path::new(s[..*i].trim_end()).is_file()) {
+        return (s[..i].trim_end().to_string(), s[i..].trim().to_string());
     }
     match s.split_once(char::is_whitespace) {
         Some((yol, soru)) => (tirnak_temizle(yol), soru.trim().to_string()),
@@ -160,9 +170,11 @@ fn gorsel_incele(
         soru
     };
 
-    if crate::api::ollama_hazir(&ayar.ollama_url) {
+    let acik = crate::api::ollama_hazir(&ayar.ollama_url);
+    if acik {
         crate::goruntu::vram_hazirla_vision(&ayar.ollama_url, &ayar.ollama_vision_model);
-        match ollama_vision_sor(&ayar.ollama_url, &ayar.ollama_vision_model, &bayt, istem) {
+        let kucuk = kucult(path, bayt.len());
+        match ollama_vision_sor(&ayar.ollama_url, &ayar.ollama_vision_model, kucuk.as_deref().unwrap_or(&bayt), istem) {
             Ok(cevap) if !cevap.is_empty() => {
                 return Ok(format!(
                     "**{dosya_adi}** ({boyut_str} · Yerel Vision `{}`)\n\n{cevap}",
@@ -188,9 +200,19 @@ fn gorsel_incele(
 
     let ocr = crate::goruntu::ekran_ocr_jpeg(&bayt)?;
     let kisa = karakter_kirp(&ocr, OCR_ONIZLEME_KARAKTER);
-    Ok(format!(
-        "**{dosya_adi}** ({boyut_str} · Yerel OCR — *Ollama kapalı*)\n\n{kisa}"
-    ))
+    let neden = if acik { "Ollama boş yanıt verdi" } else { "Ollama kapalı" };
+    Ok(format!("**{dosya_adi}** ({boyut_str} · Yerel OCR — *{neden}*)\n\n{kisa}"))
+}
+
+/// Buyuk fotograf modele kucultulerek gider: ham hali 120 sn'ye sigmayabilir.
+fn kucult(path: &Path, boyut: usize) -> Option<Vec<u8>> {
+    const BUYUK: usize = 2 * 1024 * 1024;
+    #[cfg(windows)]
+    if boyut > BUYUK {
+        return crate::gorsel::donustur(path, "jpg", Some(1600)).ok().map(|s| s.bayt).filter(|b| !b.is_empty());
+    }
+    let _ = (path, boyut > BUYUK);
+    None
 }
 
 fn pdf_incele(
@@ -226,7 +248,11 @@ fn metin_incele(
     boyut_str: &str,
     soru: &str,
 ) -> Result<String, String> {
-    let bayt = std::fs::read(path).map_err(|e| format!("Dosya okunamadı: {e}"))?;
+    // Yalniz bas kismi gosterilir; dev gunluk dosyasi bastan sona okunmaz.
+    let mut bayt = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|d| d.take(EN_COK_OKUMA).read_to_end(&mut bayt))
+        .map_err(|e| format!("Dosya okunamadı: {e}"))?;
     let ham = String::from_utf8_lossy(&bayt);
     let kirpilmis = karakter_kirp(ham.trim(), EN_COK_METIN_KARAKTER);
     if kirpilmis.is_empty() {
@@ -283,14 +309,17 @@ fn metin_ozet_veya_onizleme(
     metin: &str,
     soru: &str,
 ) -> String {
+    let mut neden = "Yerel Ollama kapalı".to_string();
     if crate::api::ollama_hazir(&ayar.ollama_url) {
-        if let Ok(cevap) = ollama_metin_sor(ayar, dosya_adi, tur_etiket, metin, soru) {
-            if !cevap.is_empty() {
+        match ollama_metin_sor(ayar, dosya_adi, tur_etiket, metin, soru) {
+            Ok(cevap) if !cevap.is_empty() => {
                 return format!(
                     "**{dosya_adi}** ({boyut_str} · {tur_etiket} · Yerel `{}`)\n\n{cevap}",
                     ayar.ollama_model
                 );
             }
+            Ok(_) => neden = format!("`{}` boş yanıt verdi", ayar.ollama_model),
+            Err(e) => neden = format!("`{}` hatası: {e}", ayar.ollama_model),
         }
     }
 
@@ -307,7 +336,7 @@ fn metin_ozet_veya_onizleme(
     };
     format!(
         "**{dosya_adi}** ({boyut_str} · {tur_etiket}){soru_notu}\n\n\
-         *(Yerel Ollama kapalı — içerik önizlemesi)*\n{onizleme}{uc_nokta}"
+         *({neden} — içerik önizlemesi)*\n{onizleme}{uc_nokta}"
     )
 }
 
@@ -321,11 +350,7 @@ fn pdf_metin_cikar(bayt: &[u8], limit: usize) -> String {
 // ---------------------------------------------------------------------------
 
 fn ollama_chat_url(ollama_url: &str) -> String {
-    let taban = ollama_url
-        .trim()
-        .trim_end_matches('/')
-        .trim_end_matches("/v1");
-    format!("{taban}/api/chat")
+    format!("{}/api/chat", crate::gpu::ollama_base(ollama_url))
 }
 
 fn ollama_metin_sor(
@@ -418,6 +443,9 @@ fn ollama_post_chat(ollama_url: &str, govde: &Value, max_sure_sn: u64) -> Result
 fn dusunce_temizle(s: &str) -> String {
     let temiz = if let Some((_, arka)) = s.split_once("</think>") {
         arka
+    } else if s.trim_start().starts_with("<think>") {
+        // Dusunce kapanmadan kesildi: cevap yok.
+        ""
     } else {
         s
     };
@@ -544,6 +572,19 @@ mod tests {
         let (yol2, soru2) = argumanlari_ayir(r"C:\kod\main.rs özetle");
         assert_eq!(yol2, r"C:\kod\main.rs");
         assert_eq!(soru2, "özetle");
+
+        assert_eq!(argumanlari_ayir(r"'C:\Ali'nin\a.pdf' özetle"), (r"C:\Ali'nin\a.pdf".into(), "özetle".into()));
+        let d = std::env::temp_dir().join(format!("ajan-dosya-arg-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let dosya = d.join("Ders Notu.txt");
+        std::fs::write(&dosya, "x").unwrap();
+        let yol = dosya.display().to_string();
+        assert_eq!(argumanlari_ayir(&yol), (yol.clone(), String::new()));
+        assert_eq!(argumanlari_ayir(&format!("{yol} neyi anlatıyor")), (yol.clone(), "neyi anlatıyor".into()));
+        std::fs::remove_dir_all(d).unwrap();
+        assert_eq!(dusunce_temizle("<think>yarım kald"), "");
+        assert_eq!(dusunce_temizle("<think>x</think> cevap"), "cevap");
+        assert_eq!(ollama_chat_url("http://127.0.0.1:11434/api"), "http://127.0.0.1:11434/api/chat");
     }
 
     #[test]

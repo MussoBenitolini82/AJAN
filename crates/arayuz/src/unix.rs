@@ -4,7 +4,7 @@ use ortak::{Confirm, ConfirmRequest, Element, GuardState, Mode, Result, StopToke
 use std::io::{BufRead, Write};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[cfg(target_os = "macos")]
 fn osascript_kacis(s: &str) -> String {
@@ -35,7 +35,7 @@ impl Ui {
             .name("arayuz-olay".into())
             .spawn(move || {
                 for ev in rx {
-                    on_event(ev);
+                    crate::olay_ver(&on_event, ev);
                 }
             })
             .map_err(|e| ortak::Error::Os(e.to_string()))?;
@@ -148,30 +148,71 @@ impl Ui {
     pub fn clear(&self) {}
 }
 
+/// Programin ciktisi; sure dolunca ya da durdurulunca program kapatilir ve cevap sayilmaz.
+#[cfg(any(target_os = "macos", test))]
+fn cevap(mut komut: std::process::Command, sure: Duration, durdu: &dyn Fn() -> bool) -> Option<String> {
+    use std::io::Read;
+    use std::time::Instant;
+    let mut c = komut.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let bas = Instant::now();
+    let durum = loop {
+        match c.try_wait() {
+            Ok(Some(d)) => break d,
+            Ok(None) if bas.elapsed() < sure && !durdu() => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return None;
+            }
+        }
+    };
+    let mut m = String::new();
+    c.stdout.take()?.read_to_string(&mut m).ok()?;
+    (durum.success() && !durdu()).then_some(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cevap_durdurulunca_ve_sure_dolunca_gecmez() {
+        let sh = |k: &str| {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", k]);
+            c
+        };
+        use std::time::Instant;
+        let sn = Duration::from_secs;
+        assert_eq!(cevap(sh("echo evet"), sn(10), &|| false).as_deref(), Some("evet\n"));
+        assert_eq!(cevap(sh("echo evet"), sn(10), &|| true), None);
+        let bas = Instant::now();
+        assert_eq!(cevap(sh("sleep 20; echo evet"), Duration::from_millis(300), &|| false), None);
+        assert!(bas.elapsed() < sn(5));
+    }
+}
+
 impl Confirm for Ui {
-    fn ask(&self, req: &ConfirmRequest, stop: &StopToken, _timeout: Duration) -> bool {
-        if stop.state() == GuardState::Stopped || self.0.stop.state() == GuardState::Stopped {
+    fn ask(&self, req: &ConfirmRequest, stop: &StopToken, timeout: Duration) -> bool {
+        let durdu = || stop.state() == GuardState::Stopped || self.0.stop.state() == GuardState::Stopped;
+        if durdu() {
             return false;
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = Instant::now();
             let baslik = osascript_kacis(&req.title);
             let detay = osascript_kacis(&req.detail);
             let betik = format!(
-                "button returned of (display dialog \"{detay}\" with title \"{baslik}\" buttons {{\"Reddet\", \"İzin Ver\"}} default button \"Reddet\" giving up after 55)"
+                "button returned of (display dialog \"{detay}\" with title \"{baslik}\" buttons {{\"Reddet\", \"İzin Ver\"}} default button \"Reddet\" giving up after {})",
+                timeout.as_secs().max(1)
             );
-            std::process::Command::new("osascript")
-                .args(["-e", &betik])
-                .output()
-                .ok()
-                .is_some_and(|o| {
-                    o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "İzin Ver"
-                })
+            let mut komut = std::process::Command::new("osascript");
+            komut.args(["-e", &betik]);
+            cevap(komut, timeout, &durdu).is_some_and(|c| c.trim() == "İzin Ver")
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (req, Instant::now());
+            let _ = (req, timeout);
             false
         }
     }

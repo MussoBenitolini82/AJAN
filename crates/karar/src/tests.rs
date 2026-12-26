@@ -26,6 +26,7 @@ fn agir_ve_riskli_isler_guclu_modele() {
         "Excel'e şu listeyi özetleyip yaz", "not defterine alışveriş listesi yaz", "her dosyayı açıp kaydet",
         "mesajlara bakıp varsa cevap yaz", "bana uygun olanı seç", "raporu özetleyip Ahmet'e gönder", "şu dosyayı siler misin",
         "eski dosyaları silip Ahmet'e bitti diye yaz", "dosyaları silip bitti diye yaz",
+        "ayarlara girip bilgisayarı sıfırla", "diski seçip formatla", "çöp kutusunu açıp boşalt", "kaldır düğmesine tıkla",
         "chrome'u aç, youtube'a gir, lofi ara, ilkini oynat, sesi aç, sonra pencereyi kapat",
     ] {
         assert_eq!(s(m), "zor", "{m}");

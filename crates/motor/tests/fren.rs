@@ -486,6 +486,19 @@ fn dosya_okunduktan_sonra_veri_tasiyan_adres_sorulur() {
     assert_eq!(m.sorulan(), 1, "yeni istekte sifirlanir");
 }
 
+#[test]
+fn boslugun_turkce_adi_da_ikinci_kez_gondermez() {
+    let m = M::whatsapp();
+    assert!(!m.arac("yaz", json!({"metin": "selam"})).1);
+    m.0.fake.with(|w| w.focused = Some(w.elements[4].clone()));
+    assert!(!m.tus("space").1);
+    assert_eq!(m.giden(), 2);
+    for t in ["space", "Boşluk"] {
+        assert!(m.tus(t).1, "{t}");
+    }
+    assert_eq!(m.giden(), 2);
+}
+
 /// Tiklama yeni bir pencere icerigi getirir.
 fn acilan(ad: &'static str) -> M {
     let m = M::yeni();

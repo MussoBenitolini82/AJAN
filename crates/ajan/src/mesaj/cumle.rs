@@ -14,7 +14,7 @@ pub(super) const YAKINLAR: &[&str] = &[
 /// Kisi adi olamayan yonelmeler.
 const KISI_DEGIL: &[&str] = &[
     "herkese", "ona", "buna", "suna", "bana", "sana", "bize", "size", "onlara", "bunlara", "hepsine", "birine", "gruba", "kendime",
-    "kendine", "hemen", "sonra", "yarina", "aksama", "sabaha", "gece", "once", "daha", "para", "nasila", "numarasina", "numaraya",
+    "kendine", "hemen", "sonra", "yarina", "aksama", "sabaha", "gece", "once", "daha", "para", "nasila", "numarasina", "numaraya", "merhaba",
 ];
 /// "gonder" ile gelirse metin degil, dosyadir.
 const DOSYA: &[&str] = &[
@@ -76,9 +76,11 @@ pub fn coz(metin: &str) -> Option<Is> {
         return None;
     }
     let mut v = Soz::yeni(metin);
-    while matches!(v.s.last().map(String::as_str), Some("lutfen" | "")) {
-        v.s.pop();
-        v.yer.pop();
+    // Yalniz fiilden sonraki "lütfen" ve nokta istege aittir; gerisi yazdirilan metnin sonudur.
+    let dolu = v.s.iter().rposition(|x| !matches!(x.as_str(), "lutfen" | "")).map_or(0, |k| k + 1);
+    if dolu == 0 || v.var(dolu - 1, &["yaz", "yazsana", "gonder", "gondersene", "yolla", "yollasana", "at", "atsana", "misin", "musun"]) {
+        v.s.truncate(dolu);
+        v.yer.truncate(dolu);
     }
     let mut i = 0;
     while v.var(i, &["lutfen", "hadi", "ajan", "hey", "simdi", "hemen", "kanka", "abi", "sey"]) {
@@ -117,7 +119,7 @@ pub fn coz(metin: &str) -> Option<Is> {
         return None;
     }
     let g = govde(&v, i).filter(|g| g.acik)?;
-    Some(Is { hedef: Hedef::Uygulama(ad), metin: g.metin, gonder: g.gonder })
+    Some(Is { hedef: Hedef::Uygulama(ad), metin: g.metin, gonder: g.gonder && ad != "Not Defteri" })
 }
 
 fn uygulama(v: &Soz, i: usize) -> Option<(&'static str, Ek, usize)> {
@@ -318,6 +320,13 @@ pub(super) fn alici(v: &Soz, i: usize) -> Option<(String, usize)> {
             return None;
         }
         if let Some(ad) = eksiz(v.ham(k)) {
+            // "merve yılmaza": ilk sozcuk ekli mi, yoksa adin kendisi mi belli degil. "nerede" gibi sozcukler ad degildir.
+            // "gelme", "bakma" da emirdir: unsuzden sonraki "m" soyadinda bulunmaz.
+            let emir = |x: &str| fold(x).strip_suffix('m').is_some_and(|o| !o.ends_with(['a', 'e', 'i', 'o', 'u']));
+            let soyad = |k: usize| eksiz(v.ham(k)).is_some_and(|x| !x.ends_with('d') && !emir(&x)) && !KISI_DEGIL.contains(&v.s[k].as_str());
+            if k == i && k + 2 < v.len() && uygun(k + 1) && soyad(k + 1) {
+                return None;
+            }
             return Some((birlestir(k, &ad), k + 1));
         }
     }

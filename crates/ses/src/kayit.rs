@@ -1123,7 +1123,8 @@ pub(crate) mod wasapi {
             if birakildi.is_none() && (denetim.bitir)() {
                 birakildi = Some(Instant::now());
             }
-            let basili = (denetim.basili)();
+            // Birakma payinda da basili sayilir: yoksa kisik soz sure asimiyla atilir.
+            let basili = (denetim.basili)() || birakildi.is_some();
             std::thread::sleep(UYKU);
             let okunan = (|| -> Result<Option<Sonuc>, String> {
                 loop {
@@ -1614,6 +1615,24 @@ mod testler {
         assert!(anlar[5].1 < 0.1 && anlar[15].1 > 0.7, "{anlar:?}");
         assert!((50..=62).contains(&anlar.len()), "{}", anlar.len());
         assert!(anlar.windows(2).all(|w| w[0].0 <= w[1].0));
+    }
+
+    /// `sesli::ayni_soz` buna dayanir: tek solukta soylenen soz, bitmeden tam olarak onizlemeye verilir.
+    #[test]
+    fn tek_soluk_kaydin_tamami_onizlemede() {
+        for sure in [700, 1500, 4000] {
+            let mut g = Gurultu(33);
+            let mut ses = gurultu(1000, 0.0005, &mut g);
+            ses.extend(konusma(sure, 0.2, &mut g));
+            ses.extend(gurultu(3000, 0.0005, &mut g));
+            let parcalar = std::cell::RefCell::new(Vec::new());
+            let mut t = Toplayici::yeni(&Ayar::default());
+            let Sonuc::Tamam(k) = t.isle(&ses, false, &|a| parcalar.borrow_mut().extend(a.parca.map(<[f32]>::to_vec))) else { panic!("bitmedi") };
+            let p = parcalar.into_inner();
+            assert_eq!(p.len(), 1);
+            assert!(p[0].starts_with(&k), "{sure}");
+            assert_eq!(p[0].len() - k.len(), (DURAKSAMA_CERCEVE - KUYRUK_CERCEVE) * CERCEVE);
+        }
     }
 
     /// Gercek model ile uctan uca: dosyadaki konusma mikrofondan geliyormus gibi islenir (bkz. tests/yazi.rs).

@@ -89,9 +89,12 @@ impl Liveness {
             self.installed = p.now;
             self.seen = p.last_input.unwrap_or(p.now);
         }
+        let esc = self.esc;
         (self.any, self.mouse, self.esc) = (false, false, false);
         (self.late, self.blind_move) = (late && !reinstall, blind_move && !reinstall);
-        (self.esc_down, self.cursor, self.polled) = (p.esc_down, p.cursor, p.now);
+        // Basis ayni aralikta goruldu, birakis gorulmedi: olay yoldaysa gelir, gelmezse sonraki yoklama bildirir.
+        let bekleyen = esc && self.esc_down;
+        (self.esc_down, self.cursor, self.polled) = (p.esc_down || bekleyen, p.cursor, p.now);
         Health {
             reinstall,
             esc_pressed: missed && !ours,
@@ -138,6 +141,15 @@ mod tests {
         l.esc(true);
         l.esc(false);
         assert_eq!(l.poll(Probe { esc_since: true, ..at(90) }), OK);
+    }
+
+    #[test]
+    fn kancanin_kacirdigi_esc_birakisi_sonraki_yoklamada_gorulur() {
+        let mut l = Liveness::new(0, false);
+        l.esc(true);
+        assert_eq!(l.poll(at(30)), OK, "olay yolda olabilir");
+        assert_eq!(l.poll(at(60)), Health { esc_released: true, ..OK });
+        assert_eq!(l.poll(at(90)), OK);
     }
 
     #[test]

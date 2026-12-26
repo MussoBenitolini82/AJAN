@@ -189,7 +189,7 @@ def sesle(k, p):
             h = "ı"
         elif x == "ER" and not hafif:
             h = "ör"
-        elif x == "AA" and sonra != "R" and (once == "W" or "o" in harf[min(unlu, len(harf) - 1) :][:1][0]):
+        elif x == "AA" and sonra != "R" and (once == "W" or "o" in "".join(harf[min(unlu, len(harf) - 1) :][:1])):
             h = "o"
         elif x == "NG" and sonra in ("K", "G"):
             h = "n"

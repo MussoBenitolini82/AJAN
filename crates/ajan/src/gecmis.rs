@@ -69,7 +69,14 @@ pub fn kaydet_yola(yol: &Path, tur: &str, istek: &str, sonuc: &str, sure: Durati
     let _k = crate::dosya::kilitle(yol);
     // Okunamayan dosyanin ustune yazilmaz.
     let mut hepsi = match std::fs::read_to_string(yol) {
-        Ok(m) => coz(&m),
+        Ok(m) => {
+            let v = coz(&m);
+            // Cozulemeyen satirlar yeniden yazarken kaybolur; once kopyasi alinir.
+            if v.len() < m.lines().filter(|s| !s.trim().is_empty()).count() && crate::dosya::bozugu_sakla(yol).is_err() {
+                return;
+            }
+            v
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(_) => return,
     };
@@ -173,6 +180,22 @@ mod tests {
         assert_eq!(l[0].istek, "[gizlendi]");
         assert_eq!(l[1].istek, "aşağı kaydır");
         assert_eq!(l[1].sure_ms, 45);
+    }
+
+    #[test]
+    fn bozuk_satir_kopyalanmadan_silinmez() {
+        let d = std::env::temp_dir().join(format!("ajan-gecmis-bozuk-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (y, kopya) = (d.join("g.jsonl"), d.join("g.jsonl.bozuk"));
+        kaydet_yola(&y, "model", "ilk", "Tamam.", Duration::ZERO, &[]);
+        kaydet_yola(&y, "model", "ikinci", "Tamam.", Duration::ZERO, &[]);
+        assert!(!kopya.exists(), "saglam dosya kopyalanmaz");
+        let bozuk = format!("{}{{yarim\n", std::fs::read_to_string(&y).unwrap());
+        std::fs::write(&y, &bozuk).unwrap();
+        kaydet_yola(&y, "model", "ucuncu", "Tamam.", Duration::ZERO, &[]);
+        assert_eq!(std::fs::read_to_string(&kopya).unwrap(), bozuk);
+        assert_eq!(yoldan_listele(&y, 9).len(), 3);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

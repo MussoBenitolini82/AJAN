@@ -5,7 +5,7 @@ use crate::model::{kisalt, Son, SORU_SINIRI, YANIT_SINIRI};
 use motor::{Cancel, Engine};
 use ortak::{GuardState, StopToken};
 use serde_json::{json, Map, Value};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -33,6 +33,12 @@ fn ollama_openai_url(ollama_url: &str) -> String {
     format!("{taban}/v1/chat/completions")
 }
 
+/// Ayni bilgisayarda baglantiyi Ollama mesgulken de cekirdek hemen kabul eder. Kapali kapida ise Windows
+/// yeniden dener ve surenin tamami beklenir.
+fn baglanti_suresi(a: &SocketAddr) -> Duration {
+    Duration::from_millis(if a.ip().is_loopback() { 50 } else { 200 })
+}
+
 /// Yerel Ollama sunucusunun acik olup olmadigini en cok 200 ms icinde kontrol eder (15 sn onbellekli).
 pub fn ollama_hazir(ollama_url: &str) -> bool {
     if let Ok(g) = OLLAMA_ONBELLEK.lock() {
@@ -54,7 +60,7 @@ pub fn ollama_hazir(ollama_url: &str) -> bool {
     let adres = if host_port.rsplit(']').next().is_some_and(|s| s.contains(':')) { host_port.to_string() } else { format!("{host_port}:{}", if https_mi(ollama_url) { 443 } else { 11434 }) };
     let ok = adres
         .to_socket_addrs()
-        .is_ok_and(|mut a| a.any(|a| TcpStream::connect_timeout(&a, Duration::from_millis(200)).is_ok()));
+        .is_ok_and(|mut a| a.any(|a| TcpStream::connect_timeout(&a, baglanti_suresi(&a)).is_ok()));
     if let Ok(mut g) = OLLAMA_ONBELLEK.lock() {
         *g = Some((ollama_url.to_string(), Instant::now(), ok));
     }

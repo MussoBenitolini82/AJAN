@@ -1011,6 +1011,7 @@ impl Yazar<'_> {
             }
             0x1D6A4 => 'ı',
             0x1D6A8..=0x1D7CB => match (n - 0x1D6A8) % 58 {
+                17 => 'Θ',
                 k @ 0..=24 => char::from_u32(0x391 + k).unwrap_or(c),
                 25 => '∇',
                 k @ 26..=50 => char::from_u32(0x3B1 + k - 26).unwrap_or(c),

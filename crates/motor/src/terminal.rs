@@ -19,7 +19,11 @@ const EN_COK_HATA: usize = 1500;
 
 /// Kimlik/anahtar tasiyan bilinen dosya ve klasorler.
 pub(crate) fn hassas_yol_mu(yol: &str) -> bool {
-    let low = yol.to_lowercase().replace('/', "\\");
+    let mut low = yol.to_lowercase().replace('/', "\\");
+    // `Local\\Ajan` ve `Local\.\Ajan` da ayni klasordur.
+    while low.contains("\\\\") || low.contains("\\.\\") {
+        low = low.replace("\\.\\", "\\").replace("\\\\", "\\");
+    }
     const ENGEL: &[&str] = &[
         "\\.env", ".ssh\\", "id_rsa", "id_ed25519", "id_ecdsa", "credentials", "secrets", "login data",
         "cookies", "web data", "ntds.dit", ".pem", ".pfx", ".key", "wallet", "config\\sam",
@@ -83,8 +87,17 @@ fn olagan_komut(t: &str, dizin: Option<&str>) -> bool {
         "get-date" | "ipconfig" | "systeminfo" | "tasklist" | "get-service" | "get-volume" | "get-psdrive" => arg.is_empty(),
         "test-path" => arg.len() == 1 && yol(arg[0]),
         "notepad" | "notepad.exe" | "explorer" | "explorer.exe" => {
-            // Gezgin'e verilen dosya calistirilir: yalniz uzantisiz yol (klasor) gecer.
-            let klasor = |a: &str| !a.rsplit(['\\', '/']).next().unwrap_or(a).contains('.');
+            // Gezgin'e verilen dosya calistirilir, yalin ad (`powershell`) PATH'te aranir, uzantisiz yol
+            // `kurulum.exe`yi bulur: yalniz klasor yolu gecer.
+            let klasor = |a: &str| {
+                let a = a.trim_end_matches(['\\', '/']);
+                let kok = std::path::PathBuf::from(dizin.unwrap_or("."));
+                let program = |u: &str| kok.join(format!("{a}.{u}")).exists();
+                !a.rsplit(['\\', '/']).next().unwrap_or(a).contains('.')
+                    && a.contains(['\\', '/', ':'])
+                    && !kok.join(a).is_file()
+                    && !["exe", "com", "bat", "cmd", "lnk", "vbs", "js", "msi", "ps1"].iter().any(|u| program(u))
+            };
             arg.is_empty() || arg.len() == 1 && yol(arg[0]) && (ad.starts_with("notepad") || klasor(arg[0]))
         }
         _ => false,
@@ -144,7 +157,7 @@ fn salt_okunur(t: &str, dizin: Option<&str>) -> Option<String> {
         "python" | "cargo" | "rustc" => tam("--version"),
         "ollama" => tam("list") || tam("ps"),
         // `git diff a b` depo disinda dosya icerigi basar.
-        "git" if arg.iter().skip(1).any(|a| !a.starts_with('-') && !a.contains(':') && hassas_hedef(a, dizin)) => false,
+        "git" if arg.iter().skip(1).any(|a| !a.starts_with('-') && hassas_hedef(a, dizin)) => false,
         "git" => return git_sorgusu(arg),
         _ => false,
     };
@@ -157,10 +170,12 @@ pub(crate) fn ag_yolu(y: &str) -> bool {
     y.starts_with("\\\\") || y.starts_with("\\??\\")
 }
 
-/// Surucu harfi disindaki `:` (Env:, HKLM:, dosya:akis) ve ag yolu gecmez.
+/// Surucu harfi disindaki `:` (Env:, HKLM:, dosya:akis) ve ag yolu gecmez. `C:dosya` da gecmez:
+/// PowerShell onu calistigi klasorde arar, denetim baska yerde.
 fn yol_guvenli(a: &str) -> bool {
     let kalan = match a.as_bytes() {
-        [h, b':', ..] if h.is_ascii_alphabetic() => &a[2..],
+        [h, b':'] if h.is_ascii_alphabetic() => "",
+        [h, b':', b'\\' | b'/', ..] if h.is_ascii_alphabetic() => &a[2..],
         _ => a,
     };
     !kalan.contains(':') && !a.split(',').any(ag_yolu)
@@ -529,6 +544,17 @@ mod tests {
         ] {
             assert!(!olagan_komut(k, None), "{k:?}");
         }
+        for k in ["explorer powershell", "explorer cmd", "explorer C:\\Windows\\regedit", "explorer C:\\Windows\\notepad.exe\\", "notepad C:ayarlar.json"] {
+            assert!(!olagan_komut(k, None), "{k}");
+        }
+        for k in [
+            "type C:ayarlar.json",
+            "git diff C:\\Users\\x\\AppData\\Local\\\\Ajan\\ayarlar.json NUL",
+            "git diff C:\\Users\\x\\AppData\\Local\\.\\Ajan\\ayarlar.json NUL",
+        ] {
+            assert_eq!(komut_sinifla(k, None), KomutRisk::OnayGerekli, "{k}");
+        }
+        assert_ne!(komut_sinifla("type C:\\Projeler\\a.txt", None), KomutRisk::OnayGerekli);
         assert!(!olagan_komut("mkdir a", Some("\\\\sunucu\\pay")));
         assert!(!olagan_komut("notepad config", Some("C:\\Users\\a\\.ssh")));
     }

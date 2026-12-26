@@ -18,7 +18,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsChild, IsHungAppWindow, IsIconic,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText, IsChild, IsHungAppWindow, IsIconic,
     IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindowAsync, GA_ROOTOWNER, GWL_EXSTYLE, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
@@ -195,14 +195,17 @@ fn bilgi_ile(h: HWND, on: HWND, surec_al: &mut impl FnMut(u32) -> Surec) -> Opti
     }
     let mut s = surec_al(p);
     if s.exe == "applicationframehost.exe" && sinif(h) == "ApplicationFrameWindow" {
-        if let Some(ic) = barinan(h, p).map(&mut *surec_al).filter(|i| !i.exe.is_empty()) {
-            s.exe = ic.exe;
+        if let Some(ic) = barinan(h, p).map(&mut *surec_al) {
+            // Okunamayan ic surec de yuksek yetkili sayilir.
             s.yuksek |= ic.yuksek;
+            if !ic.exe.is_empty() {
+                s.exe = ic.exe;
+            }
         }
     }
     let mut buf = [0u16; 512];
-    // Baska surecin basligi cekirdekten okunur; asili pencere bekletmez.
-    let n = unsafe { GetWindowTextW(h, &mut buf) };
+    // Cekirdekten okunur: GetWindowTextW kendi penceremizde ileti yollar, arayuz motoru beklerken kilitlenir.
+    let n = unsafe { InternalGetWindowText(h, &mut buf) };
     Some(WindowInfo {
         hwnd: h.0 as isize,
         pid: p,

@@ -191,6 +191,10 @@ fn baska_nesne(m: &str) -> bool {
         "netflix", "twitter", "tiktok", "facebook", "telegram", "chatgpt", "regedit", "usb", "proje", "mail", "link", "baglanti",
     ];
     let f = format!("{} ", fold(m));
+    // "Not tefterini aç" Not Defteri'dir, bir not degil.
+    if f.starts_with("not def") || f.starts_with("not tef") {
+        return false;
+    }
     NESNE.iter().any(|n| f.starts_with(n) || f.contains(&format!(" {n}")))
 }
 
@@ -285,7 +289,7 @@ mod testler {
             ("Yutubu aç", "YouTube"), ("Pavır point aç", "PowerPoint"), ("Kılağı duygulamasına aç.", "Claude"),
             // Gercek ses modelinin seslendirilmis komutlari yazisi.
             ("SolidOrg Saç", "SolidWorks"), ("Stay Amaç.", "Steam"), ("Cloud uygulamasını aç", "Claude"), ("YouTube Watch.", "YouTube"),
-            ("Antigrabi tilanç.", "Antigravity"),
+            ("Antigrabi tilanç.", "Antigravity"), ("Not tefterini aç", "Not Defteri"),
         ] {
             match uygulama(m, B, &[]) {
                 Some(Tahmin::Ac(a) | Tahmin::Sor(a)) => assert_eq!(a, ad, "{m}"),
@@ -303,7 +307,7 @@ mod testler {
             "ışığı aç", "sesi aç", "müziği aç", "dosyayı aç", "yeni sekme aç", "ilk videoyu aç", "Ahmet'in attığı fotoğrafı aç", "bana bir kahve söyle",
             "son maçın özetini aç", "kaç", "saat kaç", "yarın hava kaç derece", "12 çarpı 8 kaç", "dolar kaç", "hiç", "geç", "bu sayfayı kapat",
             "dizinin yeni bölümünü aç", "Ahmet'in sohbetini aç", "kapıyı aç", "tarifi aç", "telefonu aç", "haritayı aç", "uygulamayı aç", "onu aç",
-            "Obsidian'ı seç", "WhatsApp'ı seç", "Spotify'ı seç",
+            "Obsidian'ı seç", "WhatsApp'ı seç", "Spotify'ı seç", "not sayfasını aç",
         ] {
             assert_eq!(uygulama(m, B, &[]), None, "{m}");
         }

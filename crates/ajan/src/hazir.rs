@@ -256,7 +256,7 @@ fn arama(v: &[Soz]) -> Option<Is> {
     let ic = fiil(v, ARA)?;
     let q = match yerde(ic, GOOGLE) {
         // "internetten annemi ara" telefon istegi olabilir.
-        Some(1) if ic[0].sade == "internetten" => return None,
+        Some(n) if ic[..n].iter().map(|s| s.sade.as_str()).collect::<String>().replace('\'', "") == "internetten" => return None,
         Some(n) => &ic[n..],
         // "hava durumunu Google'da ara"
         None => {
@@ -520,7 +520,7 @@ fn video_tusla(e: &motor::Engine, stop: &StopToken, tus: &str, soz: &str) -> ort
         let Some(w) = &o.window else { return modele() };
         // Tam ekranda adres gorunmez; baslik yeter.
         let video = match adres_cubugu(&o.elements) {
-            Some(a) => a.rsplit("://").next().is_some_and(|a| a.trim_start_matches("www.").starts_with("youtube.com/watch")),
+            Some(a) => youtube_videosu(a),
             None => fold(&w.title).contains("youtube") && video_sayfasi(&w.exe, &w.title, None),
         };
         let uygun = tarayici_mi(&w.exe) && video && !o.elements.is_empty() && !o.elements.iter().any(yazi_alani);
@@ -532,6 +532,12 @@ fn video_tusla(e: &motor::Engine, stop: &StopToken, tus: &str, soz: &str) -> ort
             r => r.map(|_| Son::Bitti(soz.into())),
         }
     })
+}
+
+/// Baska sitenin adresinde parametre olarak gecen YouTube adresi sayilmaz.
+fn youtube_videosu(adres: &str) -> bool {
+    let a = adres.to_ascii_lowercase();
+    a.split_once("://").map_or(a.as_str(), |(_, k)| k).trim_start_matches("www.").starts_with("youtube.com/watch")
 }
 
 fn yaz(n: f64) -> String {
@@ -664,7 +670,8 @@ const VIDEO: &[VideoSitesi] = &[
 /// Adres cubugu okunduysa o belirler; yoksa pencere basligi.
 fn video_sayfasi(exe: &str, baslik: &str, adres: Option<&str>) -> bool {
     if let Some(a) = adres {
-        let a = a.split_once("://").map_or(a, |(_, k)| k);
+        let a = a.to_ascii_lowercase();
+        let a = a.split_once("://").map_or(a.as_str(), |(_, k)| k);
         let (site, yol) = a.split_at(a.find(['/', '?', '#']).unwrap_or(a.len()));
         return VIDEO.iter().any(|(siteler, _, yollar)| {
             siteler.iter().any(|s| site == *s || site.strip_suffix(s).is_some_and(|b| b.ends_with('.')))
@@ -933,7 +940,11 @@ fn spotify_cal(e: &motor::Engine, stop: &StopToken, q: &str) -> ortak::Result<St
             if !w.foreground {
                 continue;
             }
-            let o = bak(w.hwnd)?;
+            // Acilirken gecici pencere kapanip asil pencere gelir.
+            let o = match bak(w.hwnd) {
+                Err(ortak::Error::Stale(_) | ortak::Error::NotFound(_)) => continue,
+                r => r?,
+            };
             if !kutuda(&o) {
                 continue;
             }
@@ -978,9 +989,34 @@ fn hesap_makinesi(e: &motor::Engine, stop: &StopToken, tuslar: &str) -> ortak::R
             std::thread::sleep(Duration::from_millis(60));
         };
         // Hesap Makinesi yapistirmayi kabul etmeyebiliyor; tek tek basilir.
-        let tuslar = tuslar.chars().map(|t| if t == '=' { "enter".to_string() } else { t.to_string() });
-        crate::mesaj::tusla(e, h, std::iter::once("esc".to_string()).chain(tuslar), c)
+        crate::mesaj::tusla(e, h, makine_tuslari(tuslar, ondalik_ayrac()), c)
     })
+}
+
+fn makine_tuslari(tuslar: &str, ayrac: char) -> impl Iterator<Item = String> + '_ {
+    let tuslar = tuslar.chars().map(move |t| match t {
+        '=' => "enter".to_string(),
+        ',' => ayrac.to_string(),
+        t => t.to_string(),
+    });
+    std::iter::once("esc".to_string()).chain(tuslar)
+}
+
+/// Hesap Makinesi yalniz Windows bolge ayarindaki ondalik ayraci kabul eder.
+fn ondalik_ayrac() -> char {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocaleInfoEx(ad: *const u16, tur: u32, veri: *mut u16, boy: i32) -> i32;
+        }
+        const LOCALE_SDECIMAL: u32 = 0xE;
+        let mut b = [0u16; 8];
+        if unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_SDECIMAL, b.as_mut_ptr(), b.len() as i32) } == 2 && b[0] == u16::from(b'.') {
+            return '.';
+        }
+    }
+    ','
 }
 
 #[cfg(test)]
@@ -1237,10 +1273,21 @@ mod testler {
             "hesap makinesinde ortalamamı hesapla", "ekran çözünürlüğünü değiştir", "/ara lofi", "1e200 yüzde 1e200 kaç", "1.000'in yüzde 20'si kaç", "2026-12-23 kaç",
             "Masaüstünde Ödev klasörünün içine Rapor adında klasör oluştur", "YouTube'da lofi aç, Spotify aç", "YouTube'dan indirdiğim dosyayı aç",
             "Google'da Drive'da ödev ara", "YouTube'da bu kanalda Python ara", "YouTube'da otomatik oynatmayı aç", "YouTube'da bu kanalı aç",
-            "Vikipedi'de İngilizce sayfasını aç", "internetten annemi ara", "YouTube'da müzik aç", "annemi ara", "Spotify'ı aç", "Spotify'da müzik çal", "Spotify'da bu şarkıyı çal", "Spotify'da çalma listemi aç", "Spotify'ı kapat", "Masaüstünde Ödev adlı klasörü aç", "hesap makinesinde 1234567890 çarpı 123456789 yap", "YouTube'da lofi aç\nsil", "", "aç", "youtube'da aç",
+            "Vikipedi'de İngilizce sayfasını aç", "internetten annemi ara", "internet'ten annemi ara", "internet ten annemi ara", "YouTube'da müzik aç", "annemi ara", "Spotify'ı aç", "Spotify'da müzik çal", "Spotify'da bu şarkıyı çal", "Spotify'da çalma listemi aç", "Spotify'ı kapat", "Masaüstünde Ödev adlı klasörü aç", "hesap makinesinde 1234567890 çarpı 123456789 yap", "YouTube'da lofi aç\nsil", "", "aç", "youtube'da aç",
         ] {
             assert_eq!(coz(m), None, "{m}");
         }
+    }
+
+    #[test]
+    fn video_adresi_ve_ondalik_ayrac() {
+        assert!(youtube_videosu("https://www.youtube.com/watch?v=1") && youtube_videosu("HTTPS://WWW.YOUTUBE.COM/watch?v=1") && youtube_videosu("youtube.com/watch?v=1"));
+        assert!(!youtube_videosu("https://ornek.com/not?link=https://www.youtube.com/watch?v=1") && !youtube_videosu("https://www.youtube.com/"));
+        assert!(video_sayfasi("chrome.exe", "", Some("HTTPS://WWW.YouTube.com/watch?v=1")));
+        let t = |a| makine_tuslari("3,5*2=", a).collect::<Vec<_>>();
+        assert_eq!(t('.'), ["esc", "3", ".", "5", "*", "2", "enter"]);
+        assert_eq!(t(',')[2], ",");
+        assert!([',', '.'].contains(&ondalik_ayrac()));
     }
 
     #[test]

@@ -474,7 +474,9 @@ impl Yol<'_> {
             return Some(Ok(Sonuc::Bitti(format!("{yer}deki metnin tamamını okuyamadım, yarım kalmış olabilir; göndermedim. Bakıp Enter'a sen bas."))));
         };
         if !ayni_metin(&kutuda, metin) {
-            let kalan = metin.strip_prefix(kutuda.as_str()).filter(|_| !kutuda.is_empty())?;
+            // Zengin metin kutusu degerin sonuna satir sonu ekler.
+            let kutuda = kutuda.trim_end_matches(['\r', '\n']);
+            let kalan = metin.strip_prefix(kutuda).filter(|_| !kutuda.is_empty())?;
             let yaz = || {
                 self.yap(o, Action::Key { combo: "ctrl+end".into() })?;
                 match self.bekle(h, self.sure.oge, |o| kutu(o).filter(|k| k.focused))? {
@@ -548,7 +550,7 @@ impl Yol<'_> {
         if self.kalan != Asama::Once {
             if belge {
                 // Belgede bizden once de yazi olabilir: yalniz sonunda metnin tamami duruyorsa kesindir.
-                let var = k.value.as_deref().is_some_and(|v| gorunen(v).trim_end().ends_with(metin.as_str()));
+                let var = self.tam_deger(&k).is_some_and(|v| v.trim_end().ends_with(metin.as_str()));
                 return Ok(match var {
                     true => Sonuc::Bitti(format!("Metin {ad} içinde zaten yazılı.")),
                     false => Sonuc::Teyit(format!("Metnin bir kısmını {ad} içine yazmış olabilirim. Baştan yazayım mı?")),
@@ -562,7 +564,7 @@ impl Yol<'_> {
             // Var olan yazinin sonuna eklenir; secili metin silinmesin.
             self.yap(&o, Action::Key { combo: "ctrl+end".into() }).map_err(once)?;
             o = self.bak(h).map_err(once)?;
-            if k.value.as_deref().is_some_and(|v| !v.trim().is_empty() && !v.ends_with('\n')) {
+            if self.tam_deger(&k).or(k.value).is_some_and(|v| !v.trim().is_empty() && !v.ends_with('\n')) {
                 metin.insert(0, '\n');
             }
         } else {
@@ -739,8 +741,15 @@ fn balon_eki(ad: &str) -> String {
 /// Sohbet satirinin adi son mesajin onizlemesini de tasir: "Ahmet 14:20 selam" -> "Ahmet".
 pub fn onizlemesiz(ad: &str) -> String {
     let v: Vec<&str> = ad.split_whitespace().collect();
-    let n = v.iter().position(|w| zaman_mi(&fold(w))).filter(|i| *i > 0).unwrap_or(v.len());
+    let n = zaman_yeri(&v.iter().map(|w| fold(w)).collect::<Vec<_>>()).unwrap_or(v.len());
     v[..n].join(" ")
+}
+
+/// Adi son mesajdan ayiran zamanin yeri. Ardindan saat gelen gun adi soyaddir: "Ali Cuma 14:20".
+fn zaman_yeri<S: AsRef<str>>(v: &[S]) -> Option<usize> {
+    let i = v.iter().position(|w| zaman_mi(w.as_ref())).filter(|i| *i > 0)?;
+    let saat = |w: &str| w.contains(':') && zaman_mi(w);
+    Some(if !saat(v[i].as_ref()) && v.get(i + 1).is_some_and(|w| saat(w.as_ref())) { i + 1 } else { i })
 }
 
 fn zaman_mi(s: &str) -> bool {
@@ -753,26 +762,25 @@ fn zaman_mi(s: &str) -> bool {
 fn satir_adi(ad: &str) -> String {
     let s = sade_ad(ad);
     let v: Vec<&str> = s.split(' ').collect();
-    match v.iter().position(|w| zaman_mi(w)) {
-        Some(i) if i > 0 => v[..i].join(" ").trim_end_matches(',').to_string(),
-        _ => s,
+    match zaman_yeri(&v) {
+        Some(i) => v[..i].join(" ").trim_end_matches(',').to_string(),
+        None => s,
     }
 }
 
-/// Arama kutusunun altindaki sohbet listesi ogeleri. Aramada "Mesajlar" basligindan sonrasi ayni
-/// sohbetin icindeki iletilerdir; ardindan kisiler geliyorsa kesilmez.
+/// Arama kutusunun altindaki sohbet listesi ogeleri. Aramada "Mesajlar" basligindan sonrasi, bir sonraki
+/// basliga dek, sohbetlerin icindeki iletilerdir.
 fn liste<'o>(o: &'o Observation, arama: Rect) -> impl Iterator<Item = &'o Element> {
     let sol = move |e: &&Element| e.rect.center().1 > arama.y + arama.h && e.rect.center().0 < arama.x + arama.w + arama.h;
     let baslik = |adlar: &'static [&'static str]| {
-        o.elements.iter().filter(sol).filter(move |e| e.role == "text" && adlar.contains(&sade_ad(&e.name).as_str())).map(|e| e.rect.y).max()
+        o.elements.iter().filter(sol).filter(move |e| e.role == "text" && adlar.contains(&sade_ad(&e.name).as_str())).map(|e| e.rect.y)
     };
-    let mesajlar = baslik(&["mesajlar", "messages"]);
-    let kisiler = baslik(&["kisiler", "contacts", "diger kisiler", "gruplar", "groups", "ortak gruplar"]);
-    let sinir = mesajlar.filter(|m| kisiler.is_none_or(|k| k < *m)).unwrap_or(i32::MAX);
+    let mesajlar = baslik(&["mesajlar", "messages"]).max().unwrap_or(i32::MAX);
+    let kisiler = baslik(&["kisiler", "contacts", "diger kisiler", "gruplar", "groups", "ortak gruplar"]).filter(|k| *k > mesajlar).min().unwrap_or(i32::MAX);
     o.elements
         .iter()
         .filter(sol)
-        .filter(move |e| e.rect.y < sinir && e.enabled && matches!(e.role.as_str(), "row" | "cell" | "button" | "link" | "text" | "group"))
+        .filter(move |e| !(mesajlar..kisiler).contains(&e.rect.y) && e.enabled && matches!(e.role.as_str(), "row" | "cell" | "button" | "link" | "text" | "group"))
 }
 
 /// Adi aranan ile kesin ayni olan satirlar; bir satirin ic ice ogeleri tek sayilir.
@@ -796,9 +804,8 @@ fn adaylar(o: &Observation, arama: Rect, aranan: &str) -> Vec<Element> {
 fn sohbet_adlari(o: &Observation, arama: Rect) -> Vec<String> {
     liste(o, arama)
         .filter_map(|e| {
-            let n = satir_adi(&e.name).split(' ').count();
-            let ad: Vec<&str> = e.name.split_whitespace().take(n).collect();
-            (n <= 4).then(|| ad.join(" ").trim_end_matches(',').to_string())
+            let ad = onizlemesiz(&e.name);
+            (ad.split(' ').count() <= 4).then(|| ad.trim_end_matches(',').to_string())
         })
         .filter(|a| !a.is_empty())
         .collect()

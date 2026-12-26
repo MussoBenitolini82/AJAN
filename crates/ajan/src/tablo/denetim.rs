@@ -18,8 +18,17 @@ fn sayi(h: &Hucre) -> Option<f64> {
     if let Hucre::Sayi(s) = h { Some(s.deger()) } else { None }
 }
 
+/// "Toplam İskonto", "KDV Toplamı" tek kalemdir; "KDV Dahil Toplam" gercek toplamdir.
+fn ara_kalem(f: &str) -> bool {
+    let var = |a: &[&str]| f.split(|c: char| !c.is_alphanumeric()).any(|k| a.iter().any(|x| k.starts_with(x)));
+    var(&["iskonto", "indirim", "kdv", "otv", "tevkifat", "stopaj"]) && !var(&["dahil", "haric", "genel"])
+}
+
 fn toplam_etiketi(f: &str) -> bool {
     let f = f.trim_end_matches([':', ' ', '.']);
+    if ara_kalem(f) {
+        return false;
+    }
     ["toplam", "genel toplam", "ara toplam", "total", "grand total", "subtotal", "yekun", "odenecek", "vergiler dahil"].iter().any(|t| f.starts_with(t))
         || f.ends_with(" toplam") || f.ends_with(" toplami")
 }
@@ -86,7 +95,9 @@ fn satir_toplamlari(s: &Sayfa, bas: &[String], ust: usize, o: &mut Sonuc) {
             }
             match h {
                 Some(Hucre::Sayi(x)) => {
-                    let indirim = r.iter().map(metin).any(|m| m.starts_with("iskonto") || m.starts_with("indirim"));
+                    let indirim = r.iter().map(metin).any(|m| {
+                        m.starts_with("iskonto") || m.starts_with("indirim") || m.contains("toplam") && ara_kalem(&m) && (m.contains("iskonto") || m.contains("indirim"))
+                    });
                     let x = if indirim { -x.deger().abs() } else { x.deger() };
                     hepsi += x;
                     oba += x;
@@ -125,9 +136,10 @@ fn sutun_toplami(s: &Sayfa, bas: &[String], ust: usize, o: &mut Sonuc) {
         }
         p
     };
-    let kurallar: [&dyn Fn(&[f64]) -> Vec<f64>; 2] = [&toplam, &carpim];
-    let en_iyi = kurallar.iter().map(|k| {
-        aday.iter().filter(|(_, v, t)| !k(v).iter().any(|x| yakin(*x, *t, 1))).map(|a| a.0).collect::<Vec<_>>()
+    // Toplamda her kalemin yuvarlamasi birikir, carpimda tek yuvarlama vardir.
+    let kurallar: [(&dyn Fn(&[f64]) -> Vec<f64>, bool); 2] = [(&toplam, true), (&carpim, false)];
+    let en_iyi = kurallar.iter().map(|(k, birikir)| {
+        aday.iter().filter(|(_, v, t)| !k(v).iter().any(|x| yakin(*x, *t, if *birikir { v.len() } else { 1 }))).map(|a| a.0).collect::<Vec<_>>()
     }).min_by_key(Vec::len).unwrap_or_default();
     if en_iyi.len() * 4 > aday.len() {
         return;
@@ -170,6 +182,18 @@ mod tests {
         f[4] = &["", "", "İskonto", "8,00"];
         f[5] = &["", "", "Genel Toplam", "32,00"];
         assert!(denetle(&sayfa(&bas, &f)).uyarilar.is_empty());
+    }
+
+    #[test]
+    fn toplam_iskonto_ve_kdv_toplami_kalemdir() {
+        let bas = ["Ürün", "Tutar"];
+        let d = denetle(&sayfa(&bas, &[&["A", "100"], &["B", "300"], &["Toplam İskonto", "50"], &["Genel Toplam", "350"]]));
+        assert!(d.uyarilar.is_empty() && d.tutan == 1, "{d:?}");
+        let mut f: Vec<&[&str]> = vec![&["A", "100"], &["B", "300"], &["Ara Toplam", "400"], &["KDV Toplamı", "80"], &["KDV Dahil Toplam", "480"]];
+        let d = denetle(&sayfa(&bas, &f));
+        assert!(d.uyarilar.is_empty() && d.tutan == 2, "{d:?}");
+        f[4] = &["KDV Dahil Toplam", "490"];
+        assert_eq!(denetle(&sayfa(&bas, &f)).uyarilar.len(), 1);
     }
 
     #[test]

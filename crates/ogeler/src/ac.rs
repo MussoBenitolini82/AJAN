@@ -160,6 +160,8 @@ fn magaza_uygulamalari(out: &mut Vec<Kayit>) -> windows::core::Result<()> {
 
 /// Baslat menusundeki uygulamalarin adlari (onbellekli).
 pub fn uygulama_adlari() -> Vec<String> {
+    // Magaza listesi COM ister; cagiran baska kipte actiysa onunki kullanilir.
+    let _com = Com::new();
     baslat_menusu().into_iter().map(|k| k.ad).collect()
 }
 
@@ -177,9 +179,11 @@ fn baslat_menusu() -> Vec<Kayit> {
     let mut v = Vec::new();
     kisayollar(&FOLDERID_Programs, &mut v);
     kisayollar(&FOLDERID_CommonPrograms, &mut v);
-    let _ = magaza_uygulamalari(&mut v);
-    if let Ok(mut g) = kilit.lock() {
-        *g = Some((Instant::now(), v.clone()));
+    // Eksik liste saklanmaz: iki dakika boyunca magaza uygulamalari bulunamazdi.
+    if magaza_uygulamalari(&mut v).is_ok() {
+        if let Ok(mut g) = kilit.lock() {
+            *g = Some((Instant::now(), v.clone()));
+        }
     }
     v
 }

@@ -138,6 +138,11 @@ pub(crate) fn real_choice(row: Option<Rect>, opened: Instant, now: Instant, last
     }
 }
 
+/// Sayfadaki dugmeye az once gercekten basildi mi. Esc durdurur, hicbir seye izin vermez.
+pub(crate) fn recent(last: Option<PhysicalInput>, now: Instant) -> bool {
+    last.is_some_and(|p| p.kind != PhysicalKind::Escape && now.saturating_duration_since(p.at) <= Duration::from_millis(600))
+}
+
 /// Ayni anda tek onay istegi.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Slot(Arc<AtomicBool>);
@@ -317,6 +322,15 @@ mod tests {
         assert_eq!(real_click(ALLOW, &a, c.last), Err(Refusal::Injected));
         assert_eq!(real_click(Rect { x: 0, ..ALLOW }, &c.attempt, c.last), Err(Refusal::Outside));
         assert_eq!(real_click(ALLOW, &key(PhysicalKind::Enter).attempt, c.last), Err(Refusal::NeedsClick));
+    }
+    #[test]
+    fn yeni_basis_esc_olamaz() {
+        let t0 = Instant::now();
+        let p = |kind| Some(PhysicalInput { kind, at: t0, tick: 0, seq: 1 });
+        let ms = |n| t0 + Duration::from_millis(n);
+        assert!(recent(p(PhysicalKind::Click { x: 1, y: 1 }), ms(500)) && recent(p(PhysicalKind::Enter), ms(500)));
+        assert!(!recent(p(PhysicalKind::Enter), ms(601)) && !recent(None, t0));
+        assert!(!recent(p(PhysicalKind::Escape), ms(10)), "durdurma basisi devam ettirmez");
     }
     #[test]
     fn menu_secimi() {

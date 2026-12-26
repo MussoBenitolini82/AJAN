@@ -107,7 +107,8 @@ pub fn kesisim(a: Rect, b: Rect) -> Rect {
 /// Ogenin gorunen parcasi: merkezi tiklanabilir olsun diye pencereye kirpilir. Pencereden tasan
 /// acilir listeler yalniz ekrana kirpilir. Gorunmuyorsa None.
 pub fn gorunen(d: &Dugum, pencere: Rect, ekran: Rect) -> Option<Rect> {
-    if d.disarida || d.rect.is_empty() {
+    // Simge durumundaki pencerenin alani bostur; eski yerler baska pencerenin ustune duser.
+    if d.disarida || d.rect.is_empty() || pencere.is_empty() {
         return None;
     }
     let ic = kesisim(d.rect, pencere);
@@ -258,6 +259,7 @@ mod tests {
         let mut a = d(50000, "a", 950, 790);
         a.rect.h = 100;
         assert_eq!(gorunen(&a, P, P), Some(Rect { x: 950, y: 790, w: 50, h: 10 }));
+        assert_eq!(gorunen(&a, Rect::default(), P), None, "simge durumundaki pencere");
         // Pencereden tasan acilir liste ekranda kalir.
         let a = d(50007, "a", 100, 900);
         let ekran = Rect { x: -500, y: 0, w: 2000, h: 2000 };

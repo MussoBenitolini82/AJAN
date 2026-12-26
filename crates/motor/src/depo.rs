@@ -16,7 +16,8 @@ pub(crate) fn ortam(cmd: &mut Command) {
     const AYAR: [(&str, &str); 4] = [
         ("core.fsmonitor", "false"),
         // `git diff` dizini yazinca post-index-change kancasini calistirir.
-        ("core.hooksPath", "/dev/null"),
+        // Windows'ta `/dev/null` gecerli surucude gercek bir klasordur.
+        ("core.hooksPath", if cfg!(windows) { "NUL" } else { "/dev/null" }),
         ("diff.submodule", "short"),
         ("status.submoduleSummary", "false"),
     ];
@@ -36,14 +37,56 @@ pub(crate) fn denetle(komut: &str, dizin: Option<&str>) -> Result<(), String> {
     // `log` ve `branch` calisma agacina, dolayisiyla alt modullerin icine bakmaz.
     let moduller = match s.next() {
         Some("status" | "diff") => true,
-        Some("log") => false,
+        Some("log" | "branch") => false,
         _ => return Ok(()),
     };
     let mut kalan = EN_COK_MODUL;
     depo(Path::new(dizin.unwrap_or(".")), false, moduller, &mut kalan)
 }
 
+/// Depo baska yere bagliysa git o yolu daha ayarina bakarken acar; ag yolu once burada yakalanir.
+fn bag_yerel(dizin: &Path) -> Result<(), String> {
+    let agda = || Err("depo ağ yoluna bağlı".to_string());
+    let oku = |p: &Path| std::fs::read(p).map(|b| String::from_utf8_lossy(&b[..b.len().min(1 << 16)]).into_owned()).unwrap_or_default();
+    let Ok(dizin) = std::fs::canonicalize(dizin) else { return Ok(()) };
+    for d in dizin.ancestors() {
+        let g = d.join(".git");
+        let Ok(m) = std::fs::symlink_metadata(&g) else { continue };
+        if m.file_type().is_symlink() && std::fs::read_link(&g).map_or(true, |h| ag_yolu(&h.to_string_lossy())) {
+            return agda();
+        }
+        let mut git = g.clone();
+        if m.is_file() {
+            let ic = oku(&g);
+            let hedef = ic.trim().strip_prefix("gitdir:").unwrap_or("").trim();
+            if ag_yolu(hedef) {
+                return agda();
+            }
+            git = d.join(hedef);
+        }
+        let ortak = oku(&git.join("commondir"));
+        if ag_yolu(&ortak) {
+            return agda();
+        }
+        for k in [git.clone(), git.join(ortak.trim())] {
+            if oku(&k.join("objects/info/alternates")).lines().any(ag_yolu) {
+                return agda();
+            }
+        }
+        break;
+    }
+    Ok(())
+}
+
+/// Calisma agaci baska klasore tasinmissa sorgu oradaki dosyayi (or. `.ssh`) yazdirabilir. Alt modul ve
+/// ek agacta hedefin kendi `.git`i vardir ve sorgu onun icinden yapilir.
+fn agac_yerinde(dizin: &Path, git_dizini: &Path, agac: &str) -> bool {
+    let (Ok(d), Ok(a)) = (std::fs::canonicalize(dizin), std::fs::canonicalize(git_dizini.join(agac))) else { return false };
+    d.starts_with(&a) && a.join(".git").exists()
+}
+
 fn depo(dizin: &Path, alt: bool, moduller: bool, kalan: &mut usize) -> Result<(), String> {
+    bag_yerel(dizin)?;
     let git = |arg: &'static [&'static str]| {
         let mut c = Command::new("git");
         c.args(arg).current_dir(dizin);
@@ -61,6 +104,13 @@ fn depo(dizin: &Path, alt: bool, moduller: bool, kalan: &mut usize) -> Result<()
     });
     let ayar = ayar.ok_or("deponun ayarı okunamadı")?;
     let yerel = ayar_bak(&String::from_utf8_lossy(&ayar))?;
+    for k in String::from_utf8_lossy(&ayar).split('\0') {
+        let Some(agac) = k.strip_prefix("core.worktree\n") else { continue };
+        let g = cikti(git(&["rev-parse", "--absolute-git-dir"])).ok_or("deponun yeri okunamadı")?;
+        if !agac_yerinde(dizin, Path::new(String::from_utf8_lossy(&g).trim()), agac) {
+            return Err("depo başka bir klasörü gösteriyor".into());
+        }
+    }
     let dosya = match dosya {
         None => return Ok(()),
         Some(Some(d)) => d,
@@ -115,6 +165,7 @@ fn zararsiz(ad: &str, deger: &str) -> bool {
         | "rebase" | "rerere" | "index" | "pack" | "feature" | "i18n" | "tag" | "commit" | "notes" | "stash" | "url"
         | "http" | "alias" | "gui" | "gitflow" => true,
         "core" => match son {
+            // Yerel hedefine `agac_yerinde` bakar.
             "worktree" => !ag_yolu(deger),
             // fsmonitor ve hookspath `ortam` ile ezilir; sshcommand yalniz ag islerinde calisir.
             "fsmonitor" | "hookspath" | "sshcommand" | "repositoryformatversion" | "filemode" | "bare"
@@ -202,6 +253,34 @@ mod tests {
             assert!(!zararsiz(ad, "x"), "{ad}");
         }
         assert!(!zararsiz("core.worktree", "//sunucu/pay") && zararsiz("core.worktree", "../../../alt"));
+    }
+
+    #[test]
+    fn baska_yere_bagli_depo_onaya_gider() {
+        let k = std::env::temp_dir().join(format!("ajan-depo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&k);
+        for d in ["gizli", "a/.git/info", "b/.git", "c", "m/alt", "m/.git/modules/alt"] {
+            std::fs::create_dir_all(k.join(d)).unwrap();
+        }
+        let git = |d: &str, arg: &[&str]| assert!(Command::new("git").args(arg).current_dir(k.join(d)).output().unwrap().status.success());
+        git("a", &["init", "-q"]);
+        for komut in ["git status", "git branch"] {
+            assert_eq!(denetle(komut, k.join("a").to_str()), Ok(()), "{komut}");
+        }
+        git("a", &["config", "core.worktree", "../../gizli"]);
+        assert!(denetle("git diff", k.join("a").to_str()).is_err());
+        git("a", &["config", "core.worktree", ".."]);
+        assert_eq!(denetle("git diff", k.join("a").to_str()), Ok(()), "kendi klasoru");
+        git("a", &["config", "include.path", "x"]);
+        assert!(denetle("git branch", k.join("a").to_str()).is_err());
+        std::fs::write(k.join("c/.git"), "gitdir: //sunucu.invalid/pay\n").unwrap();
+        assert!(bag_yerel(&k.join("c")).is_err());
+        std::fs::write(k.join("b/.git/commondir"), "\\\\sunucu\\pay\n").unwrap();
+        assert!(bag_yerel(&k.join("b")).is_err());
+        std::fs::write(k.join("m/alt/.git"), "gitdir: ../.git/modules/alt\n").unwrap();
+        assert_eq!(bag_yerel(&k.join("m/alt")), Ok(()));
+        assert!(agac_yerinde(&k.join("m/alt"), &k.join("m/.git/modules/alt"), "../../../alt"));
+        let _ = std::fs::remove_dir_all(&k);
     }
 
     #[test]

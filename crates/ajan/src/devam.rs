@@ -103,7 +103,7 @@ pub fn komut_mu(metin: &str) -> bool {
 }
 
 pub fn vazgec_mi(metin: &str) -> bool {
-    matches!(sade(metin).as_str(), "vazgec" | "vazgectim" | "bosver" | "devam etme" | "gerek yok" | "gerek kalmadi")
+    matches!(sade(metin).as_str(), "vazgec" | "vazgectim" | "bosver" | "bos ver" | "devam etme" | "gerek yok" | "gerek kalmadi")
 }
 
 /// `once`: is basindaki `stop.epoch()`. Durdurma ve yeni istek araya girme sayilmaz.

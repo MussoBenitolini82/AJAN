@@ -369,6 +369,49 @@ fn gizli_pencereler_izlenmez() {
     assert!(!korumali(&pencere("chrome.exe", "Haberler - Chrome")));
 }
 
+/// Durumu basliginda yazan sayfa ayni sayfadir; baska sekmedeki yazi beklenen yazi degildir.
+#[test]
+fn baslik_degisimi_ve_baska_sekme() {
+    for (a, b, baska) in [
+        ("Tükendi - Kulaklık", "Stokta - Kulaklık", false),
+        ("Tükendi - Kulaklık - Google Chrome", "Stokta - Kulaklık - Google Chrome", false),
+        ("(3) Gelen - Google Chrome", "(4) Gelen - Google Chrome", false),
+        ("Kulaklık - Mağaza - Google Chrome", "Son dakika haberleri - Google Chrome", true),
+        ("Mağaza - Google Chrome", "Yeni Sekme - Google Chrome", true),
+    ] {
+        assert_eq!(baska_sayfa(a, b), baska, "{a} / {b}");
+    }
+    let dene = |baslik: &str, yazi: &[&str], ilk: &str| {
+        let o = sahte(vec![kare(1, baslik, yazi, 9)], &[]);
+        izle(&o, &Kosul::Yazi("Tamamlandı".into()), Some((1, ilk.into()))).is_some_and(|m| m.contains("göründü"))
+    };
+    // Odeme bitince ayni sekmenin basligi bambaska olabilir: haber kaybolmaz, sayfanin adi soylenir.
+    let o = sahte(vec![kare(1, "Teşekkürler - Google Chrome", &["Siparişiniz alındı"], 9)], &[]);
+    let m = izle(&o, &Kosul::Yazi("Siparişiniz alındı".into()), Some((1, "Ödeme - Mağaza - Google Chrome".into()))).unwrap();
+    assert!(m.contains("başka bir sayfada: Teşekkürler"), "{m}");
+    assert!(dene("Derleme - Google Chrome", &["Tamamlandı"], "Derleme - Google Chrome"));
+    assert!(dene("Tamamlandı - Google Chrome", &[], "Derleme - Google Chrome"));
+    // Tarayici olmayan pencerenin basligi serbestce degisir.
+    assert!(dene("Kurulum bitti", &["Tamamlandı"], "Dosyalar kopyalanıyor"));
+}
+
+#[test]
+fn soru_ve_baskasina_haber_izleme_degildir() {
+    for c in [
+        "Bu sayfada derse kaçta başlanıyor söyle", "Bu sayfada Bursa şubesini söyle", "Bu sayfada hafta boyunca ne var söyle", "Ahmet'e hata çıkarsa söyle",
+        "Bu sayfada fiyat düşünce ne oluyor söyle",
+    ] {
+        assert_eq!(cumle(c), None, "{c}");
+    }
+    assert!(cumle("Bu sayfada ne zaman stok gelirse haber ver").is_some());
+    assert_eq!(cumle("Hata çıkarsa bana söyle").as_deref(), Some("/izle hata"));
+    assert_eq!(coz("bu sayfada 15\" ekran gelince haber ver"), Kosul::Anlam("15\" ekran gelince".into()));
+    for m in ["Sonuç bulunamadı", "Kayıt bulunamadı", "Eşleşme bulunamadı", "Hata: 0"] {
+        assert!(!hata_mi(m), "{m}");
+    }
+    assert!(hata_mi("Hata: 0 bayt alındı") && hata_mi("Sayfa bulunamadı"));
+}
+
 /// Bagimsiz kontrolde bulunanlar.
 #[test]
 fn hata_sayaci_ve_karisik_kosul() {

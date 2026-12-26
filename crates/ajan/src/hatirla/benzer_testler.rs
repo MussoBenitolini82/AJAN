@@ -231,6 +231,25 @@ fn rica_ve_su() {
     }
 }
 
+/// Tek harfli adlar ek, ek gibi biten adlar ekli sanilmaz.
+#[test]
+fn harfler_ve_ek_gibi_biten_adlar() {
+    let ayni = |a: &str, b: &str| {
+        let (a, b) = (aranan(a).unwrap(), aranan(b).unwrap());
+        a == b || benzer::tek(&a, [b.as_str()].into_iter()).is_some()
+    };
+    for (a, b) in [
+        ("Kanal A aç", "Kanal E aç"), ("Sınıf A aç", "Sınıf E aç"), ("Disk A aç", "Disk E aç"), ("Sayfa I aç", "Sayfa U aç"), ("Sayfa I aç", "Sayfa aç"), ("Zoom in aç", "Zoom aç"),
+        ("Sign in tıkla", "Sign tıkla"), ("Ajanda ayarlarını aç", "Ajan'da ayarlarını aç"), ("Maliye haberlerini aç", "Mali'ye haberlerini aç"), ("Mardin hava durumunu aç", "Mart hava durumunu aç"),
+        ("Benzin fiyatlarını göster", "Benz fiyatlarını göster"), ("Kantin menüsünü aç", "Kant menüsünü aç"),
+    ] {
+        assert!(!ayni(a, b) && !ayni(b, a), "{a} = {b}");
+    }
+    for (a, b) in [("Chrome'u aç", "Chrome aç"), ("Zoom'un ayarlarını aç", "Zoom ayarlarını aç"), ("Ajandayı aç", "Ajanda aç"), ("Mardin'in hava durumunu aç", "Mardin hava durumunu aç")] {
+        assert!(ayni(a, b) && ayni(b, a), "{a} != {b}");
+    }
+}
+
 /// Eski surumun yazdigi dosya okunur ve benzer sozle bulunur.
 #[test]
 fn eski_kayit_dosyasi() {

@@ -633,9 +633,9 @@ fn baslat(ses: &Arc<Ses>, ui: &Ui, stop: &StopToken, kayit: bool) -> String {
         let _birak = birak;
         let m = oturumu_yurut(&oturum, &ses, &ui, &stop, &dizin, &ayar_yolu, kayit).unwrap_or_else(|e| e);
         ui.dinleme_bitti();
+        if stop.state() == GuardState::Stopped { ui.say(&m) } else { ui.notify(&m) }
         // Model ayarla degismis olabilir; ilk sozde beklenmesin.
         ses.onceden_yukle();
-        if stop.state() == GuardState::Stopped { ui.say(&m) } else { ui.notify(&m) }
     });
     if is.is_err() { "Ses ayarı başlatılamadı.".into() } else { String::new() }
 }

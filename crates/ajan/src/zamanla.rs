@@ -199,7 +199,9 @@ fn guncelle(liste: &mut Vec<Is>, simdi: u64, fark: Fark) -> (bool, Vec<Is>) {
             // Saat ya da saat dilimi değiştiyse sıradaki zaman yeniden bulunur. Çok ilerideki
             // `son`, yanlış kurulmuş saatten kalmıştır.
             let son = i.son.filter(|s| *s < simdi + 2 * GUN as u64).unwrap_or(0);
-            i.sonraki = ileri(i.kural, i.sonraki, simdi.max(son), fark);
+            // Aralıklı işte yinelenecek bir saat yok; geri alınan saati beklemesin.
+            let taban = if matches!(i.kural, Kural::Aralik { .. }) { simdi } else { simdi.max(son) };
+            i.sonraki = ileri(i.kural, i.sonraki, taban, fark);
         }
         true
     });
@@ -667,6 +669,14 @@ fn komut_denetle(k: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// "25.00'da", "18.00-19.00"; "3.5" değil.
+fn noktali_saat(s: &str) -> bool {
+    s.split_once('.').is_some_and(|(a, b)| {
+        let n = b.bytes().take_while(u8::is_ascii_digit).count();
+        a.len() <= 2 && a.bytes().all(|c| c.is_ascii_digit()) && n == 2 && b[n..].starts_with(['\'', '-'])
+    })
+}
+
 /// Baştaki zamanı ve kalan işi ayırır; iş metni aynen kalır.
 fn ayristir(metin: &str) -> Result<(Zaman, &str), String> {
     let v = ayir(metin);
@@ -678,7 +688,7 @@ fn ayristir(metin: &str) -> Result<(Zaman, &str), String> {
     if matches!(kalan.first(), Some(&"ve" | &"veya" | &"ile" | &"ya" | &"-"))
         || (0..kalan.len()).any(|i| saatsiz && saat_coz(kalan, i).is_some())
         // "18:00-19:00", "25:00": saat sanılıp anlaşılamayan sözcük işe karışmasın.
-        || kalan.first().is_some_and(|k| k.starts_with(|c: char| c.is_ascii_digit()) && k.contains(':'))
+        || kalan.first().is_some_and(|k| k.starts_with(|c: char| c.is_ascii_digit()) && k.contains(':') || saatsiz && noktali_saat(k))
     {
         return Err(format!("Tek bir zaman yaz, saati günün hemen yanına koy. {ORNEK}"));
     }
@@ -861,7 +871,12 @@ pub fn cumle(metin: &str) -> Option<String> {
     let i = if zaman_coz(&t, bas).is_some() { bas } else { (bas + 1..t.len().min(bas + 7)).find(|i| t[*i] == "her")? };
     let z = zaman_coz(&t, i)?;
     // "bir de youtube'u aç" saat bir degildir.
-    if matches!(t[i..], ["bir", "de", ..]) {
+    let zs = &t[i..z.son];
+    if matches!(zs, ["birde"] | [.., "bir", "de"]) && !zs.contains(&"saat") && z.dilim.is_none() {
+        return None;
+    }
+    // "hafta içi sunumunu aç": yineleme "her" ya da saatle söylenir.
+    if zs[0].starts_with("hafta") && z.ne == Ne::Hafta(31) && z.dk.is_none() && !zs.contains(&"her") {
         return None;
     }
     let mut son = t.len();
@@ -883,7 +898,9 @@ pub fn cumle(metin: &str) -> Option<String> {
     }
     // "her gün 9'da başlayan dersi aç": zaman işin değil, nesnenin.
     let ilk = t[z.son];
-    if ["yan", "yen", "lan", "len", "gan", "ten", "tan", "ki"].iter().any(|e| ilk.ends_with(e)) || ilk == "olan" {
+    if ["yan", "yen", "lan", "len", "gan", "ten", "tan", "ki"].iter().any(|e| ilk.ends_with(e)) || matches!(ilk, "olan" | "degil")
+        || ["digi", "dugu", "tigi", "tugu", "ecegi", "acagi"].iter().any(|e| ilk.contains(e))
+    {
         return None;
     }
     let zaman = &metin[v[i].bas..v[z.son - 1].son];
@@ -1036,6 +1053,7 @@ mod tests {
             "her gün indirilenleri 18:00'de düzenle", "her ayın 32'sinde X", "her gün 9'da 18:00'de X",
             "her gün 9'da /zamanla her gün 10'da X", "her gün 9'da her cuma 10'da müziği aç", "her gün 9'da 10 dakika sonra müziği kapat",
             "her gün 9'da müziği aç sonra her 5 dakikada bir sesi aç", "9999999 saat sonra X",
+            "her gün 25.00'da X", "her gün 18.00-19.00 X",
         ] {
             assert!(coz(m).is_err(), "{m}: {:?}", coz(m));
         }
@@ -1120,6 +1138,11 @@ mod tests {
         guncelle(&mut v, t + 100, &tr);
         assert_eq!(v[0].sonraki, t + 86_400);
         let mut v = vec![is(Kural::Aralik { dk: 30 }, yanlis)];
+        guncelle(&mut v, t, &tr);
+        assert_eq!(v[0].sonraki, t + 1800);
+        // Aralıklı iş çalıştıktan sonra saat bir gün geri alındı: bir gün beklemez.
+        let mut v = vec![is(Kural::Aralik { dk: 30 }, t + 86_400)];
+        assert_eq!(guncelle(&mut v, t + 86_401, &tr).1.len(), 1);
         guncelle(&mut v, t, &tr);
         assert_eq!(v[0].sonraki, t + 1800);
         // Saat dilimi değişti: 09:00 yeni yerel saatle.
@@ -1235,6 +1258,10 @@ mod tests {
             ("her 2 saatte bir ekran görüntüsü al", "/zamanla her 2 saatte bir ekran görüntüsü al"),
             ("yarın 9'da spotify'ı aç", "/zamanla yarın 9'da spotify'ı aç"),
             ("her gün chrome'u aç", "/zamanla her gün chrome'u aç"),
+            ("hafta içi 9'da chrome'u aç", "/zamanla hafta içi 9'da chrome'u aç"),
+            ("hafta içi her gün chrome'u aç", "/zamanla hafta içi her gün chrome'u aç"),
+            ("yarın saat birde chrome'u aç", "/zamanla yarın saat birde chrome'u aç"),
+            ("her gün 9'da notu ahmet'e gönder", "/zamanla her gün 9'da notu ahmet'e gönder"),
             ("zamanlanmış işlerimi göster", "/zamanla"),
             ("3 numaralı zamanlanmış işi sil", "/zamanla sil 3"),
         ] {
@@ -1249,6 +1276,8 @@ mod tests {
             "yarın 9'da sınavım var", "yarın 9'da geleceğimi ahmet'e yaz", "ahmet'e her gün 9'da geldiğimi yaz", "yarın chrome'u aç",
             "her gün 9'da başlayan dersi aç", "her gün indirilenleri 18:00'de düzenle", "her şeyi kapat", "her pencereyi kapat", "her iki dosyayı aç",
             "müziği aç", "saat kaç", "bugün ne var", "cuma günü ne yapacağım", "18:00 dersini aç", "her gün 9'da ve 18'de müzik çal",
+            "hafta içi sunumunu aç", "haftaiçi raporunu göster", "birde youtube'u aç", "yarın bir de chrome'u aç",
+            "her gün 9'da geleceğimi ahmet'e yaz", "her gün 9'da çektiğim videoyu aç", "her gün 9'da değil 10'da spotify'ı aç",
             "not al: her gün 9'da ilaç", "her gün 9'da", "pazar listesini aç", "yarım saat sonra çayı hatırlat", "/zamanla x", "",
         ] {
             assert_eq!(cumle(m), None, "{m}");

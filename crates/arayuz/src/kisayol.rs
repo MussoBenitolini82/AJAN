@@ -4,7 +4,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 pub(crate) fn parse(combo: &str) -> Result<(HOT_KEY_MODIFIERS, u32), String> {
     let bad = |why: &str| Err(format!("geçersiz kısayol \"{combo}\": {why}"));
     let (mut mods, mut key) = (HOT_KEY_MODIFIERS(0), None);
-    for part in combo.split('+').map(|p| p.trim().to_lowercase()) {
+    for part in combo.split('+').map(|p| p.trim().replace('İ', "i").to_lowercase()) {
         mods |= match part.as_str() {
             "ctrl" | "control" => MOD_CONTROL,
             "alt" => MOD_ALT,
@@ -50,7 +50,7 @@ fn key_code(k: &str) -> Option<u32> {
 /// "ctrl+alt+space" -> "Ctrl+Alt+Boşluk"
 pub(crate) fn pretty(combo: &str) -> String {
     let one = |p: &str| {
-        let p = p.trim().to_lowercase();
+        let p = p.trim().replace('İ', "i").to_lowercase();
         if matches!(p.as_str(), "space" | "bosluk" | "boşluk") {
             return "Boşluk".to_owned();
         }
@@ -67,6 +67,7 @@ mod tests {
     fn cozumler() {
         assert_eq!(parse("ctrl+alt+space"), Ok((MOD_CONTROL | MOD_ALT, 0x20)));
         assert_eq!(parse("Win + J"), Ok((MOD_WIN, 0x4A)));
+        assert_eq!(parse("WİN+SHİFT+J"), Ok((MOD_WIN | MOD_SHIFT, 0x4A)));
         assert_eq!(parse("f9"), Ok((HOT_KEY_MODIFIERS(0), 0x78)));
         assert_eq!(pretty("ctrl+alt+space"), "Ctrl+Alt+Boşluk");
     }

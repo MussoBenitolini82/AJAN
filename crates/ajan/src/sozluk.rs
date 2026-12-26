@@ -290,9 +290,10 @@ pub fn komut_isle_yolla(arg: &str, yol: &Path) -> String {
     match alt.as_str() {
         "ekle" => ekle_isle(kalan, yol, true),
         "sil" => sil_isle(kalan, yol),
-        "unut" => match son_kural(yol).ok().flatten() {
-            Some(k) => sil_isle(&k.yanlis, yol),
-            None => "Öğrendiğim bir düzeltme yok.".into(),
+        "unut" => match son_kural(yol) {
+            Ok(Some(k)) => sil_isle(&k.yanlis, yol),
+            Ok(None) => "Öğrendiğim bir düzeltme yok.".into(),
+            Err(e) => e,
         },
         _ => KULLANIM.into(),
     }

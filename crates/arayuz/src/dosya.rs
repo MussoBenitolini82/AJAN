@@ -4,6 +4,7 @@ use std::io::{ErrorKind, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// Cift tiklaninca kod calistirabilen ya da baska yere goturen turler (guvenlik'teki listeyi kapsar).
 const PROGRAM: &[&str] = &[
@@ -80,8 +81,44 @@ pub(crate) fn ayar_oku(yol: &Path) -> Result<Map<String, Value>, String> {
     }
 }
 
+/// Ayarlar sayfasinin gosterdigi alanlar. Anahtarlar model metni de gosteren sayfaya verilmez.
+const SAYFADAKI: &[&str] = &[
+    "saglayici", "claude_hizli", "claude_guclu", "claude_acik_tut", "sohbet_modu", "ekrana_gore", "gorunum", "ada_hap",
+    "cam_kenar", "uyandirma", "ollama_model", "onaysiz_calis",
+];
+pub(crate) fn sayfaya(mut ayar: Map<String, Value>) -> Map<String, Value> {
+    ayar.retain(|k, _| SAYFADAKI.contains(&k.as_str()));
+    ayar
+}
+
+/// Kayit, sormadan calismayi yeni mi aciyor? Bunu yalniz kullanicinin kendi basisi yapabilir.
+pub(crate) fn sormayi_kapatir(yol: &Path, yama: &Map<String, Value>) -> bool {
+    let acik = |m: &Map<String, Value>| m.get("onaysiz_calis").and_then(Value::as_bool) == Some(true);
+    acik(yama) && !ayar_oku(yol).is_ok_and(|o| acik(&o))
+}
+
+/// Izin cevabi ve sesli ayar da ayni dosyayi degistirir; `ajan` tarafiyla ayni kilit dosyasi tutulur.
+/// Arayuz parcacigi donmasin diye sinirli beklenir.
+fn kilitle(yol: &Path) -> Result<std::fs::File, String> {
+    const EN_COK: Duration = Duration::from_millis(500);
+    let hata = |e: std::io::Error| format!("dosya kilitlenemedi ({e})");
+    if let Some(d) = yol.parent() {
+        std::fs::create_dir_all(d).map_err(hata)?;
+    }
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(yol.with_extension("json.kilit")).map_err(hata)?;
+    let bas = Instant::now();
+    while f.try_lock().is_err() {
+        if bas.elapsed() > EN_COK {
+            return Err("dosya şu an kullanılıyor, yeniden dene".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(f)
+}
+
 /// Yalniz verilen alanlari degistirir. Yarida kalan yazma eski dosyayi bozmaz.
 pub(crate) fn ayar_kaydet(yol: &Path, yama: &Map<String, Value>) -> Result<(), String> {
+    let _kilit = kilitle(yol)?;
     let mut o = ayar_oku(yol)?;
     o.extend(yama.iter().map(|(k, v)| (k.clone(), v.clone())));
     let metin = serde_json::to_string_pretty(&Value::Object(o)).map_err(|e| e.to_string())?;
@@ -201,7 +238,8 @@ mod tests {
         std::fs::write(&p, "\u{feff}{\"saglayici\":\"claude\",\"gemini_api_anahtar\":\"x\"}").unwrap();
         ayar_kaydet(&p, yama).unwrap();
         assert_eq!(Value::Object(ayar_oku(&p).unwrap()), json!({"saglayici":"ollama","gemini_api_anahtar":"x"}));
-        assert_eq!(std::fs::read_dir(p.parent().unwrap()).unwrap().count(), 1, "geçici dosya kaldı");
+        let kalan = || std::fs::read_dir(p.parent().unwrap()).unwrap().flatten().filter(|g| g.path().extension().is_some_and(|u| u == "tmp")).count();
+        assert_eq!(kalan(), 0, "geçici dosya kaldı");
         // Yazma basarisizsa hata doner ve eski dosya durur.
         let mut izin = std::fs::metadata(&p).unwrap().permissions();
         izin.set_readonly(true);
@@ -211,6 +249,46 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         izin.set_readonly(false);
         let _ = std::fs::set_permissions(&p, izin);
-        assert_eq!(std::fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(kalan(), 0);
+    }
+
+    #[test]
+    fn sayfa_anahtari_gormez_ve_sormayi_gizlice_kapatamaz() {
+        let o = |v: Value| v.as_object().unwrap().clone();
+        let s = sayfaya(o(json!({"saglayici": "api", "api_anahtar": "x", "gemini_api_anahtar": "y", "onaysiz_calis": true})));
+        assert_eq!(Value::Object(s), json!({"saglayici": "api", "onaysiz_calis": true}));
+        // Sayfanin okudugu her alan listede.
+        let sayfa = include_str!("skydive.html").replace("\r\n", "\n");
+        let islev = sayfa.split("window.ajanSettings = ").nth(1).and_then(|k| k.split("\n};\n").next()).unwrap();
+        for ad in islev.split("a.").skip(1).filter_map(|k| k.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()) {
+            assert!(SAYFADAKI.contains(&ad), "{ad}");
+        }
+        let k = Klasor::yeni("sormadan");
+        let p = k.0.join("ayarlar.json");
+        let (ac, kapa) = (o(json!({"onaysiz_calis": true})), o(json!({"onaysiz_calis": false})));
+        assert!(sormayi_kapatir(&p, &ac) && !sormayi_kapatir(&p, &kapa));
+        std::fs::write(&p, r#"{"onaysiz_calis":true}"#).unwrap();
+        assert!(!sormayi_kapatir(&p, &ac), "zaten acik: oteki ayarlar kaydedilir");
+    }
+
+    #[test]
+    fn es_zamanli_ayar_kaydi_kaybolmaz() {
+        let k = Klasor::yeni("kilit");
+        let p = k.0.join("ayarlar.json");
+        // `ajan::dosya::kilitle` bu adi kullanir.
+        let oteki = std::fs::File::create(k.0.join("ayarlar.json.kilit")).unwrap();
+        oteki.lock().unwrap();
+        std::thread::scope(|s| {
+            let is = s.spawn(|| ayar_kaydet(&p, json!({"saglayici": "ollama"}).as_object().unwrap()));
+            std::thread::sleep(Duration::from_millis(80));
+            std::fs::write(&p, r#"{"onaysiz_calis":true}"#).unwrap();
+            oteki.unlock().unwrap();
+            is.join().unwrap().unwrap();
+        });
+        assert_eq!(Value::Object(ayar_oku(&p).unwrap()), json!({"onaysiz_calis": true, "saglayici": "ollama"}));
+        // Birakilmayan kilit arayuzu dondurmaz, hicbir sey yazilmaz.
+        oteki.lock().unwrap();
+        assert!(ayar_kaydet(&p, json!({"saglayici": "api"}).as_object().unwrap()).is_err());
+        assert_eq!(ayar_oku(&p).unwrap()["saglayici"], "ollama");
     }
 }

@@ -82,6 +82,12 @@ trait Os: Send + Sync {
 }
 
 struct Win;
+/// GetKeyState, is parcacigi tus iletisi okudukca guncellenir; ileti okumayan parcacikta bayat kalir.
+/// Yeni parcacik sistemdeki durumla baslar.
+fn buyuk_kilit() -> bool {
+    std::thread::spawn(|| unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1 != 0).join().unwrap_or(false)
+}
+
 impl Win {
     /// Odaktaki denetimin klavye duzeni; Store uygulamasinda odak, cerceveden baska parcaciktadir.
     fn layout(&self) -> HKL {
@@ -132,7 +138,7 @@ impl Os for Win {
         // Cince, Japonca ve Korece duzenlerde tuslar IME'ye gider.
         let ime = matches!(self.layout().0 as usize & 0x3FF, 0x04 | 0x11 | 0x12);
         // Olu tuslar sonraki harfle birlesir; Caps Lock harfin buyuklugunu degistirir.
-        let caps = c.is_alphabetic() && unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1 != 0;
+        let caps = c.is_alphabetic() && buyuk_kilit();
         if ime || caps || "^~`´¨¸˙˚°".contains(c) {
             return None;
         }
@@ -160,6 +166,10 @@ impl Os for Win {
                 out.push(pid);
             }
             TRUE
+        }
+        // Sifirda EnumChildWindows butun programlari sayar; pano hepsine acilirdi.
+        if window == 0 {
+            return vec![];
         }
         let window = HWND(window as *mut _);
         let mut pids: Vec<u32> = Vec::new();

@@ -34,7 +34,7 @@ mod win_kirp {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
         GetMessageW, LoadCursorW, PostQuitMessage, SetForegroundWindow, TranslateMessage,
         CS_HREDRAW, CS_VREDRAW, IDC_CROSS, MSG, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WS_EX_LAYERED,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_TIMER, WS_EX_LAYERED,
         WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
     };
 
@@ -121,6 +121,8 @@ mod win_kirp {
     #[link(name = "user32")]
     extern "system" {
         fn RegisterClassW(lp_wnd_class: *const RawWndClassW) -> u16;
+        fn SetTimer(h_wnd: *mut c_void, id: usize, ms: u32, f: *mut c_void) -> usize;
+        fn GetAsyncKeyState(tus: i32) -> i16;
         fn GetDC(h_wnd: *mut c_void) -> *mut c_void;
         fn ReleaseDC(h_wnd: *mut c_void, h_dc: *mut c_void) -> i32;
         fn SetCapture(h_wnd: *mut c_void) -> *mut c_void;
@@ -331,7 +333,8 @@ mod win_kirp {
                 }
                 LRESULT(0)
             }
-            WM_KEYDOWN if wp.0 == VK_ESCAPE => {
+            // Odak alinamadiysa Esc alttaki pencereye gider: zamanlayici tusa kendisi bakar.
+            WM_KEYDOWN | WM_TIMER if if msg == WM_TIMER { GetAsyncKeyState(VK_ESCAPE as i32) < 0 } else { wp.0 == VK_ESCAPE } => {
                 let (iptal, surukluyordu) = SECIM.with(|s| {
                     let mut d = s.borrow_mut();
                     if d.done {
@@ -615,6 +618,7 @@ mod win_kirp {
         unsafe {
             let _ = SetLayeredWindowAttributes(hwnd.0, 0, 75, LWA_ALPHA);
             let _ = SetForegroundWindow(hwnd);
+            let _ = SetTimer(hwnd.0, 1, 30, ptr::null_mut());
         }
 
         let mut msg = MSG::default();
@@ -658,11 +662,12 @@ pub fn kirp_ve_sor(ayar: &Ayarlar, soru: &str) -> Result<String, String> {
         return Ok("Kırpma iptal edildi.".into());
     };
     let istem = istem_olustur(soru);
+    let mut neden = "Ollama kapalı";
 
     if crate::api::ollama_hazir(&ayar.ollama_url) {
         match ollama_vision_sor(&ayar.ollama_url, &ayar.ollama_vision_model, &jpeg, &istem) {
             Ok(cevap) if !cevap.trim().is_empty() => return Ok(cevap),
-            Ok(_) => {}
+            Ok(_) => neden = "görüntü modeli boş yanıt verdi",
             Err(e) => {
                 if let Ok(ocr) = crate::goruntu::ekran_ocr_jpeg(&jpeg) {
                     let kisa: String = ocr.chars().take(1200).collect();
@@ -679,13 +684,16 @@ pub fn kirp_ve_sor(ayar: &Ayarlar, soru: &str) -> Result<String, String> {
     let ocr = crate::goruntu::ekran_ocr_jpeg(&jpeg)?;
     let kisa: String = ocr.chars().take(1200).collect();
     Ok(format!(
-        "**Yerel OCR (Kırpılan Bölge)** *(Ollama kapalı, seçili bölge metni okundu)*:\n{kisa}"
+        "**Yerel OCR (Kırpılan Bölge)** *({neden}, seçili bölge metni okundu)*:\n{kisa}"
     ))
 }
 
 /// Ekran bolgesi yakalar (Windows: saf Win32 katmanli secici + RAM ici WinRT JPEG, macOS: `screencapture -i`).
 /// Iptal veya cok kucuk secimde `Ok(None)` doner.
 pub(crate) fn bolge_kirp() -> Result<Option<Vec<u8>>, String> {
+    // Ikinci secici birincinin ustune acilip ekrani karartir.
+    static SECILIYOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_tek) = SECILIYOR.try_lock() else { return Err("Zaten bir ekran bölgesi seçiliyor.".into()) };
     #[cfg(windows)]
     {
         win_kirp::bolge_kirp()

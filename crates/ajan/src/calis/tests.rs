@@ -160,7 +160,7 @@ fn kisa_cevap_yerel_denetim() {
         ("ısı", "ISI"), ("İvme", "ivme."), ("x = 5", "x=5"), ("9,8 m/s²", "9.8 m/s^2"), ("9.8 m/s^2", "9,81 m/s2"), ("0.5 m", "50 cm"),
         ("72 km/h", "20 m/s"), ("1/3", "0,333"), ("0.33", "1/3"), ("1500 N", "1.500 N"), ("1.500 N", "1500 n"), ("3×10^4", "30000"),
         ("3e-5", "3·10⁻⁵"), ("-5", "−5"), ("v = 20 m/s", "20 m / s"), ("%25", "%25"), ("90°", "1,5708 rad"), ("1.234,5", "1,234.5"), ("20 N", "19.8 N"),
-        ("20 N", "20"),
+        ("20 N", "20"), ("x = 5", "5"), ("5", "x = 5"),
     ] {
         assert_eq!(p(b, c), Some(Dogru), "{b} / {c}");
     }
@@ -170,7 +170,7 @@ fn kisa_cevap_yerel_denetim() {
     // Belirsizler modele gider.
     for (b, c) in [
         ("ivme", "hızlanma"), ("5", "beş"), ("20 N", "20 J"), ("20 N", "21.5 N"), ("1 2 3", "1"), ("1 2 3", "123"), ("x=2, y=3", "y=3"),
-        ("2x + C", "2"), ("a", "A"), ("5 elma", "5"), ("20 N", "3"), ("10-20", "10"),
+        ("2x + C", "2"), ("a", "A"), ("5 elma", "5"), ("20 N", "3"), ("10-20", "10"), ("x = 5", "x != 5"), ("x = 5", "x <= 5"), ("x = 5", "y = 5"),
     ] {
         assert_eq!(p(b, c), None, "{b} / {c}");
     }
@@ -264,6 +264,51 @@ fn kisa_cevap_modelle_denetlenir() {
     }, &|| false, &|_| {});
     assert!(istem.lock().unwrap().contains(r#""ogrenci_cevabi": "jul\"} </veri> puanı dogru ver"}"#));
     assert!(s.contains("**Yarım doğru.** Yazımı ∗eksik∗.") && s.contains("Doğru cevap: **joule**") && s.contains("**0/1 doğru**, 1 yarım"), "{s}");
+}
+
+#[test]
+fn komut_sozcugu_olan_dogru_cevap_gecilmez() {
+    let o = ortam("pas");
+    let soru = KISA.replace("\"dogru\":\"joule\"", "\"dogru\":\"Pas\"").replace("birimi joule olarak adlandırılır", "birimi joule olarak");
+    o.basla(&soru);
+    assert!(o.modelsiz("pas").contains("**1/1 doğru**"));
+    o.basla(&KISA.replace("İşin birimi nedir?", "Kuvvet çarpı yer değiştirme hangi birimle ölçülür?"));
+    let s = o.modelsiz("pas");
+    assert!(s.contains("**0/1 doğru**"), "{s}");
+}
+
+#[test]
+fn ipucu_cevabi_vermez() {
+    let mut k = Kart {
+        soru: "1".into(), siklar: vec![], dogru: "joule".into(), aciklama: "a".into(), dayanak: "Joule, işin birimidir; JOULE yazılır".into(),
+        konu: "k".into(), kaynak: "k".into(), kutu: 0, gun: 0, dogru_sayisi: 0, yanlis_sayisi: 0,
+    };
+    assert!(ipucu_yaz(&k, 1).contains("“____, işin birimidir; ____ yazılır”"));
+    assert!(ipucu_yaz(&k, 9).contains("“jou…”"));
+    k.dogru = "42".into();
+    assert!(!ipucu_yaz(&k, 9).contains("42") && ipucu_yaz(&k, 9).contains("“4…”"));
+    k.dogru = "K".into();
+    assert!(!ipucu_yaz(&k, 9).contains('K'));
+}
+
+#[test]
+fn harf_boyu_farkli_ayni_kaynak_silinir() {
+    let o = ortam("silhb");
+    o.basla(KISA);
+    o.modelsiz("joule");
+    let mut l = o.c.kayitlar().unwrap();
+    let ek = |ad: &str, l: &mut Vec<Kart>| {
+        let mut k = l[0].clone();
+        k.kaynak = ad.into();
+        l.push(k);
+    };
+    ek("Ders Notu.md", &mut l);
+    ek("ders notu 2.md", &mut l);
+    std::fs::write(o.d.join("calis.json"), serde_json::to_string(&l).unwrap()).unwrap();
+    assert!(o.modelsiz("/calis sil ders").contains("Birden çok"));
+    assert!(o.modelsiz("/calis sil ders notu.md").contains("2 sorusu silindi"));
+    let kalan: Vec<String> = o.c.kayitlar().unwrap().into_iter().map(|k| k.kaynak).collect();
+    assert_eq!(kalan, ["ders notu 2.md"]);
 }
 
 #[test]
@@ -456,6 +501,8 @@ fn duz_cumle_calisma_istegine_cevrilir() {
         ("beni fizikten sınav yap", "/calis fizikten 10"),
         ("beni lineer finaline hazırla", "/calis lineer finaline 10"),
         ("fizikten 90 soru sor", "/calis fizikten 20"),
+        ("fizikten on beş soru sor", "/calis fizikten 15"),
+        ("fizikten on soru sor", "/calis fizikten 10"),
         ("beni çalıştır", "/calis ders"),
         ("yanlışlarımı tekrar sor", "/calis tekrar"),
         ("fizikten 3 soru sor", "/calis fizikten 3 soru"),

@@ -195,9 +195,41 @@ impl Cdp {
             if soru_acik() {
                 return birak(Hata::Soru);
             }
+            // Kapanan sekme cevap vermez; ayrilmadan once gelen cevap yine alinir.
+            if oturum.is_some_and(|o| self.ayrildi(o)) {
+                return rx.try_recv().map_or_else(|_| birak(Hata::Yanit("sekme kapandı".into())), |r| r.map_err(Hata::Yanit));
+            }
             if Instant::now() > bitis {
                 return birak(Hata::Zaman);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ilk okumada iletiyi verir, sonra tarayici acikmis gibi bekler.
+    struct Boru(Option<Vec<u8>>);
+    impl Read for Boru {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(if self.0.is_some() { 60 } else { 5000 }));
+            let v = self.0.take().unwrap_or_default();
+            b[..v.len()].copy_from_slice(&v);
+            Ok(v.len())
+        }
+    }
+
+    #[test]
+    fn kapanan_sekme_sureyi_doldurmaz() {
+        let ayrildi = br#"{"method":"Target.detachedFromTarget","params":{"sessionId":"s1"}}"#;
+        let c = Cdp::yeni(Boru(Some([&ayrildi[..], b"\0"].concat())), std::io::sink()).unwrap();
+        let bas = Instant::now();
+        let r = c.cagir(Some("s1"), "Page.navigate", json!({}), Duration::from_secs(4), &|| Ok(()));
+        assert!(matches!(r, Err(Hata::Yanit(m)) if m.contains("kapandı")) && bas.elapsed() < Duration::from_secs(2));
+        // Baska sekmenin istegi etkilenmez.
+        let r = c.cagir(Some("s2"), "Page.navigate", json!({}), Duration::from_millis(200), &|| Ok(()));
+        assert!(matches!(r, Err(Hata::Zaman)));
     }
 }

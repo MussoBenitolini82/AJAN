@@ -866,6 +866,7 @@ let lastAmbKey = "";
 let dinleme = null;          // dinlerken gecen saniye
 let onizleme = "";           // gorunen gecici metin
 let onizlemeKapali = false;  // kullanici balonu kapatti
+let ayarGeldi = false;       // form dosyadaki degerleri gosteriyor
 
 function cancelPendingStatus() {
   if (statusRaf) { cancelAnimationFrame(statusRaf); statusRaf = 0; }
@@ -959,24 +960,29 @@ const SLASH_CMDS = [
   { cmd: "/dur", desc: "Çalışan görevi durdur" },
 ];
 
+// Komut karsilastirmasi icin: "/TEMİZLE" ve "/tema açık" da taninir.
+const sade = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i");
+
 // Hafif, guvenli Markdown -> HTML (XSS korumali). Tirnaklar da kacar: metin data-path icine girer.
 function renderMd(raw) {
   const esc = raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  let html = esc
-    .replace(/`([A-Za-z]:\\[^`]+)`/g, '<button class="file-link" type="button" data-path="$1" title="Açmak için tıkla">$1</button>')
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/\*([^*]+)\*/g, "<em>$1</em>");
-  const lines = html.split("\n");
+  // Tek gecis: kod ve yol icindeki `*` bicim sayilmaz.
+  const bicim = (s) => s.replace(/`([^`]+)`|\*\*((?:`[^`]*`|[^*`])+)\*\*|\*(?!\s)((?:`[^`]*`|[^*`])+)(?<!\s)\*/g, (_, kod, kalin, egik) => {
+    if (kalin) return "<strong>" + bicim(kalin) + "</strong>";
+    if (egik) return "<em>" + bicim(egik) + "</em>";
+    if (!/^[A-Za-z]:\\/.test(kod)) return "<code>" + kod + "</code>";
+    return '<button class="file-link" type="button" data-path="' + kod + '" title="Açmak için tıkla">' + kod + "</button>";
+  });
+  const lines = esc.split("\n");
   let out = "", inUl = false;
   for (const l of lines) {
     if (/^\s*[-*•]\s+/.test(l)) {
       if (!inUl) { out += "<ul>"; inUl = true; }
-      out += "<li>" + l.replace(/^\s*[-*•]\s+/, "") + "</li>";
+      out += "<li>" + bicim(l.replace(/^\s*[-*•]\s+/, "")) + "</li>";
     } else {
       if (inUl) { out += "</ul>"; inUl = false; }
-      out += (out && !out.endsWith("</ul>") ? "<br>" : "") + l;
+      out += (out && !out.endsWith("</ul>") ? "<br>" : "") + bicim(l);
     }
   }
   if (inUl) out += "</ul>";
@@ -1001,11 +1007,15 @@ $("miniBar").addEventListener("mousedown", (e) => {
 });
 window.addEventListener("mousemove", (e) => {
   if (!dragStart) return;
-  const dx = e.screenX - dragStart.x;
-  const dy = e.screenY - dragStart.y;
+  // Birakma pencere disinda kaldiysa surukleme surmesin.
+  if (!(e.buttons & 1)) { dragStart = null; post({ type: "move_end" }); return; }
+  // Sayfa olcekli piksel verir, pencere fiziksel pikselle tasinir; kalan kesir sonraki harekete kalir.
+  const olcek = window.devicePixelRatio || 1;
+  const dx = Math.round((e.screenX - dragStart.x) * olcek);
+  const dy = Math.round((e.screenY - dragStart.y) * olcek);
   if (dx !== 0 || dy !== 0) {
     miniMoved = true;
-    dragStart = { x: e.screenX, y: e.screenY };
+    dragStart = { x: dragStart.x + dx / olcek, y: dragStart.y + dy / olcek };
     post({ type: "move", dx, dy });
   }
 });
@@ -1026,7 +1036,7 @@ function setTab(tab) {
   $("btnSettings").classList.toggle("active", tab === "settings");
   $("btnHist").classList.toggle("active", tab === "history");
   if (tab !== "chat" && !drawerOpen) setDrawer(true);
-  if (tab === "settings") post({ type: "load_settings" });
+  if (tab === "settings") { ayarGeldi = false; post({ type: "load_settings" }); }
   if (tab === "history") post({ type: "load_history" });
 }
 
@@ -1117,7 +1127,7 @@ function setDrawer(open) {
 }
 
 function updateSlashMenu() {
-  const v = $("cmd").value.trim().toLowerCase();
+  const v = sade($("cmd").value.trim());
   const menu = $("slashMenu");
   if (!v.startsWith("/")) { menu.classList.remove("open"); return; }
   const matches = SLASH_CMDS.filter((c) => c.cmd.startsWith(v));
@@ -1225,12 +1235,12 @@ function sendText(v) {
   v = (v || "").trim();
   if (!v) return;
   $("slashMenu").classList.remove("open");
-  const low = v.toLowerCase();
-  if (low === "/goster" || low === "/göster") { $("cmd").value = ""; post({ type: "mode", mode: "guide" }); updateMainBtn(); return; }
+  const low = sade(v);
+  if (low === "/goster") { $("cmd").value = ""; post({ type: "mode", mode: "guide" }); updateMainBtn(); return; }
   if (low === "/yap") { $("cmd").value = ""; post({ type: "mode", mode: "drive" }); updateMainBtn(); return; }
   if (low === "/sohbet") { $("cmd").value = ""; post({ type: "chat_toggle" }); updateMainBtn(); return; }
   if (low === "/ayarlar") { $("cmd").value = ""; setTab("settings"); updateMainBtn(); return; }
-  if (low === "/gecmis" || low === "/geçmiş") { $("cmd").value = ""; setTab("history"); updateMainBtn(); return; }
+  if (low === "/gecmis") { $("cmd").value = ""; setTab("history"); updateMainBtn(); return; }
   if (low === "/tema" || low === "/tema koyu" || low === "/tema acik") {
     $("cmd").value = "";
     if (low === "/tema" || (low === "/tema koyu") !== !!state.dark) post({ type: "toggle_theme" });
@@ -1267,8 +1277,14 @@ $("btnMiniBubbleClose").addEventListener("click", (e) => {
   onizlemeKapali = dinleme !== null;
   hideMiniBubble();
 });
+function dosyaAc(e) {
+  const btn = e.target.closest(".file-link");
+  if (!btn || !btn.dataset.path) return false;
+  post({ type: "open_file", path: btn.dataset.path });
+  return true;
+}
 $("miniBubble").addEventListener("click", (e) => {
-  if (e.target.closest("button")) return;
+  if (dosyaAc(e) || e.target.closest("button")) return;
   setView("drawer");
 });
 $("miniBar").addEventListener("click", (e) => {
@@ -1299,6 +1315,7 @@ $("btnSettingsBack").addEventListener("click", () => setTab("chat"));
 $("btnRawJson").addEventListener("click", () => post({ type: "settings" }));
 $("btnVramFree").addEventListener("click", () => { setTab("chat"); sendText("/vram bosalt"); });
 $("btnSettingsSave").addEventListener("click", () => {
+  if (!ayarGeldi) { setTab("chat"); addMsg("ai", "Ayarlar okunamadığı için kaydedilmedi."); return; }
   const wake = $("sWake").value.trim();
   const ollama = $("sOllama").value.trim() || "qwen3:4b";
   post({
@@ -1328,12 +1345,7 @@ document.querySelectorAll(".qchip[data-q]").forEach((el) => {
 document.querySelectorAll("[data-sa]").forEach((el) => {
   el.addEventListener("click", () => post({ type: "command", text: "/ses-ayari " + el.dataset.sa }));
 });
-$("msgs").addEventListener("click", (e) => {
-  const btn = e.target.closest(".file-link");
-  if (btn && btn.dataset.path) {
-    post({ type: "open_file", path: btn.dataset.path });
-  }
-});
+$("msgs").addEventListener("click", dosyaAc);
 $("qClip").addEventListener("click", () => { clipAction = "özetle"; post({ type: "read_clipboard" }); });
 
 $("btnMic").addEventListener("mousedown", (e) => {
@@ -1536,7 +1548,8 @@ function setModel(id, ad) {
 
 window.ajanSettings = function(a) {
   if (!a) return;
-  $("sProvider").value = a.saglayici || "claude";
+  ayarGeldi = true;
+  setModel("sProvider", a.saglayici || "claude");
   setModel("sFast", a.claude_hizli || "claude-sonnet-5-6");
   setModel("sStrong", a.claude_guclu || "claude-opus-5-6");
   $("sWarm").checked = a.claude_acik_tut !== false;

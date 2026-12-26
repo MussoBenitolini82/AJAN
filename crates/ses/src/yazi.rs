@@ -407,7 +407,7 @@ fn parcala(ses: &[f32], normalize: bool, cagri: Cagri, kabul: &mut dyn FnMut(&[u
     }
     let bolum = bolumler(&ses);
     // Bastan sona sessiz parca (basili tutarken dusunme arasi) cevrilmez: model ona metin uydurur.
-    let esik = if bolum.len() > 1 { en_yuksek_duzey(&ses) * 0.03 } else { 0.0 };
+    let esik = if bolum.len() > 1 { suren_duzey(&ses) * 0.03 } else { 0.0 };
     let mut metin = String::new();
     for b in bolum {
         let parca = &ses[b];
@@ -461,6 +461,11 @@ fn duzeyler(ses: &[f32]) -> Vec<f32> {
 
 fn en_yuksek_duzey(ses: &[f32]) -> f32 {
     duzeyler(ses).into_iter().fold(0.0, f32::max)
+}
+
+/// 100 ms suren en yuksek duzey: masaya vurma gibi tek darbe kisik konusmayi sessiz gostermesin.
+fn suren_duzey(ses: &[f32]) -> f32 {
+    duzeyler(ses).windows(HZ / 10 / CERCEVE).map(|p| p.iter().copied().fold(f32::MAX, f32::min)).fold(0.0, f32::max)
 }
 
 /// Uzun sesi sozcuk aralarindan boler. Parcalar bitisiktir: ornek ne kaybolur ne yinelenir.
@@ -663,6 +668,27 @@ mod tests {
         let b = bolumler(&soz(70.0, 0));
         assert!(b.iter().all(|p| p.len() <= EN_UZUN_PARCA) && b.last().unwrap().end == 70 * HZ, "{b:?}");
         assert!(b.windows(2).all(|w| w[0].end == w[1].start));
+    }
+
+    #[test]
+    fn tek_darbe_kisik_konusmayi_attirmaz() {
+        let mut ses: Vec<f32> = (0..40).flat_map(|_| soz(0.9, 250)).collect();
+        ses.iter_mut().for_each(|x| *x *= 0.03);
+        let say = |ses: &[f32]| {
+            let mut n = 0;
+            cevir(ses, &mut |_, _, _, _| {
+                n += 1;
+                0
+            })
+            .unwrap();
+            n
+        };
+        let once = say(&ses);
+        assert!(once > 1);
+        let son = ses.len() - 2 * HZ;
+        ses[son..son + CERCEVE * 2].fill(0.95);
+        ses[son + CERCEVE..son + CERCEVE * 2].fill(-0.95);
+        assert_eq!(say(&ses), once);
     }
 
     #[test]

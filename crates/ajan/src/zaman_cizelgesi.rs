@@ -57,6 +57,10 @@ pub fn makro_olustur(arg: &str) -> String {
         );
     }
 
+    if kisaltilmis(istek) {
+        return format!("#{no} numaralı kaydın metni uzun olduğu için geçmişte kısaltılmış; makro yarım kalırdı. İsteği `/beceri ekle` ile kendin kaydet.");
+    }
+
     if !kayit.metni_yeterli() {
         return format!(
             "#{no} numaralı kayıt ekrandaki öğe numarasına bağlı olduğu için makroya dönüştürülemedi."
@@ -148,6 +152,11 @@ fn tur_etiketi(tur: &str) -> &str {
     }
 }
 
+/// Geçmiş 200 harften uzun isteği "…" ile keser.
+fn kisaltilmis(istek: &str) -> bool {
+    istek.ends_with('…') && istek.chars().count() > 200
+}
+
 fn sure_bicimle(ms: u64) -> String {
     if ms < 1_000 {
         format!("{ms} ms")
@@ -234,6 +243,12 @@ mod tests {
         assert!(makro_arg_coz("rapor 0").is_err());
         assert!(makro_arg_coz("rapor abc").is_err());
         assert!(makro_arg_coz("rapor -1").is_err());
+    }
+
+    #[test]
+    fn kisaltilmis_istek_makro_olmaz() {
+        assert!(kisaltilmis(&format!("{}…", "a".repeat(200))));
+        assert!(!kisaltilmis("spotify'ı aç…") && !kisaltilmis(&"a".repeat(201)));
     }
 
     #[test]

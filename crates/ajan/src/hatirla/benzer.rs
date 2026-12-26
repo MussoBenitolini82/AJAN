@@ -21,6 +21,8 @@ struct Soz {
     cozum: Vec<(String, Rol)>,
     /// Hal eki tartismasiz: obek burada biter.
     kesin: bool,
+    /// Ayri yazilmis tek harflik ek: "Sınıf A" ile "Sınıf E" ayni sey degildir.
+    harf: Option<char>,
 }
 type Obek = Vec<Soz>;
 
@@ -69,6 +71,8 @@ const BUTUN: &[&str] = &[
     "cizgi", "bilgi", "gosteri", "yarisma", "hikaye", "resmi", "manzara", "kopru", "ordu", "kahve", "sevda", "arka", "marka", "hafta", "sure", "sira", "kisa", "tarla", "tarak", "kuran", "turan", "bodrum",
     "torun", "kanun", "sorun", "zengin", "vitrin", "metin", "cetin", "gelin", "engin", "selin", "berlin", "pekin", "kabin", "sahin", "harun", "burun", "koyun", "oyun", "burcu", "arzu", "hatice", "serdar",
     "martin", "justin", "robin", "burcin", "yalcin", "nilgun", "zeytin", "filistin", "bilgin", "latife", "serife", "naciye", "hayriye", "zihni", "kanuni", "sarki", "carsi", "kasaba", "araba",
+    "ajanda", "asistan", "turkiye", "maliye", "belediye", "bakiye", "hediye", "tavsiye", "sanayi", "hindistan", "yunanistan", "pakistan", "kazakistan", "ozbekistan", "mardin", "mersin", "artvin",
+    "samsun", "giresun", "benzin", "kantin",
 ];
 /// "şehir" -> "şehri".
 const UNLU_DUSEN: &[(&str, &str)] = &[
@@ -192,7 +196,7 @@ fn tamlayan(s: &str) -> Vec<String> {
 impl Soz {
     fn yeni(metin: &str) -> Self {
         let (cozum, kesin) = cozumle(metin);
-        Soz { metin: metin.into(), cozum, kesin }
+        Soz { metin: metin.into(), cozum, kesin, harf: None }
     }
 }
 
@@ -271,9 +275,13 @@ pub(super) fn coz(anahtar: &str) -> Option<Cumle> {
         if !dolgu {
             let ek = EKLER.iter().find(|(e, _)| *e == w).filter(|_| !once.is_empty() && !eklendi);
             let ek = ek.filter(|(e, _)| !e.starts_with(['y', 'n']) || once.last().is_some_and(|s| unluyle_biter(&s.metin)));
+            // Ek olamayan tek harf addir: "Sayfa I", "Kanal E".
+            let ek = ek.filter(|(e, _)| e.len() > 1 || once.last().is_some_and(|s| !s.metin.ends_with(['a', 'i', 'o', 'u']) && (*e != "e" || s.metin.chars().rev().find(|c| unlu(*c)) != Some('a'))));
+            // Tamlayan ekinden sonra ad gelir: "Zoom in aç".
+            let ek = ek.filter(|(_, r)| r.is_some() || !fiile && !sonda);
             eklendi = ek.is_some();
             match (ek, once.last_mut()) {
-                (Some((_, Some(r))), Some(s)) => (s.cozum, s.kesin) = (vec![(s.metin.clone(), *r)], true),
+                (Some((e, Some(r))), Some(s)) => (s.cozum, s.kesin, s.harf) = (vec![(s.metin.clone(), *r)], true, e.chars().next().filter(|_| e.len() == 1)),
                 (Some(_), _) => {}
                 _ => once.push(Soz::yeni(w)),
             }
@@ -304,6 +312,9 @@ fn nesne(r: Rol, fiil: &str) -> bool {
 fn obek_ayni<'a>(a: &'a Obek, fa: &str, b: &Obek, fb: &str) -> Option<(&'a str, bool)> {
     let ((sa, ia), (sb, ib)) = (a.split_last()?, b.split_last()?);
     let ic = |x: &Soz, y: &Soz| x.metin == y.metin || tamlayan(&x.metin).iter().any(|g| tamlayan(&y.metin).contains(g));
+    if sa.harf.zip(sb.harf).is_some_and(|(x, y)| x != y) {
+        return None;
+    }
     if ia.len() != ib.len() || !ia.iter().zip(ib).all(|(x, y)| ic(x, y)) {
         return None;
     }

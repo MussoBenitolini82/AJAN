@@ -117,8 +117,13 @@ pub fn get_text(url: &str, user_agent: &str, timeout: Duration) -> Result<String
 
 /// UTF-8 degilse sayfanin yazdigi kodlama; o da yoksa Turkce Windows kodlamasi (1254).
 fn sayfa_coz(bayt: &[u8]) -> String {
-    if let Ok(s) = std::str::from_utf8(bayt) {
-        return s.to_string();
+    match std::str::from_utf8(bayt) {
+        Ok(s) => return s.to_string(),
+        // Boyut sinirinda kesilen son harf butun sayfanin kodlamasini degistirmesin.
+        Err(e) if e.error_len().is_none() && e.valid_up_to() > 0 && !bayt[..e.valid_up_to()].is_ascii() => {
+            return String::from_utf8_lossy(&bayt[..e.valid_up_to()]).into_owned();
+        }
+        Err(_) => {}
     }
     let bas = String::from_utf8_lossy(&bayt[..bayt.len().min(4096)]).to_ascii_lowercase();
     let ad: String = bas.split_once("charset").map_or(String::new(), |(_, k)| {
@@ -336,6 +341,10 @@ mod imp {
         sinirda_kes: bool,
     ) -> Result<Vec<u8>, String> {
         let hedef = parse_url(url)?;
+        // WinHTTP satır sonunda yeni başlık açar.
+        if let Some((k, _)) = basliklar.iter().find(|(k, v)| [k, v].iter().any(|s| s.trim().contains(['\r', '\n', '\0']))) {
+            return Err(format!("HTTP başlığı geçersiz ({})", k.escape_debug()));
+        }
         let session = oturum_al()?;
 
         let host_w = wide(&hedef.host);
@@ -563,7 +572,7 @@ mod curl {
             if k.is_empty() {
                 continue;
             }
-            if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
+            if k.contains(['\r', '\n', '\0']) || v.contains(['\r', '\n', '\0']) {
                 return Err(format!("HTTP başlığı geçersiz ({})", k.escape_debug()));
             }
             ayar.push_str(&format!("header = {}\n", tirnakla(&format!("{k}: {v}"))));
@@ -637,6 +646,9 @@ mod tests {
         assert_eq!(sayfa_coz("ışık".as_bytes()), "ışık");
         assert_eq!(sayfa_coz(b"<meta charset=\"windows-1254\">\xfd\xfe\xfdk \xd0\xdd\xde"), "<meta charset=\"windows-1254\">ışık ĞİŞ");
         assert_eq!(sayfa_coz(b"\xe7al\xfd\xfe"), "çalış");
+        let kesik = "ışık ş".as_bytes();
+        assert_eq!(sayfa_coz(&kesik[..kesik.len() - 1]), "ışık ");
+        assert_eq!(sayfa_coz(b"bal\xe7"), "balç");
         assert_eq!(sayfa_coz(b"<meta content='text/html; charset=iso-8859-1'>\xfe"), "<meta content='text/html; charset=iso-8859-1'>þ");
     }
 
@@ -703,6 +715,17 @@ mod tests {
             let e = gonder("POST", &url, &[], b"{}", Duration::from_secs(10), false, 1000, false).unwrap_err();
             is.join().unwrap();
             assert_eq!(e, "HTTP 302");
+        }
+    }
+
+    #[test]
+    fn baslik_enjeksiyonu_iki_yolda_da_reddedilir() {
+        for gonder in YOLLAR {
+            for v in ["a\r\nX-Ek: 1", "a\0b"] {
+                let b = [("X-A".to_string(), v.to_string())];
+                let r = gonder("GET", "http://127.0.0.1:9/", &b, b"", Duration::from_secs(1), false, 1024, false);
+                assert!(r.unwrap_err().contains("başlığı geçersiz"));
+            }
         }
     }
 

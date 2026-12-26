@@ -65,7 +65,7 @@ pub enum Son {
     Modele,
 }
 
-static SON_IS: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+static SON_IS: Mutex<Option<(Is, Instant)>> = Mutex::new(None);
 static KILIT: Mutex<()> = Mutex::new(());
 
 /// Surumden surume degismeyen ozet (FNV-1a).
@@ -148,6 +148,10 @@ fn cevir(istek: &str, iz: &GorevIzi) -> Option<Is> {
     }
     let metin = |t: &str| (!t.contains(['\n', '\r']) && t.chars().count() <= 200 && !crate::gecmis::gizli_mi(t)).then(|| t.to_string());
     let mut partiler = vec![];
+    // Acilan pencere beklenmeden ayni partide gelen tus o an ondeki pencereye gider.
+    if iz.partiler.iter().any(|p| p.actions.iter().rev().skip(1).any(|a| matches!(a, Action::OpenApp { .. } | Action::OpenUrl { .. }))) {
+        return None;
+    }
     for p in &iz.partiler {
         let exe = p.window.as_ref().map_or(String::new(), |w| w.exe.to_lowercase());
         // Yazinin arama ya da adres kutusuna gittigi bilinmeli; Enter baska yerde mesaj gonderebilir.
@@ -212,7 +216,8 @@ fn cevir(istek: &str, iz: &GorevIzi) -> Option<Is> {
         .filter(|x| x.name.trim().chars().count() >= 3 && !x.name.contains(|c: char| c.is_ascii_digit()) && !son.elements.iter().any(|o| o.name == x.name))
         .map(|x| ozet(&x.name))
         .collect();
-    yeni.dedup();
+    let mut gorulen = std::collections::HashSet::new();
+    yeni.retain(|y| gorulen.insert(*y));
     yeni.truncate(12);
     let baslik = (degisti && !w.title.trim().is_empty()).then(|| baslik_ozeti(w));
     (baslik.is_some() || !yeni.is_empty()).then(|| Is { istek: anahtar(istek), partiler, exe: w.exe.to_lowercase(), baslik, yeni, cumle: iz.bitince.clone() })
@@ -252,14 +257,14 @@ fn sakla(yol: &Path, is: Is) -> Option<()> {
 
 pub fn kaydet(istek: &str, iz: &GorevIzi) {
     if let (Some(y), Some(is)) = (yol(), cevir(istek, iz)) {
-        let a = is.istek.clone();
+        let a = is.clone();
         if sakla(&y, is).is_some() {
             taze(a);
         }
     }
 }
-fn taze(istek: String) {
-    *SON_IS.lock().unwrap_or_else(|e| e.into_inner()) = Some((istek, Instant::now()));
+fn taze(is: Is) {
+    *SON_IS.lock().unwrap_or_else(|e| e.into_inner()) = Some((is, Instant::now()));
 }
 
 /// Bu sozle ya da ayni anlama gelen tek bir sozle kayitli isler; baslangic penceresine gore birden cok olabilir.
@@ -288,13 +293,16 @@ pub fn soz(metin: &str) -> Option<String> {
         });
     }
     let yanlis = ["yanlis", "oyle degil", "olmadi", "onu demedim", "bunu demedim", "bu degil", "hayir"].iter().any(|k| v == *k || v.starts_with(&format!("{k} ")));
-    let mut s = SON_IS.lock().unwrap_or_else(|e| e.into_inner());
-    if yanlis {
-        if let (Some((a, _)), Some(y)) = (s.take().filter(|(_, t)| t.elapsed() < TAZE), yol()) {
-            degistir(&y, |v| v.retain(|x| x.istek != a));
-        }
+    // Araya baska soz girdiyse sonraki "hayır" bu isin duzeltmesi degildir.
+    let son = SON_IS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let (true, Some((a, _)), Some(y)) = (yanlis, son.filter(|(_, t)| t.elapsed() < TAZE), yol()) {
+        unut(&y, &a);
     }
     None
+}
+/// Ayni sozun baska programdaki kaydi kalir.
+fn unut(yol: &Path, is: &Is) {
+    degistir(yol, |v| v.retain(|x| !ayni_is(x, is)));
 }
 
 // --- Yineleme ---
@@ -348,22 +356,24 @@ fn tuttu(is: &Is, once: &Observation, o: &Observation) -> bool {
 
 /// `true`: en az bir adim ekrana gitmis olabilir.
 pub fn yinele(e: &Engine, stop: &StopToken, adaylar: &[Is]) -> (Result<Son>, bool) {
-    let mut dokundu = false;
+    let mut dokundu = None;
     let r = crate::mesaj::iptalli(stop, |c| yap(e, stop, adaylar, c, &mut dokundu));
-    if let Some(is) = adaylar.first() {
-        match &r {
-            Ok(Son::Bitti(_)) => taze(is.istek.clone()),
-            // Adimlar artik tutmuyor: model yeniden gostersin.
-            Ok(Son::Modele) if dokundu => {
-                yol().and_then(|y| degistir(&y, |v| v.retain(|x| x.istek != is.istek)));
+    let oynadi = dokundu.is_some();
+    match (&r, dokundu) {
+        (Ok(Son::Bitti(_)), Some(is)) => taze(is),
+        // Adimlar artik tutmuyor: model yeniden gostersin.
+        (Ok(Son::Modele), Some(is)) => {
+            if let Some(y) = yol() {
+                unut(&y, &is);
             }
-            _ => {}
         }
+        _ => {}
     }
-    (r, dokundu)
+    (r, oynadi)
 }
 
-fn yap(e: &Engine, stop: &StopToken, adaylar: &[Is], c: &Cancel, dokundu: &mut bool) -> Result<Son> {
+/// `dokundu`: en az bir adimi ekrana gitmis olabilecek kayit.
+fn yap(e: &Engine, stop: &StopToken, adaylar: &[Is], c: &Cancel, dokundu: &mut Option<Is>) -> Result<Son> {
     let bak = || {
         stop.check()?;
         e.observe(&ObserveOptions { image: false, ..Default::default() })
@@ -396,10 +406,16 @@ fn yap(e: &Engine, stop: &StopToken, adaylar: &[Is], c: &Cancel, dokundu: &mut b
         let Some(eylemler) = hazirla(p, &simdi) else { return Ok(Son::Modele) };
         let r = crate::mesaj::eyle(e, Some(simdi.id), eylemler.clone(), c);
         let hic = matches!(r, Err(Error::Stale(_) | Error::NotFound(_) | Error::Paused | Error::Stopped | Error::Denied | Error::Blocked(_))) && eylemler.len() == 1;
-        *dokundu |= !hic;
+        if !hic {
+            *dokundu = Some(is.clone());
+        }
         o = match r {
             Ok(Some(o)) => o,
-            Ok(None) => bak()?,
+            // Pencere yeniden cizilirken okunamayabilir; sonraki bekleme yeniden bakar.
+            Ok(None) => match bak() {
+                Err(Error::Stale(_) | Error::NotFound(_)) => simdi.clone(),
+                r => r?,
+            },
             Err(x @ (Error::Paused | Error::Stopped | Error::Denied)) => return Err(x),
             Err(_) => {
                 // Yeni istek gelince kesilen is, adimlari tutmayan is sayilmaz.

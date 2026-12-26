@@ -303,7 +303,7 @@ fn embedding_modeli_mi(ad: &str) -> bool {
         || low.contains("mxbai")
 }
 
-fn model_bosalt(base: &str, model_ad: &str) -> bool {
+pub(crate) fn model_bosalt(base: &str, model_ad: &str) -> bool {
     let body = json!({
         "model": model_ad,
         "keep_alive": 0

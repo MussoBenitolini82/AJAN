@@ -396,7 +396,8 @@ pub fn karar_ver(metin: &str) -> Karar {
         return zor("dikkat isteyen iş");
     }
     let kart = t.windows(2).any(|w| w[0] == "kart" && w[1].starts_with("numara"));
-    if kart || t.iter().chain(&icerik).any(|x| RISK.iter().any(|r| x.starts_with(r))) || var(&t, &["sil", "ode"]) {
+    let agir = t.iter().any(|x| AGIR.iter().any(|a| x.starts_with(a)));
+    if fiiller > 0 && agir && !t.iter().any(|x| x.starts_with("iptal") || x.starts_with("yok")) || kart || t.iter().chain(&icerik).any(|x| RISK.iter().any(|r| x.starts_with(r))) || var(&t, &["sil", "ode"]) {
         return zor("riskli iş");
     }
     // Sekme ve pencerede "hepsi" tek kisayoldur.
@@ -418,7 +419,6 @@ pub fn karar_ver(metin: &str) -> Karar {
     }
     if fiiller == 0 {
         // Kisa istek once hizli modelde denenir; yapamazsa guclu modele devreder.
-        let agir = t.iter().any(|x| AGIR.iter().any(|a| x.starts_with(a)));
         if anlamli.len() <= KISA_IS && ekran != Ekran::Goruntu && !agir {
             return Karar::Model { seviye: Seviye::Kolay, ekran, neden: "kısa iş" };
         }

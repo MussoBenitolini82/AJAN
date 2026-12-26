@@ -110,7 +110,7 @@ fn anahtar(a: &Action, s: Option<&Snapshot>) -> Option<u64> {
         Action::ClickPoint { x, y, button, count } => ozet((2, x >> 3, y >> 3, format!("{button:?}"), count)),
         Action::SetText { no, text } => ozet((3, hedef(*no), text)),
         Action::Type { text } => ozet((4, text)),
-        Action::Key { combo } => ozet((5, sade(combo))),
+        Action::Key { combo } => ozet((5, tus_adi(combo))),
         Action::Scroll { dx, dy, at } => ozet((6, dx, dy, at)),
         Action::Drag { from, to } => ozet((7, from, to)),
         Action::OpenApp { name } => ozet((8, sade(name))),
@@ -137,11 +137,60 @@ fn sade(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
+/// Ayni tusun obur adlari (`giris::tus`) tek ada iner: "Boşluk", "RETURN", "shift + control + S" -> "space", "enter", "ctrl+shift+s".
+pub(crate) fn tus_adi(combo: &str) -> String {
+    let mut degistirici = [("win", false), ("ctrl", false), ("alt", false), ("shift", false)];
+    let mut tus = String::new();
+    for p in combo.split('+') {
+        let mut p: String = p
+            .chars()
+            .flat_map(char::to_lowercase)
+            .filter_map(|c| match c {
+                ' ' | '_' | '\u{307}' => None,
+                'ı' => Some('i'),
+                'ş' => Some('s'),
+                'ğ' => Some('g'),
+                'ü' => Some('u'),
+                'ö' => Some('o'),
+                'ç' => Some('c'),
+                c => Some(c),
+            })
+            .collect();
+        if p.len() > 1 {
+            p.retain(|c| c != '-');
+        }
+        let ad = match p.as_str() {
+            "control" | "kontrol" | "denetim" | "strg" => "ctrl",
+            "ustkrkt" | "ustkarakter" => "shift",
+            "option" => "alt",
+            "windows" | "super" | "meta" | "cmd" => "win",
+            "return" | "gir" | "giris" => "enter",
+            "bosluk" => "space",
+            "sekme" => "tab",
+            "escape" | "kacis" => "esc",
+            "geri" | "gerisil" => "backspace",
+            "del" | "sil" => "delete",
+            "ins" | "ekle" => "insert",
+            "bas" => "home",
+            "son" => "end",
+            "" => "+",
+            p => p,
+        };
+        match degistirici.iter_mut().find(|d| d.0 == ad) {
+            Some(d) => d.1 = true,
+            None => tus = ad.into(),
+        }
+    }
+    let mut v: Vec<&str> = degistirici.iter().filter(|d| d.1).map(|d| d.0).collect();
+    v.push(&tus);
+    v.join("+")
+}
+
 /// Etkisi pencerede hic gorunmeyen tuslar serbestce yinelenir.
 fn ses_tusu(a: &Action) -> bool {
     let Action::Key { combo } = a else { return false };
     matches!(
-        sade(combo).as_str(),
+        tus_adi(combo).as_str(),
         "volumeup" | "sesac" | "volumedown" | "seskis" | "mute" | "volumemute" | "sessiz" | "playpause" | "oynat"
             | "medianext" | "mediaprev" | "nexttrack" | "prevtrack" | "sonraki" | "onceki"
     )
@@ -150,7 +199,7 @@ fn ses_tusu(a: &Action) -> bool {
 /// Ekran ayni kalsa da is yapilmistir: kopyalama, kaydetme, zaten one gelmis pencere, zaten yazili metin.
 fn belli(a: &Action, s: &Snapshot) -> bool {
     match a {
-        Action::Key { combo } => matches!(sade(combo).as_str(), "ctrl+c" | "ctrl+s" | "ctrl+insert") || ses_tusu(a),
+        Action::Key { combo } => matches!(tus_adi(combo).as_str(), "ctrl+c" | "ctrl+s" | "ctrl+insert") || ses_tusu(a),
         Action::FocusWindow { hwnd } => s.window.as_ref().is_some_and(|w| w.hwnd == *hwnd),
         Action::OpenApp { name } => s.window.as_ref().is_some_and(|w| {
             let ad = sade(name);
@@ -191,7 +240,7 @@ fn geri_alinmaz(a: &Action, neden: &str, adli_odak: bool) -> Option<Tur> {
     let banka = var(&["Bankacılık veya ödeme"]);
     let gonderir = match a {
         Action::ClickElement { .. } | Action::ClickPoint { .. } => banka || var(&["Riskli öğeye tıklama"]),
-        Action::Key { combo } if sade(combo).ends_with("space") => banka || adli_odak && var(&["öğede boşluk tuşu"]),
+        Action::Key { combo } if tus_adi(combo).ends_with("space") => banka || adli_odak && var(&["öğede boşluk tuşu"]),
         Action::Key { .. } => banka || var(&["Sohbet", "Riskli öğe odak", "formu gönderir"]),
         Action::Type { text } | Action::SetText { text, .. } => {
             text.contains(['\n', '\r']) && (banka || var(&["Sohbet", "Riskli öğe odak"]))
@@ -708,7 +757,7 @@ impl Fren {
                     metin = Some(sade(text));
                     gonderir = k.g.yol == ENTER && text.contains(['\n', '\r']);
                 }
-                Action::Key { combo } => gonderir = k.g.yol == ENTER && matches!(sade(combo).as_str(), "enter" | "ctrl+enter"),
+                Action::Key { combo } => gonderir = k.g.yol == ENTER && matches!(tus_adi(combo).as_str(), "enter" | "ctrl+enter"),
                 Action::ClickElement { .. } => gonderir = hedef.is_some_and(|e| ozet(sade(&e.name)) == k.g.yol),
                 _ => {}
             }
@@ -729,7 +778,7 @@ fn yerinde(a: &Action, hedef: Option<&Element>) -> bool {
     match a {
         Action::Wait { .. } | Action::Type { .. } | Action::SetText { .. } | Action::Scroll { .. } => true,
         Action::Key { combo } => {
-            matches!(sade(combo).as_str(), "ctrl+a" | "delete" | "backspace" | "esc" | "home" | "end") || ses_tusu(a)
+            matches!(tus_adi(combo).as_str(), "ctrl+a" | "delete" | "backspace" | "esc" | "home" | "end") || ses_tusu(a)
         }
         Action::ClickElement { .. } | Action::ClickPoint { .. } => {
             hedef.is_some_and(|e| matches!(e.role.as_str(), "field" | "combobox"))
@@ -745,6 +794,25 @@ fn veri_tasir(url: &str) -> bool {
     let kalan = url.split_once("://").map_or(url, |x| x.1);
     let (alan, yol) = kalan.split_at(kalan.find(['/', '?', '#']).unwrap_or(kalan.len()));
     kalan.contains(['?', '#', '%']) || alan.len() > 40 || yol.len() > 60
+}
+
+/// Adres cubugunda acilacak metin mi? Tarayici semasiz adresi de, icinde bosluk olan sorguyu da acar.
+fn adres_gibi(t: &str) -> bool {
+    let sema = ["https:", "http:"].iter().find(|s| t.get(..s.len()).is_some_and(|b| b.eq_ignore_ascii_case(s)));
+    let kalan = t[sema.map_or(0, |s| s.len())..].trim_start_matches(['/', '\\']);
+    let ilk = kalan.split_whitespace().next().unwrap_or_default();
+    let ayrac = ilk.trim_end_matches(['?', '#', '%']).find(['/', '?', '#', '\\']);
+    if ayrac.is_none() && ilk.len() < kalan.len() {
+        // "node.js #1 hatasi": adres degil, yazi.
+        return false;
+    }
+    let sunucu = ilk[..ayrac.unwrap_or(ilk.len())].rsplit('@').next().unwrap_or_default();
+    let sunucu = sunucu.split(':').next().unwrap_or_default();
+    let parcalar: Vec<&str> = sunucu.trim_end_matches('.').split('.').collect();
+    let ad = |p: &&str| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'));
+    let uzanti = parcalar.last().is_some_and(|u| u.chars().count() > 1 && u.starts_with(char::is_alphabetic));
+    let ip = parcalar.len() == 4 && parcalar.iter().all(|p| p.parse::<u8>().is_ok());
+    sema.is_some() || parcalar.len() > 1 && parcalar.iter().all(|p| ad(p)) && (uzanti || ip)
 }
 
 fn baslik(t: &str) -> String {
@@ -885,7 +953,7 @@ impl Engine {
             Action::OpenUrl { url } => veri_tasir(url),
             Action::Type { text } | Action::SetText { text, .. } => {
                 let t = text.trim();
-                !t.contains(char::is_whitespace) && (t.contains("://") || t.starts_with("www.")) && veri_tasir(t)
+                adres_gibi(t) && veri_tasir(t)
             }
             _ => false,
         };
@@ -920,6 +988,29 @@ impl Engine {
         } else if !BAKAN_ARACLAR.contains(&ad) {
             // Komut gibi araclarda cikti kanittir.
             f.son = if hata { SonAdim::Hata } else { SonAdim::Goruldu };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tusun_obur_adlari_ayni_tustur() {
+        for (a, b) in [("Boşluk", "space"), ("RETURN", "enter"), ("shift + control + S", "ctrl+shift+s"), ("Giriş", "enter"), ("SİL", "delete"), ("Volume_Up", "volumeup"), ("ctrl++", "ctrl++"), ("-", "-")] {
+            assert_eq!(tus_adi(a), b);
+        }
+        assert_ne!(tus_adi("a"), tus_adi("b"));
+    }
+
+    #[test]
+    fn semasiz_adres_de_veri_tasir() {
+        for t in ["https://a.com/?q=x", "a.com/?q=gizli", "www.a.com/#x", "a.com/?q=gizli metin burada", "HTTPS:a.com?x=1", "u@a.co:80/?q=1", "1.2.3.4/?q=1", "xn--a.com/%41"] {
+            assert!(adres_gibi(t) && veri_tasir(t), "{t}");
+        }
+        for t in ["a.com", "rapor.pdf?", "Nasılsın?", "evet/hayır?", "%50 indirim", "3.5/4 #1", "node.js #1 hatası", "foo.bar(x)?", "Selam. Nasılsın?", "C:\\a.b\\c#d"] {
+            assert!(!(adres_gibi(t) && veri_tasir(t)), "{t}");
         }
     }
 }

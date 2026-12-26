@@ -230,6 +230,9 @@ static ANA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(f
 /// Masaustu ornegi bu surec mi; `TekOrnek` alininca `ana_ol` ile isaretlenir.
 pub fn ana_ol() {
     ANA.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Acilis surerken gelen `ajan kapat` da olayi bulsun; olay surecle birlikte kapanir.
+    #[cfg(windows)]
+    std::mem::forget(KapatDinle::yeni());
 }
 
 /// Hatirlatma, pano gecmisi ve dosya izleme tek surecte yurur: masaustu ornegi aciksa onda,

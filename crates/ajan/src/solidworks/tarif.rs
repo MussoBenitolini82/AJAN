@@ -384,10 +384,12 @@ fn sayilar(tarif: &str) -> Vec<f64> {
     for p in t.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ','))) {
         let p = p.trim_matches(['.', ',']);
         o.extend(p.replace(',', ".").parse::<f64>().ok());
+        // "1.500,5"
+        o.extend(p.replace('.', "").replace(',', ".").parse::<f64>().ok().filter(|_| p.contains('.') && p.contains(',')));
         o.extend(p.replace(['.', ','], "").parse::<f64>().ok().filter(|_| p.contains('.') && p.len() > 4));
         o.extend(p.split(['.', ',']).filter_map(|k| k.parse::<f64>().ok()));
     }
-    let mut toplam = 0.0;
+    let mut toplam: f64 = 0.0;
     for k in t.split(|c: char| !c.is_alphabetic()).chain(["."]) {
         let d = match k {
             "bir" => 1.0,
@@ -410,7 +412,9 @@ fn sayilar(tarif: &str) -> Vec<f64> {
             "doksan" => 90.0,
             "bucuk" => 0.5,
             "yuz" => {
-                toplam = f64::max(toplam, 1.0) * 100.0;
+                // "bin iki yüz": yuz yalniz kendi onundeki sayiyi carpar.
+                let binlik = (toplam / 1000.0).floor() * 1000.0;
+                toplam = binlik + f64::max(toplam - binlik, 1.0) * 100.0;
                 continue;
             }
             "bin" => {
@@ -595,6 +599,10 @@ mod testler {
             assert!(yerel(t).is_none(), "{t}");
         }
         assert!(sayilari_gecer("ortasına 8'lik delik aç", "şunun göbeğine sekiz milimlik bir delik del"));
+        for (m, n) in [("bin iki yüz mm", 1200.0), ("iki bin üç yüz elli", 2350.0), ("yüz yirmi", 120.0), ("iki yüz bin", 200_000.0), ("1.500,5 mm", 1500.5)] {
+            assert!(sayilar(m).contains(&n), "{m}: {:?}", sayilar(m));
+        }
+        assert!(!sayilar("bin iki yüz mm").contains(&100_200.0));
         assert!(!sayilari_gecer("100x60x10 plaka", "100'e 60 plaka"));
     }
 

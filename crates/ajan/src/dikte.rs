@@ -1016,7 +1016,14 @@ fn panodan_oku(bas: &dyn Fn() -> bool) -> Result<String, &'static str> {
         }
     };
     let sira = panolar::pano_sira_no();
-    if !bas() || !crate::secili::pano_degisimini_bekle(sira, Duration::from_millis(400)) {
+    if !bas() {
+        return Err(SILINMEDI);
+    }
+    if !crate::secili::pano_degisimini_bekle(sira, Duration::from_millis(400)) {
+        // Yavas uygulamanin gec kopyasi kullanicinin panosunun ustunde kalmasin.
+        if crate::secili::pano_degisimini_bekle(sira, Duration::from_millis(800)) {
+            let _ = panolar::pano_geri_koy(&onceki, gizli, &ek);
+        }
         return Err(SILINMEDI);
     }
     let yeni = match panolar::pano_icerigi() {

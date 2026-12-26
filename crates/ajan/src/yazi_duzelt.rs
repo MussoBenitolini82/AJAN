@@ -7,7 +7,7 @@
 use crate::panolar::{pano_geri_koy, pano_icerigi, pano_sira_no, sifre_benzeri_mi, PanoIcerigi};
 use guvenlik::fold;
 use motor::{ActOptions, Engine, ObserveOptions, StepStatus};
-use ortak::{Action, GuardState, Mode, StopToken};
+use ortak::{Action, Error, GuardState, Mode, StopToken};
 use std::time::{Duration, Instant};
 
 pub const EN_UZUN: usize = 6_000;
@@ -142,13 +142,16 @@ fn duzelt_ortamda(
 
 /// Yeni kopyalanan seçim, boşluklarıyla. Panodaki eski metin seçim sayılmaz; pano her yolda geri konur.
 fn secim_al(o: &dyn Ortam) -> Result<(Yer, String), String> {
+    // Geçici kopya pano geçmişine yazılmasın.
+    let _kaydetme = crate::panolar::kaydetme();
+    // Ekrana bakmak uzun sürebilir; pano ondan sonra okunur ki aradaki kopya ezilmesin.
+    let yer = o.bak()?;
     let onceki = o.pano();
     match onceki.icerik {
         PanoIcerigi::Baska => return Err("Panoda resim ya da dosya var; silinmesin diye seçim kopyalanmadı. Panoya bir metin kopyalayıp yeniden dene.".into()),
         PanoIcerigi::Okunamadi => return Err("Pano şu an okunamıyor; biraz sonra yeniden dene.".into()),
         PanoIcerigi::Bos | PanoIcerigi::Metin { .. } => {}
     }
-    let yer = o.bak()?;
     if yer.parola {
         return Err("Parola alanındaki yazı okunmaz ve modele gönderilmez.".into());
     }
@@ -202,7 +205,8 @@ fn gizli_var(metin: &str) -> bool {
     const ANAHTAR: [&str; 9] = ["sk-", "sk_live_", "ghp_", "github_pat_", "glpat-", "xoxb-", "akia", "aiza", "eyj"];
     sifre_benzeri_mi(metin)
         || metin.lines().any(sifre_benzeri_mi)
-        || metin.split_whitespace().any(|s| {
+        // "token=sk-..." ve "anahtar:ghp_..." de yakalanır.
+        || metin.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=')).any(|s| {
             let s = s.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
             s.len() >= 16 && ANAHTAR.iter().any(|a| s.starts_with(a))
         })
@@ -405,8 +409,8 @@ struct Canli<'a> {
 }
 
 impl Canli<'_> {
-    /// Tuş motorun risk kapısından geçer; hedef `yer` değilse basılmaz.
-    fn bas(&self, yer: &Yer, tus: &str) -> Result<(), String> {
+    /// Tuş motorun risk kapısından geçer; hedef `yer` değilse basılmaz. Hatada `true`: tuş hiç gitmedi.
+    fn bas(&self, yer: &Yer, tus: &str) -> Result<(), (bool, String)> {
         let s = self.engine.act_with(
             Some(yer.ekran),
             vec![Action::Key { combo: tus.into() }],
@@ -414,8 +418,8 @@ impl Canli<'_> {
         );
         match s.steps.first() {
             Some(a) if a.status == StepStatus::Done => Ok(()),
-            Some(a) => Err(a.message.clone()),
-            None => Err("tuş gönderilemedi".into()),
+            Some(a) => Err((matches!(a.status, StepStatus::Failed(Error::Denied | Error::Blocked(_))), a.message.clone())),
+            None => Err((true, "tuş gönderilemedi".into())),
         }
     }
 }
@@ -443,7 +447,10 @@ impl Ortam for Canli<'_> {
 
     fn kopyala(&self, yer: &Yer) -> Result<Kopya, String> {
         let sira = pano_sira_no();
-        self.bas(yer, "ctrl+c")?;
+        if let Err((gitmedi, e)) = self.bas(yer, "ctrl+c") {
+            // Onay beklerken panoya düşen kullanıcının kopyasıdır.
+            return if gitmedi && pano_sira_no() != sira { Ok(Kopya::Belirsiz) } else { Err(e) };
+        }
         // Motorun kendi Ctrl basışı sayılmasın.
         let _ = kopya_tusu();
         let k = gec_kopya(
@@ -471,7 +478,12 @@ impl Ortam for Canli<'_> {
 
     #[cfg(windows)]
     fn yapistir(&self, yer: &Yer, metin: &str, onceki: &Pano) -> Result<bool, String> {
+        let _kaydetme = crate::panolar::kaydetme();
+        let sira = pano_sira_no();
         let taze = self.bak()?;
+        if pano_sira_no() != sira {
+            return Err("panoya yeni bir şey kopyalandı".into());
+        }
         if taze.parola {
             return Err("parola alanına yapıştırılmaz".into());
         }
@@ -485,9 +497,11 @@ impl Ortam for Canli<'_> {
         let okuma = s.bekle(if tus.is_ok() { sunum::OKUMA_BEKLEME } else { Duration::from_millis(300) });
         let geri = s.bitir();
         match (okuma, tus) {
+            // Tuş gitmediyse okuma yapıştırma değildir; sonuç kaybolmasın.
+            (_, Err((true, e))) => Err(e),
             (sunum::Okuma::Hedef, _) => Ok(geri),
             (sunum::Okuma::Bilinmeyen, Ok(())) => Ok(geri),
-            (sunum::Okuma::Bilinmeyen, Err(e)) | (sunum::Okuma::Yok, Err(e)) => Err(e),
+            (sunum::Okuma::Bilinmeyen | sunum::Okuma::Yok, Err((_, e))) => Err(e),
             (sunum::Okuma::Yok, Ok(())) => Err("program metni almadı".into()),
         }
     }
@@ -1075,7 +1089,10 @@ mod tests {
             assert!(r.is_err(), "{r:?}");
             assert_eq!(*s.pano.borrow(), metin("eski pano"));
         };
-        for m in ["P@ssw0rd!2026", "Merhaba,\nsifre: abc123\nkolay gelsin", "anahtarım bu: sk-proj-1234567890abcdef, sakla"] {
+        for m in [
+            "P@ssw0rd!2026", "Merhaba,\nsifre: abc123\nkolay gelsin", "anahtarım bu: sk-proj-1234567890abcdef, sakla",
+            "şunu kullan token=sk-proj-1234567890abcdef olur", "Anahtar:ghp_1234567890abcdefghij bunu dene",
+        ] {
             dene(&Sahte::yeni(Some(m)));
         }
         dene(&Sahte { gizli: true, ..Sahte::yeni(Some("normal metin")) });

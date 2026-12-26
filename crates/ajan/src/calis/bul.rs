@@ -91,8 +91,18 @@ pub fn niyet(metin: &str) -> Option<String> {
     let mut adet = VARSAYILAN_ADET;
     if let Some(i) = t.iter().skip(1).position(|s| matches!(s.as_str(), "soru" | "tane" | "adet")) {
         if let Some(n) = sayi(&t[i]).filter(|n| *n > 0) {
-            adet = n.min(EN_COK_ADET);
+            // "on beş" iki sozcuktur.
+            let on = i.checked_sub(1).map(|o| t[o].as_str()).filter(|_| n < 10 && t[i].parse::<usize>().is_err());
+            let on = match on {
+                Some("on") => 10,
+                Some("yirmi") => 20,
+                _ => 0,
+            };
+            adet = (on + n).min(EN_COK_ADET);
             t.remove(i);
+            if on > 0 {
+                t.remove(i - 1);
+            }
         }
     }
     t.retain(|s| !DOLGU.contains(&s.as_str()) && !(EKLER.contains(&s.as_str()) && s.parse::<u32>().is_err()));

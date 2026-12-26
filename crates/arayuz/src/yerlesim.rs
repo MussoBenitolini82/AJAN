@@ -19,7 +19,7 @@ pub(crate) fn screen_at(screens: &[Screen], x: i32, y: i32) -> Option<Screen> {
         let (v, lo) = (i64::from(v), i64::from(lo));
         (lo - v).max(v - (lo + i64::from(len) - 1)).max(0)
     };
-    let far = |r: &Rect| away(x, r.x, r.w).pow(2) + away(y, r.y, r.h).pow(2);
+    let far = |r: &Rect| i128::from(away(x, r.x, r.w)).pow(2) + i128::from(away(y, r.y, r.h)).pow(2);
     screens.iter().min_by_key(|s| far(&s.area)).copied()
 }
 
@@ -320,6 +320,8 @@ mod tests {
         assert_eq!(screen_at(&s, -10, 5).unwrap().dpi, 144);
         assert_eq!(screen_at(&s, 5000, 5).unwrap().dpi, 96);
         assert!(screen_at(&[], 0, 0).is_none());
+        // Bozuk koordinat tasip en uzak ekrani secmesin.
+        assert_eq!(screen_at(&s, i32::MIN, i32::MIN), screen_at(&s, -1_000_000, -1_000_000));
     }
     #[test]
     fn rozet_yanda_yer_varsa_ogeyi_ortmez() {

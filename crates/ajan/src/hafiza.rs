@@ -123,13 +123,7 @@ pub fn indeksle(ayar: &Ayarlar) -> Result<String, String> {
         })
         .collect();
 
-    let mut dosyalar = Vec::new();
-    for kok in taranacak_klasorler(ayar) {
-        tara(&kok, 0, &mut dosyalar);
-        if dosyalar.len() >= EN_COK_DOSYA {
-            break;
-        }
-    }
+    let dosyalar = dosyalari_topla(&taranacak_klasorler(ayar));
 
     let gpu_var = crate::api::ollama_hazir(&ayar.ollama_url);
     let mut yeni = Vec::with_capacity(dosyalar.len());
@@ -519,6 +513,25 @@ fn desteklenen_uzanti_mi(yol: &Path) -> bool {
     UZANTILAR.contains(&uz.as_str())
 }
 
+/// Ic ice iki arama klasorunde ayni dosya bir kez alinir.
+fn dosyalari_topla(klasorler: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dosyalar = Vec::new();
+    let mut gorulen = HashSet::new();
+    for kok in klasorler {
+        let onceki = dosyalar.len();
+        tara(kok, 0, &mut dosyalar);
+        let yeni = dosyalar.split_off(onceki);
+        dosyalar.extend(yeni.into_iter().filter(|y| {
+            let ad = y.to_string_lossy();
+            gorulen.insert(if cfg!(windows) { ad.to_lowercase() } else { ad.into_owned() })
+        }));
+        if dosyalar.len() >= EN_COK_DOSYA {
+            break;
+        }
+    }
+    dosyalar
+}
+
 fn tara(klasor: &Path, derinlik: usize, cikti: &mut Vec<PathBuf>) {
     if derinlik > EN_DERIN_KLASOR || cikti.len() >= EN_COK_DOSYA {
         return;
@@ -549,7 +562,10 @@ fn dosya_metni(yol: &Path) -> Option<String> {
     let ad = yol.file_name().and_then(|s| s.to_str()).unwrap_or_default();
     if uz == "pdf" {
         let bayt = std::fs::read(yol).ok()?;
-        let metin = pdf_okunur_metin(&bayt);
+        let metin = match crate::calis::pdf::metin_cikar(&bayt, EN_COK_METIN) {
+            Ok((m, _)) if crate::calis::pdf::okunakli(&m) => m.split_whitespace().collect::<Vec<_>>().join(" "),
+            _ => pdf_okunur_metin(&bayt),
+        };
         return Some(format!("{ad}\n{metin}").chars().take(EN_COK_METIN).collect());
     }
     let icerik = std::fs::read_to_string(yol).ok()?;
@@ -588,7 +604,8 @@ fn pdf_okunur_metin(bayt: &[u8]) -> String {
         let dec = ZlibDecoder::new(ham);
         if dec.take(64 * 1024).read_to_end(&mut acilmis).is_ok() && !acilmis.is_empty() {
             pdf_dizgi_topla(&acilmis, &mut cikti);
-        } else {
+        } else if !ham.iter().take(512).any(|b| *b < 0x20 && !b.is_ascii_whitespace()) {
+            // Resim ve yazi tipi akisi metin degildir.
             pdf_dizgi_topla(ham, &mut cikti);
         }
         pos = s + end_rel + 9;
@@ -799,12 +816,12 @@ fn nokta_carpim_8li(a: &[f32], b: &[f32]) -> f32 {
     toplam
 }
 
-fn uclu_gramlar(s: &str) -> HashSet<String> {
+fn uclu_gramlar(s: &str) -> HashSet<[char; 3]> {
     let ch: Vec<char> = s.chars().take(600).collect();
-    ch.windows(3).map(|w| w.iter().collect()).collect()
+    ch.windows(3).map(|w| [w[0], w[1], w[2]]).collect()
 }
 
-fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
+fn jaccard(a: &HashSet<[char; 3]>, b: &HashSet<[char; 3]>) -> f32 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
@@ -899,17 +916,27 @@ fn bildirim_kayitlarini_coz(veri: &[u8]) -> Vec<(u32, PathBuf)> {
 /// false: simdi islenemedi (Ollama kapali, indeks okunamiyor); degisiklikler saklanip yeniden denenmeli.
 #[cfg(windows)]
 fn artimli_guncelle(ayar: &Ayarlar, degisenler: &HashSet<PathBuf>) -> bool {
-    let Some(yol) = indeks_yolu() else { return true };
+    indeks_yolu().is_none_or(|yol| artimli_yola(&yol, ayar, degisenler, crate::api::ollama_hazir(&ayar.ollama_url)))
+}
+
+#[cfg(windows)]
+fn vektorlu_mu(ind: &Indeks) -> bool {
+    ind.kayitlar.iter().any(|k| !k.vektor.is_empty())
+}
+
+#[cfg(windows)]
+fn artimli_yola(yol: &Path, ayar: &Ayarlar, degisenler: &HashSet<PathBuf>, ollama: bool) -> bool {
     // Indeks hic kurulmadiysa ilk aramada bastan kurulur.
     if degisenler.is_empty() || !yol.exists() {
         return true;
     }
-    if !crate::api::ollama_hazir(&ayar.ollama_url) {
+    let _k = crate::dosya::kilitle(yol);
+    // Onbellege bakilmaz: baska surec az once yazmis olabilir. Bozuk indeksin ustune parca yazilmaz.
+    let Some(mevcut) = std::fs::read(yol).ok().and_then(|b| coz_ikili(&b)) else { return false };
+    // Vektorlu indeks Ollama'yi bekler; yalniz metin indeksi beklemeden guncellenir.
+    if !ollama && vektorlu_mu(&mevcut) {
         return false;
     }
-    let _k = crate::dosya::kilitle(&yol);
-    // Onbellege bakilmaz: baska surec az once yazmis olabilir. Bozuk indeksin ustune parca yazilmaz.
-    let Some(mevcut) = std::fs::read(&yol).ok().and_then(|b| coz_ikili(&b)) else { return false };
     let embed_model =
         if mevcut.embed_model.is_empty() { ayar.ollama_embed_model.clone() } else { mevcut.embed_model.clone() };
     let mut kayit_harita: HashMap<String, Kayit> = mevcut.kayitlar.into_iter().map(|k| (k.yol.clone(), k)).collect();
@@ -937,7 +964,7 @@ fn artimli_guncelle(ayar: &Ayarlar, degisenler: &HashSet<PathBuf>) -> bool {
         }
     }
 
-    for grup in okunanlar.chunks_mut(EMBED_TOPLU_BOYUT) {
+    for grup in okunanlar.chunks_mut(EMBED_TOPLU_BOYUT).take_while(|_| ollama) {
         let metinler: Vec<String> = grup.iter().map(|k| k.ozet.clone()).collect();
         // Eski vektoru yeni metinle birakmak yaniltir; basarisizsa vektorsuz yazilir, `/indeksle` tamamlar.
         if let Ok(vektorler) = ollama_embed_batch(&ayar.ollama_url, &embed_model, &metinler) {
@@ -955,14 +982,14 @@ fn artimli_guncelle(ayar: &Ayarlar, degisenler: &HashSet<PathBuf>) -> bool {
         kayit_harita.insert(kayit.yol.clone(), kayit);
         degisti = true;
     }
-    !degisti || kaydet_indeks(&yol, Indeks { embed_model, kayitlar: kayit_harita.into_values().collect() }).is_ok()
+    !degisti || kaydet_indeks(yol, Indeks { embed_model, kayitlar: kayit_harita.into_values().collect() }).is_ok()
 }
 
 /// Kacirilan bildirimlerden sonra: yalniz degisen dosyalar yeniden okunur.
 #[cfg(windows)]
 fn tam_guncelle(ayar: &Ayarlar) -> bool {
     match indeks_yolu() {
-        Some(y) if y.exists() => crate::api::ollama_hazir(&ayar.ollama_url) && indeksle(ayar).is_ok(),
+        Some(y) if y.exists() => (crate::api::ollama_hazir(&ayar.ollama_url) || !vektorlu_mu(&yukle_indeks(&y))) && indeksle(ayar).is_ok(),
         _ => true,
     }
 }
@@ -1180,7 +1207,10 @@ mod win_izleyici {
 
     /// Klasor eklendi, silindi ya da adi degisti: icindeki dosyalar icin tek tek bildirim gelmez.
     pub(super) fn klasor_olayi(eylem: u32, goreli: &Path, tam: &Path) -> bool {
-        eylem != DEGISTI && !atlanan_yol(goreli) && (goreli.extension().is_none() || tam.is_dir())
+        eylem != DEGISTI
+            && goreli.components().count() <= EN_DERIN_KLASOR
+            && !atlanan_yol(goreli)
+            && (tam.is_dir() || goreli.extension().is_none() && !tam.is_file())
     }
 
     fn atlanan_yol(goreli: &Path) -> bool {
@@ -1487,6 +1517,49 @@ mod tests {
         assert!(!klasor_olayi(3, Path::new("dersler"), yok), "icindeki yazma klasoru yeniden taratmaz");
         assert!(!klasor_olayi(2, Path::new("x.tmp"), yok));
         assert!(!klasor_olayi(1, Path::new(r".git\objects"), yok));
+        assert!(klasor_olayi(2, Path::new(r"a\b\c\d"), yok) && !klasor_olayi(2, Path::new(r"a\b\c\d\e"), yok), "derindeki klasor zaten taranmaz");
+        // Uzantisiz dosya klasor degildir.
+        assert!(!klasor_olayi(1, Path::new("Makefile"), &std::env::current_exe().unwrap()));
+    }
+
+    #[test]
+    fn ic_ice_klasorde_dosya_bir_kez() {
+        let d = std::env::temp_dir().join(format!("ajan-hafiza-ic-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("Notlar")).unwrap();
+        std::fs::write(d.join("a.md"), "a").unwrap();
+        std::fs::write(d.join("Notlar").join("b.md"), "b").unwrap();
+        assert_eq!(dosyalari_topla(&[d.clone(), d.join("Notlar")]).len(), 2);
+        assert_eq!(dosyalari_topla(&[d.join("Notlar"), d.clone()]).len(), 2);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn metin_indeksi_ollama_olmadan_guncellenir() {
+        let d = std::env::temp_dir().join(format!("ajan-hafiza-artimli-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (yol, yeni, silinen) = (d.join("i.bin"), d.join("yeni.md"), d.join("silinen.md"));
+        std::fs::write(&yeni, "türev notu").unwrap();
+        let ayar = Ayarlar::default();
+        let degisenler = HashSet::from([yeni.clone(), silinen.clone()]);
+        let dene = |vektor: Vec<f32>| {
+            let k = Kayit { yol: silinen.to_string_lossy().into(), degisim: 1, ozet: "x".into(), vektor };
+            kaydet_indeks(&yol, Indeks { embed_model: "m".into(), kayitlar: vec![k] }).unwrap();
+            let oldu = artimli_yola(&yol, &ayar, &degisenler, false);
+            (oldu, yukle_indeks(&yol).kayitlar.iter().map(|k| k.yol.clone()).collect::<Vec<_>>())
+        };
+        assert_eq!(dene(vec![]), (true, vec![yeni.to_string_lossy().to_string()]));
+        // Vektorlu indekse vektorsuz kayit karismaz; Ollama acilinca yeniden denenir.
+        assert_eq!(dene(vec![1.0]), (false, vec![silinen.to_string_lossy().to_string()]));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn pdf_resmi_metin_sayilmaz() {
+        let mut b = b"%PDF-1.4\n1 0 obj << /Filter /DCTDecode >> stream\n\xff\xd8\xff\xe0\0\x10(copkarakter)\nendstream endobj\n".to_vec();
+        assert!(!pdf_okunur_metin(&b).starts_with("copkarakter"));
+        b.extend(b"2 0 obj << >> stream\nBT (Statik dersi) Tj ET\nendstream endobj\n");
+        assert_eq!(pdf_okunur_metin(&b), "Statik dersi");
     }
 
     #[test]

@@ -431,7 +431,6 @@ fn durum_izle(engine: &Weak<Engine>, ui: &Ui, stop: &StopToken, ses: &Ses, havuz
             if simdi == Status::Stopped {
                 ses.sohbet_kapat(ui);
                 ses.sus();
-                havuz.kapat();
                 // "Dur", "iptal" ve iki Esc yarida kalan isten de vazgecirir.
                 sakli.sil();
             }
@@ -440,6 +439,10 @@ fn durum_izle(engine: &Weak<Engine>, ui: &Ui, stop: &StopToken, ses: &Ses, havuz
             }
             ui.set_status(simdi);
             son = simdi;
+            // Acilmakta olan sureci bekleyebilir; durum once gorunsun.
+            if simdi == Status::Stopped {
+                havuz.kapat();
+            }
         }
         if son_vram_denetim.elapsed() >= Duration::from_secs(60) {
             ses.vram_uyut_gerekirse();
@@ -655,12 +658,13 @@ impl Cubuk {
                 (y.yapilan, y.teyit) = (Some(adimlar), teyit);
                 let e = e.clone();
                 let ekran = if ekran == karar::Ekran::Yok { karar::Ekran::Liste } else { ekran };
+                self.ui.say("Kaldığım yerden sürdürüyorum…");
                 let is = baslat("gorev", move || {
                     devam::hazir_bekle(&y.stop, ELINI_CEK);
                     let bilgi = onden_ac(&e, &y.stop, &istek, &|m| y.ui.say(m));
                     y.model(&e, istek, saglayici, seviye, ekran, bilgi, bitir);
                 });
-                is.map_or_else(|x| x.to_string(), |_| "Kaldığım yerden sürdürüyorum…".into())
+                is.map_or_else(|x| x.to_string(), |_| String::new())
             }
         })
     }
@@ -785,7 +789,8 @@ impl Cubuk {
             }
             // Acik sohbet ya da soru icindeki "hayır … dedim" yalniz sesle konusurken yeniden istektir.
             if once.is_some() || soru.is_some() {
-                return Some(self.isle(e, &dogru, false, sesli));
+                let y = self.surdur(e, &dogru).or_else(|| self.dikte(e, &dogru, sesli));
+                return Some(y.unwrap_or_else(|| self.isle(e, &dogru, false, sesli)));
             }
             return None;
         }
@@ -843,16 +848,17 @@ impl Cubuk {
         if guvenlik::fold(metin).trim_end_matches(|c: char| !c.is_alphanumeric()).ends_with(" ac") && !crate::aninda::acma_belirsiz(metin) {
             return None;
         }
-        match coz(metin, &ekran_adlari(&self.desktop)?) {
+        let (adlar, sw) = ekran_adlari(&self.desktop)?;
+        match coz(metin, &adlar) {
             Cozum::Aynen => None,
             Cozum::Duzelt(c) => {
                 self.ui.say(&format!("“{metin}” → {c}"));
-                Some(self.isle(e, &eyleme_cevir(&c), false, true))
+                Some(self.isle(e, &eyleme_cevir(&c, sw), false, true))
             }
             Cozum::Sor { cumle, .. } => {
                 // Ekrandaki ada verilen "evet" kalici sozluk kurali olmaz: kural sonraki mesaj ve notlari da degistirirdi.
                 self.duyulan = None;
-                self.tahmin = Some((eyleme_cevir(&cumle), Instant::now()));
+                self.tahmin = Some((eyleme_cevir(&cumle, sw), Instant::now()));
                 Some(format!("“{metin}” duydum. “{cumle}” mı demek istedin?"))
             }
         }
@@ -878,7 +884,12 @@ impl Cubuk {
             return String::new();
         }
         let cevap = self.isle(e, is, true, false);
-        if cevap.is_empty() { format!("⏰ {is}") } else { format!("⏰ {is}\n{cevap}") }
+        if cevap.is_empty() {
+            // Is arkada suruyor; sonucunu kendisi bildirir.
+            self.ui.say(&format!("⏰ {is}"));
+            return cevap;
+        }
+        format!("⏰ {is}\n{cevap}")
     }
 
     fn isle(&mut self, e: &Arc<Engine>, metin: &str, zamanli: bool, sesli: bool) -> String {
@@ -1029,7 +1040,7 @@ impl Cubuk {
             self.ui.web_komutu(&low);
             return String::new();
         }
-        if let Some(ad) = low.strip_prefix("/duzenle sor ").map(|_| trim["/duzenle sor ".len()..].trim().to_string()) {
+        if let Some(ad) = sorulan_klasor(&kok, &arg) {
             self.ui.say("Klasöre bakılıyor…");
             let (ui, stop) = (self.ui.clone(), self.stop.alt());
             let deneme = e.mode() == Mode::DryRun;
@@ -1052,6 +1063,9 @@ impl Cubuk {
             });
         }
         if matches!(kok.as_str(), "/ciz" | "/solidworks") {
+            if self.mesgul.load(Ordering::SeqCst) {
+                return MESGUL.into();
+            }
             let tarif = trim.split_once(char::is_whitespace).map_or("", |(_, s)| s).to_string();
             if e.mode() == Mode::DryRun {
                 return "Deneme modu, hiçbir şey çizilmedi.".into();
@@ -1102,9 +1116,9 @@ impl Cubuk {
             });
             return String::new();
         }
-        if let Some(sorgu) = trim.strip_prefix("/ara ").or_else(|| trim.strip_prefix("/bul ")) {
+        if matches!(kok.as_str(), "/ara" | "/bul") && !arg.is_empty() {
             self.ui.say("Aranıyor…");
-            let sorgu = sorgu.to_string();
+            let sorgu = arg;
             let ui = self.ui.clone();
             let son = self.son_arama.clone();
             let _ = baslat("ara", move || {
@@ -1115,8 +1129,8 @@ impl Cubuk {
             });
             return String::new();
         }
-        if let Some(no_s) = trim.strip_prefix("/ac ").or_else(|| trim.strip_prefix("/aç ")) {
-            let Ok(no) = no_s.trim().parse::<usize>() else {
+        if kok == "/ac" {
+            let Ok(no) = arg.parse::<usize>() else {
                 return "Örnek kullanım: `/ac 1`".into();
             };
             let yol = kilit(&self.son_arama).get(no.wrapping_sub(1)).cloned();
@@ -1222,8 +1236,8 @@ impl Cubuk {
         if low == "/baslangic" || low == "/başlangıç" || low.starts_with("/baslangic ") || low.starts_with("/başlangıç ") {
             return crate::baslangic::komut_isle(trim);
         }
-        if let Some(arg) = trim.strip_prefix("/dosya ") {
-            let (yol, soru) = crate::dosya_birak::argumanlari_ayir(arg);
+        if kok == "/dosya" && !arg.is_empty() {
+            let (yol, soru) = crate::dosya_birak::argumanlari_ayir(&arg);
             self.ui.say("Dosya analiz ediliyor (yerel GPU)…");
             let ui = self.ui.clone();
             let _ = baslat("dosya", move || {
@@ -1320,6 +1334,10 @@ impl Cubuk {
             return String::new();
         }
         if low == "/sesnot" {
+            // Zamanlanmis is kullanici basinda degilken mikrofonu acmasin.
+            if zamanli {
+                return "Zamanlanmış iş mikrofonu açamaz; “sesli not al” de.".into();
+            }
             self.ui.say("Sesli not dinleniyor… (konuş, bitince 2 sn sus)");
             let (ui, st, ses) = (self.ui.clone(), self.stop.clone(), self.ses.clone());
             let _ = baslat("sesnot", move || {
@@ -1341,6 +1359,10 @@ impl Cubuk {
             return String::new();
         }
         if matches!(low.as_str(), "/cevir" | "/çevir" | "/ozetle" | "/özetle" | "/acikla" | "/açıkla") {
+            // Ctrl+C suren isin (ya da diktenin) penceresine ve panosuna karismasin.
+            if self.mesgul.load(Ordering::SeqCst) {
+                return MESGUL.into();
+            }
             let islem = low.trim_start_matches('/').to_string();
             let _ = self.one_birak();
             match crate::secili::secili_metni_al(e) {
@@ -1440,9 +1462,13 @@ impl Cubuk {
         }
         let bitir = Birak(self.mesgul.clone());
         self.gorev = self.stop.alt();
-        let (stop, ui) = (self.gorev.clone(), self.ui.clone());
+        let (stop, genel, ui) = (self.gorev.clone(), self.stop.clone(), self.ui.clone());
         match baslat(ad, move || {
-            let m = f(&stop, &|s| ui.say(s)).unwrap_or_else(|x| x);
+            let m = match f(&stop, &|s| ui.say(s)) {
+                // Yeni istek yuzunden kesildi: eski isin iletisi yenisinin ustune yazilmasin.
+                Err(_) if yerini_aldi(&stop, &genel) => return drop(bitir),
+                r => r.unwrap_or_else(|x| x),
+            };
             ui.notify(&m);
             drop(bitir);
         }) {
@@ -1458,7 +1484,7 @@ impl Cubuk {
                 self.ui.say("Ders dinleme bitiyor, not hazırlanıyor…");
                 self.sorarak(e, "ders-bitir", move |sor, iptal, durum| {
                     durum("Kalan ses yazıya dökülüyor…");
-                    d.bitir(sor, iptal).unwrap_or_else(|x| x)
+                    d.bitir(sor, iptal, durum).unwrap_or_else(|x| x)
                 })
             }
             "iptal" => {
@@ -1644,6 +1670,7 @@ impl Cubuk {
             *kilit(&self.yarim) = None;
         }
         let (e, istek, sohbet, sakli, zamanli) = (e.clone(), metin.to_string(), self.sohbet.clone(), self.sakli.clone(), self.zamanlanmis);
+        let genel = self.stop.clone();
         self.uzun_is("hazir", move |stop, durum| {
             devam::hazir_bekle(stop, ELINI_CEK);
             let bas = Instant::now();
@@ -1652,9 +1679,13 @@ impl Cubuk {
                 crate::hazir::Son::Bitti(m) | crate::hazir::Son::Modele(m) => m,
             });
             if r.is_err() && kesildi {
-                let m = sakli.kesildi(Yarim { istek: istek.clone(), sesli: false, kalan: Kalan::Hazir(is) }, zamanli);
+                let m = sakli.kesildi(Yarim { istek: istek.clone(), sesli, kalan: Kalan::Hazir(is) }, zamanli);
                 crate::gecmis::kaydet("hazir", &istek, m, bas.elapsed(), &[]);
                 return Err(m.into());
+            }
+            if r.is_err() && yerini_aldi(stop, &genel) {
+                crate::gecmis::kaydet("hazir", &istek, "Yeni isteğe geçildi.", bas.elapsed(), &[]);
+                return r;
             }
             yol_yaz(if r.is_ok() { "hazir" } else { "hazir-hata" });
             let m = r.as_ref().unwrap_or_else(|x| x);
@@ -1843,6 +1874,8 @@ impl Cubuk {
                     vec![]
                 };
                 y.cevaplanan = onceki.map(|s| (s, metin.to_string()));
+                // Is hemen bitebilir: ileti cevabin ustune yazilmasin diye once soylenir.
+                self.ui.say(if seviye == Seviye::Kolay { "Hızlı modele verildi." } else { "Güçlü modele verildi." });
                 let e = e.clone();
                 let is = baslat("gorev", move || {
                     if !hatirlanan.is_empty() {
@@ -1863,10 +1896,7 @@ impl Cubuk {
                     };
                     y.model(&e, istek, saglayici, seviye, ekran, bilgi, bitir);
                 });
-                match is {
-                    Ok(()) => format!("{} modele verildi.", if seviye == Seviye::Kolay { "Hızlı" } else { "Güçlü" }),
-                    Err(x) => x.to_string(),
-                }
+                is.map_or_else(|x| x.to_string(), |_| String::new())
             }
         }
     }
@@ -1905,6 +1935,17 @@ impl Cubuk {
             self.ui.hide_numbers();
         }
     }
+}
+
+/// Gorev durduruldu ama Ajan durdurulmadi: kullanici yeni bir ise gecti.
+fn yerini_aldi(gorev: &StopToken, genel: &StopToken) -> bool {
+    gorev.state() == GuardState::Stopped && genel.state() != GuardState::Stopped
+}
+
+/// `/duzenle sor <klasör>`daki klasor.
+fn sorulan_klasor(kok: &str, arg: &str) -> Option<String> {
+    let (ilk, ad) = arg.split_once(char::is_whitespace)?;
+    (kok == "/duzenle" && fold(ilk) == "sor").then(|| ad.trim().to_string())
 }
 
 const DURDU: &str = "Durduruldu. Devam etmek için tepsi menüsünü kullan.";
@@ -2399,6 +2440,28 @@ mod tests {
         assert_eq!((sohbet_istegi("ac", false), sohbet_istegi("kapat", true)), (Ok(true), Ok(false)));
         assert!(sohbet_istegi("aç", true).is_err() && sohbet_istegi("KAPAT", false).is_err() && sohbet_istegi("x", true).is_err());
         assert_eq!((sohbet_istegi("", false), sohbet_istegi("", true)), (Ok(true), Ok(false)));
+    }
+
+    #[test]
+    fn duzenle_sor_yazim_farkina_takilmaz() {
+        let k = |s: &str| {
+            let (kok, arg) = s.split_once(' ').unwrap();
+            sorulan_klasor(&fold(kok), arg)
+        };
+        assert_eq!(k("/düzenle SOR İndirilenler").as_deref(), Some("İndirilenler"));
+        assert_eq!(k(r"/duzenle sor C:\Ders Notları\Fizik").as_deref(), Some(r"C:\Ders Notları\Fizik"));
+        assert!(k(r"/duzenle C:\sor x").is_none() && k("/duzenle sor").is_none() && k("/kasa sor x").is_none());
+    }
+
+    #[test]
+    fn yeni_ise_gecis_durdurmadan_ayrilir() {
+        let genel = StopToken::new();
+        let gorev = genel.alt();
+        assert!(!yerini_aldi(&gorev, &genel));
+        gorev.stop();
+        assert!(yerini_aldi(&gorev, &genel));
+        genel.stop();
+        assert!(!yerini_aldi(&gorev, &genel));
     }
 
     #[test]

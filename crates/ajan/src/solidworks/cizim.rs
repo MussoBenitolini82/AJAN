@@ -217,7 +217,7 @@ fn adim_at(a: Adim, dur: &AtomicBool, gonder: &Sender<Haber>) -> Result<String, 
                 return Err("Önce eskiz açılmalı. Ör. “ön düzlemde sketch aç”.".into());
             }
             dur_mu(dur)?;
-            arac_sec(&app, arac_komutu(a))?;
+            arac_sec(&app, arac_komutu(a), dur)?;
         }
         Adim::Bitir => {
             let Some(e) = etkin()? else { return Err("Açık eskiz yok.".into()) };
@@ -245,14 +245,18 @@ fn etkin_komut(app: &Nesne) -> Result<Option<i32>, String> {
 }
 
 /// RunCommand bir denemede hic donmedi: ayri is parcaciginda calisir, sonuc etkin komuttan okunur.
-fn arac_sec(app: &Nesne, no: i32) -> Is {
+fn arac_sec(app: &Nesne, no: i32, dur: &AtomicBool) -> Is {
     // Etkin arac yeniden calistirilirsa kapanir.
     if etkin_komut(app)? == Some(no) {
         return Ok(());
     }
+    // Beklemekten vazgecilince mesgul SolidWorks'e yeniden denenen komut sonradan arac degistirmesin.
+    let birak = Arc::new(AtomicBool::new(false));
+    let b = birak.clone();
     std::thread::Builder::new()
         .name("solidworks-arac".into())
         .spawn(move || {
+            super::com::birakma_bagla(b);
             let _ = Com::ac().and_then(|_com| match Nesne::etkin(PROGID)? {
                 Some(app) => app.mantik("RunCommand", vec![T(no), Y("")]),
                 None => Ok(false),
@@ -260,12 +264,14 @@ fn arac_sec(app: &Nesne, no: i32) -> Is {
         })
         .map_err(|e| format!("Araç seçilemedi: {e}"))?;
     let bas = Instant::now();
-    while bas.elapsed() < ARAC_SURE {
+    while bas.elapsed() < ARAC_SURE && !dur.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(100));
         if etkin_komut(app)? == Some(no) {
             return Ok(());
         }
     }
+    birak.store(true, Ordering::Relaxed);
+    dur_mu(dur)?;
     Err("SolidWorks aracı seçemedi; açık bir komut varsa bitirip yeniden dene.".into())
 }
 

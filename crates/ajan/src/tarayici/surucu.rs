@@ -363,10 +363,11 @@ impl AjanTarayici {
         (o, kimlik)
     }
 
-    fn dosya_engelini_kaldir(&self, kes: Kes) {
+    /// Durdurulmus is de kaldirir: kalirsa kullanicinin "Dosya seç"i hic acilmaz.
+    fn dosya_engelini_kaldir(&self) {
         if let Ok(Some(o)) = self.acik_ta(|a| a.dosya_engeli.take()) {
             if let Ok(c) = self.cdp() {
-                let _ = c.cagir(Some(&o), "Page.setInterceptFileChooserDialog", json!({"enabled": false}), CEVAP, kes);
+                let _ = c.cagir(Some(&o), "Page.setInterceptFileChooserDialog", json!({"enabled": false}), Duration::from_secs(1), &|| Ok(()));
             }
         }
     }
@@ -438,6 +439,16 @@ impl AjanTarayici {
     }
 
     fn tikla(&self, a: &Anlik, i: &Is, h: &Hedef, kes: Kes) -> Result<Option<String>> {
+        // Baska sekmede kalan engel unutulmasin.
+        self.dosya_engelini_kaldir();
+        let r = self.tikla_engelli(a, i, h, kes);
+        if r.is_err() {
+            self.dosya_engelini_kaldir();
+        }
+        r
+    }
+
+    fn tikla_engelli(&self, a: &Anlik, i: &Is, h: &Hedef, kes: Kes) -> Result<Option<String>> {
         i.cagir("Page.setInterceptFileChooserDialog", json!({"enabled": true}), kes)?;
         self.acik_ta(|x| x.dosya_engeli = Some(i.oturum.clone()))?;
         let (simdi, nokta) = self.canli(a, i, h.no, kes)?;
@@ -727,7 +738,7 @@ impl Tarayici for AjanTarayici {
     }
 
     fn bak(&self, yazi: bool, kes: Kes) -> Result<Bakis> {
-        self.dosya_engelini_kaldir(kes);
+        self.dosya_engelini_kaldir();
         let i = self.secili(kes)?;
         let v = self.hedefler(kes)?;
         let sira = v.iter().position(|h| h.0 == i.hedef).unwrap_or(0);

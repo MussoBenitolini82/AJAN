@@ -471,12 +471,13 @@ fn pdf_adimi(yeni: PathBuf, eski: PathBuf, an: u64) -> Adim {
 fn pdf_birlestir(s: &str, hedef: Option<&str>, o: &Ortam) -> Result<String, String> {
     let mut k = pdf_kaynak(s)?;
     // Klasörde önceki birleştirmenin sonucu varsa sayfalar iki kez girmesin.
-    let onceki: HashSet<PathBuf> =
-        gunluk::oku(&o.gunluk)?.into_iter().filter(|i| i.ad == PDF_BIRLESTIRME).flat_map(|i| i.adimlar).map(|a| a.yeni).collect();
+    let kucuk = |y: &Path| y.to_string_lossy().to_lowercase();
+    let onceki: HashSet<String> =
+        gunluk::oku(&o.gunluk)?.into_iter().filter(|i| i.ad == PDF_BIRLESTIRME).flat_map(|i| i.adimlar).map(|a| kucuk(&a.yeni)).collect();
     let mut notlar = vec![];
     if !s.to_ascii_lowercase().contains(".pdf") && !kaynak::secili_mi(s) {
         k.dosyalar.retain(|d| {
-            let eski = onceki.contains(&d.yol);
+            let eski = onceki.contains(&kucuk(&d.yol));
             if eski {
                 notlar.push(format!("`{}` önceki birleştirmenin sonucu.", d.ad()));
             }
@@ -626,7 +627,8 @@ fn pdf_bol(n: &str, s: &str, o: &Ortam) -> Result<String, String> {
 /// Net cümleyi `/toplu ...` komutuna çevirir; emin değilse `None`.
 pub fn cumle(metin: &str) -> Option<String> {
     let metin = metin.trim().trim_end_matches(['.', '!', '?', '…']);
-    if metin.starts_with('/') || metin.contains('\n') || metin.chars().count() > 300 {
+    // Adında ok olan yol komutta hedef ayracı sanılırdı.
+    if metin.starts_with('/') || metin.contains('\n') || metin.contains("->") || metin.contains('→') || metin.chars().count() > 300 {
         return None;
     }
     let ham: Vec<&str> = metin.split_whitespace().collect();
@@ -675,7 +677,12 @@ pub fn cumle(metin: &str) -> Option<String> {
             Some(format!("/toplu resim kucult {n} {}{kaynak}", suz(tur)))
         }
         [b, "yap" | "cevir" | "donustur"] if resim => {
-            let b = match b.split('\'').next()? {
+            let (b, ek) = b.split_once('\'').unwrap_or((b, ""));
+            // "jpg'den çevir" tersini ister.
+            if matches!(ek, "den" | "dan" | "ten" | "tan") {
+                return None;
+            }
+            let b = match b {
                 "jpg" | "jpeg" | "jpgye" | "jpge" => "jpg",
                 "png" | "pngye" => "png",
                 _ => return None,
@@ -850,6 +857,7 @@ mod tests {
             "indirilenlerdeki pdf'leri oraya taşı", "indirilenlerdeki pdf'leri Ders klasörüne taşı", "indirilenlerdeki pdf'leri küçült",
             "bu resmi küçült", "bu resimleri paylaş", "resimlerdeki fotoğrafları göster", "bu pdf'leri özetle", "geri al", "son düzenlemeyi geri al",
             "masaüstündeki resimleri 5 piksele küçült", r"C:\Faturalar pdf'leri birleştir", "bu", "", "/toplu geri", "bu şarkıları çal",
+            "masaüstündeki resimleri jpg'den çevir", "bu resimleri png'den dönüştür", r"C:\Eski -> Yeni klasöründeki pdf'leri birleştir",
             "belgelerdeki dosyaları belgelerdeki a\\b klasörüne taşı", "bu pencereleri birleştir", "bu dosyaları birleştir",
         ] {
             assert_eq!(cumle(m), None, "{m}");

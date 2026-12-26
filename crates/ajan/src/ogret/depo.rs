@@ -122,9 +122,11 @@ pub fn tuslari_yaz(t: &[String]) -> String {
     let guzel = |k: &str| {
         let parca = |p: &str| {
             let mut c = p.chars();
-            c.next().map_or("+".into(), |i| i.to_uppercase().chain(c).collect::<String>())
+            c.next().map_or(String::new(), |i| i.to_uppercase().chain(c).collect::<String>())
         };
-        k.split('+').map(parca).collect::<Vec<_>>().join("+")
+        // "ctrl++": sondaki arti tusun kendisidir.
+        let (on, son) = k.strip_suffix('+').map_or((k, ""), |o| (o, "+"));
+        on.split('+').map(parca).collect::<Vec<_>>().join("+") + son
     };
     t.chunk_by(|a, b| a == b)
         .map(|g| match g.len() {

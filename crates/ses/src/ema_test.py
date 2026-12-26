@@ -490,6 +490,10 @@ I will call you later.|How do you do?|What do you mean?|We are the champions.|It
 
 class Komut(unittest.TestCase):
 
+    def test_unlusuz_sozcuk(self):
+        # "msgr": yazilisinda unlu yok, okunusunda AA var.
+        self.assertEqual(ema.sesle("msgr", "M AA0 N S IY1 N Y ER0".split())[0], "m")
+
     def test_sozluk_yoksa_cokmez(self):
         self.assertEqual(ema.sozluk("yok.dict"), {})
         self.assertEqual(ema.cevir("Merhaba, YouTube açık.", {}), "Merhaba, yutub açık.")

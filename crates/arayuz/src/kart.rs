@@ -273,6 +273,8 @@ impl Card {
             Choice::Allow => {
                 let Via::Click { under, .. } = click_attempt(self.hwnd, x, y, false).via else { return };
                 let unchanged = seq.is_some() && app.physical.last().map(|p| p.seq) == seq;
+                // Dugme hala basiliyken gelen "birakildi" iletisi gercek degildir.
+                let unchanged = unchanged && !fare_basili();
                 if unchanged && under == self.hwnd.0 as isize && self.visible() {
                     app.finish_card(true);
                 }
@@ -287,7 +289,8 @@ impl Card {
         };
         let line = px(40, self.face.dpi);
         let page = self.face.layout.text.h * 9 / 10;
-        if origin() == Origin::Injected {
+        // Gercek tus yalniz odaktaki karta gelir; degilse baska programin postasidir.
+        if origin() == Origin::Injected || !same(unsafe { GetForegroundWindow() }, self.hwnd) {
             return true;
         }
         match vk {
@@ -394,6 +397,31 @@ fn explain(app: &App, why: Refusal) {
         }
         Refusal::NeedsClick => app.say("Bu izin yalnız fareyle verilir."),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Baska program karta tus postalayip odagi "Izin ver"e tasiyamaz, metni okunmus sayamaz.
+    #[test]
+    fn odaksiz_karta_postalanan_tus_islenmez() {
+        let _tek = crate::canli::KART.lock().unwrap_or_else(|e| e.into_inner());
+        let app = crate::canli::local_app();
+        let detail = (0..200).map(|i| format!("satır {i}\n")).collect();
+        let req = ConfirmRequest { title: "Silinsin mi?".into(), detail, needs_click: false, siradan: false };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        Card::open(&app, 1, &req, tx);
+        let kart = app.card.borrow().clone().unwrap();
+        for vk in [VK_TAB, VK_END, VK_RETURN, VK_SPACE] {
+            unsafe { SendMessageW(kart.hwnd, WM_KEYDOWN, WPARAM(vk.0.into()), LPARAM(0)) };
+        }
+        let v = kart.view.get();
+        assert!(v.focus == Choice::Deny && !v.read && v.scroll == 0);
+        assert!(rx.try_recv().is_err(), "kart acik kalir");
+        app.finish_card(false);
+        assert!(!rx.recv().unwrap());
     }
 }
 

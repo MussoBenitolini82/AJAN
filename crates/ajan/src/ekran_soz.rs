@@ -45,7 +45,7 @@ struct Bolum<'a> {
     hal: Hal,
 }
 
-const DOLGU: &[&str] = &["ajan", "hey", "lutfen", "hadi", "haydi", "simdi", "hemen", "kanka", "tamam", "bir", "bi", "yeni", "su", "sonra"];
+const DOLGU: &[&str] = &["ajan", "hey", "lutfen", "hadi", "haydi", "simdi", "hemen", "kanka", "tamam", "bir", "bi", "su", "sonra"];
 const TUR: &[&str] = &[
     "dugmesine", "dugmesini", "butonuna", "butonunu", "tusuna", "sekmesine", "sekmesini", "menusune", "menusunu", "aracina", "aracini",
     "simgesine", "simgesini", "ikonuna", "ikonunu", "secenegine", "secenegini", "komutuna", "komutunu", "kutusuna", "kutusunu", "ogesine", "ogesini",
@@ -154,10 +154,10 @@ fn riskli(ad: &str) -> bool {
         "bicimlendir", "format", "kabul", "iptal", "abone", "yayinla", "havale", "transfer", "yukle", "engelle", "bildir", "ayril", "bagis", "vazgec",
         "delet", "remove", "send", "submit", "purchase", "order", "checkout", "confirm", "approve", "accept", "agree", "allow", "sign", "logout", "log out",
         "exit", "quit", "reset", "clear", "erase", "discard", "close", "uninstall", "install", "upload", "publish", "post", "share", "subscribe", "leave",
-        "unfriend", "donate", "restart", "shutdown", "yeniden baslat",
+        "unfriend", "donate", "restart", "shutdown",
     ];
     let f = fold(ad);
-    if f.split([' ', '-']).any(|w| TAM.contains(&w) || BAS.iter().any(|b| w.starts_with(b))) || f.contains("log out") {
+    if f.split([' ', '-']).any(|w| TAM.contains(&w) || BAS.iter().any(|b| w.starts_with(b))) || f.contains("log out") || f.contains("yeniden baslat") {
         return true;
     }
     let oge = Element {
@@ -464,11 +464,12 @@ pub fn coz(metin: &str, adlar: &[String]) -> Cozum {
     let duyulan = sesler(&soz.join(" "));
     let n = duyulan.len();
     let mut temiz: Vec<String> = vec![];
+    let mut gorulen = std::collections::HashSet::new();
     for ad in adlar.iter().filter_map(|a| ad_temizle(a)) {
         if aynen_var(&soz, &sozcukler(&ad)) {
             return Cozum::Aynen;
         }
-        if !temiz.iter().any(|t| fold(t) == fold(&ad)) {
+        if gorulen.insert(fold(&ad)) {
             temiz.push(ad);
         }
     }
@@ -518,11 +519,11 @@ pub fn duzelt(duyulan: &str, ekrandaki: &[String]) -> String {
 }
 
 /// "Sketch aç" uygulama acma sayilir; ekrandaki dugmeyse tiklanir. Cizim belgesi acan sozler `solidworks`e kalir.
-pub fn eyleme_cevir(cumle: &str) -> String {
+pub fn eyleme_cevir(cumle: &str, solidworks: bool) -> String {
     const CIZIM: &[&str] = &["sketch", "eskiz", "part", "parca", "assembly", "montaj", "drawing"];
     let Some(Parsed::Actions(a)) = Some(Parser::new().parse(cumle, 0)) else { return cumle.to_string() };
     match &a[..] {
-        [Action::OpenApp { name }] if !sozcukler(name).iter().any(|w| CIZIM.iter().any(|c| w.starts_with(c))) => format!("\"{name}\" düğmesine tıkla"),
+        [Action::OpenApp { name }] if !solidworks || !sozcukler(name).iter().any(|w| CIZIM.iter().any(|c| w.starts_with(c))) => format!("\"{name}\" düğmesine tıkla"),
         _ => cumle.to_string(),
     }
 }
@@ -546,8 +547,8 @@ fn adlar_sec(ogeler: &[Element], solidworks: bool) -> Vec<String> {
     v
 }
 
-/// Ondeki pencerenin adlari; okunamazsa, gecikirse ya da pencere korumaliysa None.
-pub fn ekran_adlari(d: &dyn Desktop) -> Option<Vec<String>> {
+/// Ondeki pencerenin adlari ve SolidWorks mu oldugu; okunamazsa, gecikirse ya da pencere korumaliysa None.
+pub fn ekran_adlari(d: &dyn Desktop) -> Option<(Vec<String>, bool)> {
     static OGELER: std::sync::OnceLock<ogeler::UiaElements> = std::sync::OnceLock::new();
     let ben = std::process::id();
     // Ajan'in kendi cubugu ondeyse arkasindaki pencere kastedilir.
@@ -561,7 +562,7 @@ pub fn ekran_adlari(d: &dyn Desktop) -> Option<Vec<String>> {
     let solidworks = fold(&w.exe).ends_with("sldworks.exe");
     let o = OGELER.get_or_init(ogeler::UiaElements::new).list(&w, EN_COK_OGE, OKUMA_SURESI);
     let v = adlar_sec(o.as_deref().unwrap_or_default(), solidworks);
-    (!v.is_empty()).then_some(v)
+    (!v.is_empty()).then_some((v, solidworks))
 }
 
 /// "/ekranagore ac|kapat"; bossa durumu soyler.
@@ -837,6 +838,8 @@ mod testler {
             assert!(!matches!(coz(m, &adlar), Cozum::Duzelt(_)), "{m}");
         }
         assert!(matches!(coz("köndere bas", &adlar), Cozum::Sor { aday, .. } if aday == "Gönder"));
+        assert!(riskli("Yeniden Başlatın"));
+        assert_eq!(coz("yeni proceye tıkla", &["Yeni Proje".to_string()]), Cozum::Duzelt("Yeni Proje'ye tıkla".into()));
         for a in ["Sketch", "Kaydet", "Line", "Görünüm", "Front Plane"] {
             assert!(!riskli(a), "{a}");
         }
@@ -891,9 +894,11 @@ mod testler {
     fn duzeltilen_soz_tiklamaya_varir() {
         let ayristir = |m: &str| Parser::new().parse(m, 0);
         assert_eq!(ayristir("Sketch'e tıkla"), Parsed::ClickNamed("Sketch".into()));
-        assert_eq!(ayristir(&eyleme_cevir("Filters aç")), Parsed::ClickNamed("Filters".into()));
-        assert_eq!(eyleme_cevir("Sketch aç"), "Sketch aç");
-        assert_eq!(eyleme_cevir("Line aracını seç"), "Line aracını seç");
+        assert_eq!(ayristir(&eyleme_cevir("Filters aç", true)), Parsed::ClickNamed("Filters".into()));
+        assert_eq!(eyleme_cevir("Sketch aç", true), "Sketch aç");
+        // Tarayicidaki "Drawing" dugmesi uygulama ya da SolidWorks acmaz.
+        assert_eq!(ayristir(&eyleme_cevir("Drawing aç", false)), Parsed::ClickNamed("Drawing".into()));
+        assert_eq!(eyleme_cevir("Line aracını seç", true), "Line aracını seç");
         assert_eq!(duzelt("skeçe tıkla", &["Sketch".into()]), "Sketch'e tıkla");
         assert_eq!(duzelt("fark aç", &["Part".into()]), "fark aç");
     }

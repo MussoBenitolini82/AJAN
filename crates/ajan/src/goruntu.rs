@@ -221,7 +221,7 @@ print(lines.joined(separator: "\n"))
         return Err("Bu platformda yerel OCR desteklenmiyor.".into());
     };
     let sonuc = if metin.is_empty() {
-        "Ekranda okunabilir metin bulunamadı.".to_string()
+        "Okunabilir metin bulunamadı.".to_string()
     } else {
         metin
     };
@@ -252,7 +252,8 @@ pub fn yerel_gor(engine: &Engine, ayar: &Ayarlar, soru: &str) -> Result<String, 
         return Ok(hit);
     }
 
-    if crate::api::ollama_hazir(&ayar.ollama_url) {
+    let acik = crate::api::ollama_hazir(&ayar.ollama_url);
+    if acik {
         match ollama_vision_sor(&ayar.ollama_url, &ayar.ollama_vision_model, &frame.jpeg, istem) {
             Ok(cevap) if !cevap.trim().is_empty() => {
                 onbellege_yaz(hash, istem, &cevap);
@@ -275,9 +276,8 @@ pub fn yerel_gor(engine: &Engine, ayar: &Ayarlar, soru: &str) -> Result<String, 
 
     let ocr = ekran_ocr_jpeg(&frame.jpeg)?;
     let kisa: String = ocr.chars().take(1200).collect();
-    Ok(format!(
-        "**Yerel OCR** *(Ollama kapalı, ekran metni okundu)*:\n{kisa}"
-    ))
+    let neden = if acik { "Ollama boş yanıt verdi" } else { "Ollama kapalı" };
+    Ok(format!("**Yerel OCR** *({neden}, ekran metni okundu)*:\n{kisa}"))
 }
 
 const VISION_VRAM_ESIK_MB: u64 = 2800;
@@ -315,13 +315,8 @@ pub(crate) fn vram_hazirla_vision(ollama_url: &str, vision_model: &str) {
         return;
     }
     let taban = crate::gpu::ollama_base(ollama_url);
-    let gen_url = format!("{taban}/api/generate");
     for model_ad in &hedefler {
-        let govde = json!({
-            "model": model_ad,
-            "keep_alive": 0
-        });
-        let _ = crate::yerel_http::post_json(&gen_url, &govde, Duration::from_secs(5));
+        crate::gpu::model_bosalt(&taban, model_ad);
     }
     std::thread::sleep(Duration::from_millis(300));
 }

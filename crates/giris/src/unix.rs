@@ -126,7 +126,9 @@ impl Screen for GdiScreen {
         }
         #[cfg(target_os = "macos")]
         {
-            let tmp = std::env::temp_dir().join(format!("ajan_cap_{}.jpg", std::process::id()));
+            static SIRA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let sira = SIRA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = std::env::temp_dir().join(format!("ajan_cap_{}_{sira}.jpg", std::process::id()));
             let mut cmd = std::process::Command::new("screencapture");
             cmd.arg("-x").arg("-t").arg("jpg");
             let region = match target {
@@ -268,7 +270,8 @@ mod cg_input {
             units: u32,
             wheel_count: u32,
             wheel1: i32,
-            wheel2: i32,
+            // C'de degisken sayida; ARM'da yiginda beklenir.
+            ...
         ) -> *mut c_void;
         fn CGEventSetFlags(event: *mut c_void, flags: u64);
         fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
@@ -325,7 +328,8 @@ mod cg_input {
             for i in 1..=10 {
                 let t = i as f64 / 10.0;
                 let pm = CGPoint { x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t };
-                post_and_release(CGEventCreateMouseEvent(std::ptr::null(), K_CG_EVENT_LEFT_MOUSE_DRAGGED, pm, K_CG_MOUSE_BUTTON_LEFT))?;
+                // Ara adim olmazsa da asagidaki birakma gonderilir.
+                let _ = post_and_release(CGEventCreateMouseEvent(std::ptr::null(), K_CG_EVENT_LEFT_MOUSE_DRAGGED, pm, K_CG_MOUSE_BUTTON_LEFT));
                 std::thread::sleep(std::time::Duration::from_millis(12));
             }
             post_and_release(CGEventCreateMouseEvent(std::ptr::null(), K_CG_EVENT_LEFT_MOUSE_UP, p1, K_CG_MOUSE_BUTTON_LEFT))?;
@@ -368,7 +372,7 @@ mod cg_input {
             "5" => 23, "=" => 24, "9" => 25, "7" => 26, "-" => 27, "8" => 28, "0" => 29,
             "]" => 30, "o" => 31, "u" => 32, "[" => 33, "i" => 34, "p" => 35,
             "return" | "enter" => 36, "l" => 37, "j" => 38, "k" => 40, "n" => 45, "m" => 46,
-            "tab" => 48, "space" => 49, "backspace" | "delete" => 51, "esc" | "escape" => 53,
+            "tab" => 48, "space" => 49, "backspace" => 51, "delete" | "del" => 117, "esc" | "escape" => 53,
             "left" => 123, "right" => 124, "down" => 125, "up" => 126,
             "home" => 115, "end" => 119, "pageup" => 116, "pagedown" => 121,
             "f1" => 122, "f2" => 120, "f3" => 99, "f4" => 118, "f5" => 96, "f6" => 97,

@@ -70,6 +70,9 @@ fn url_parcala(url: &str) -> Result<ParcalananUrl, String> {
     let kalan = temiz
         .strip_prefix("http://")
         .ok_or_else(|| format!("yalniz http:// URL desteklenir: {temiz}"))?;
+    if temiz.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err(format!("gecersiz URL (bosluk ya da denetim karakteri): {temiz:?}"));
+    }
 
     let kalan = kalan.split('#').next().unwrap_or(kalan);
     let (yetki, yol) = match kalan.find(['/', '?']) {
@@ -171,21 +174,18 @@ fn baglan(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String>
 }
 
 fn baslik_bitis_bul(veri: &[u8]) -> Option<(usize, usize)> {
-    if let Some(pos) = veri.windows(4).position(|w| w == b"\r\n\r\n") {
-        return Some((pos, pos + 4));
-    }
-    if let Some(pos) = veri.windows(2).position(|w| w == b"\n\n") {
-        return Some((pos, pos + 2));
-    }
-    None
+    let crlf = veri.windows(4).position(|w| w == b"\r\n\r\n").map(|p| (p, p + 4));
+    let lf = veri.windows(2).position(|w| w == b"\n\n").map(|p| (p, p + 2));
+    crlf.into_iter().chain(lf).min()
 }
 
+/// Yanit basladiysa istek islenmistir; hata `Kesin`dir, yoksa POST iki kez calisirdi.
 fn tampon_doldur(akis: &mut TcpStream, tampon: &mut Vec<u8>) -> Result<(), IstekHata> {
     let mut gecici = [0u8; 8192];
     loop {
         match akis.read(&mut gecici) {
             Ok(0) => {
-                return Err(IstekHata::TekrarDene(
+                return Err(IstekHata::Kesin(
                     "eksik chunked govde: baglanti erken kapandi (EOF)".to_string(),
                 ));
             }
@@ -194,9 +194,6 @@ fn tampon_doldur(akis: &mut TcpStream, tampon: &mut Vec<u8>) -> Result<(), Istek
                 return Ok(());
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if tekrarlanabilir_io(&e) => {
-                return Err(IstekHata::TekrarDene(format!("HTTP yaniti okunamadi: {e}")));
-            }
             Err(e) => {
                 return Err(IstekHata::Kesin(format!("HTTP yaniti okunamadi: {e}")));
             }
@@ -292,6 +289,12 @@ fn tek_istek_calistir(
     let mut gecici = [0u8; 8192];
     let (baslik_son, govde_bas) = loop {
         if let Some(konum) = baslik_bitis_bul(&tampon) {
+            // "100 Continue" gibi ara yanit; asil yanit arkadan gelir.
+            let ara = tampon.starts_with(b"HTTP/1.") && tampon.get(8..10) == Some(b" 1");
+            if ara {
+                tampon.drain(..konum.1);
+                continue;
+            }
             break konum;
         }
         if tampon.len() >= AZAMI_BASLIK_BAYT {
@@ -301,13 +304,12 @@ fn tek_istek_calistir(
         }
         match akis.read(&mut gecici) {
             Ok(0) => {
-                return Err(IstekHata::TekrarDene(
-                    "gecersiz HTTP yaniti: baglanti erken kapandi (EOF)".to_string(),
-                ));
+                let m = "gecersiz HTTP yaniti: baglanti erken kapandi (EOF)".to_string();
+                return Err(if tampon.is_empty() { IstekHata::TekrarDene(m) } else { IstekHata::Kesin(m) });
             }
             Ok(n) => tampon.extend_from_slice(&gecici[..n]),
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if tekrarlanabilir_io(&e) => {
+            Err(e) if tampon.is_empty() && tekrarlanabilir_io(&e) => {
                 return Err(IstekHata::TekrarDene(format!("HTTP yaniti okunamadi: {e}")));
             }
             Err(e) => {
@@ -351,9 +353,10 @@ fn tek_istek_calistir(
                 chunked = true;
             }
         } else if ad_kucuk == "content-length" {
-            if let Ok(len) = deger_temiz.parse::<usize>() {
-                icerik_uzunlugu = Some(len);
-            }
+            let len = deger_temiz
+                .parse::<usize>()
+                .map_err(|_| IstekHata::Kesin(format!("gecersiz Content-Length: {deger_temiz}")))?;
+            icerik_uzunlugu = Some(len);
         } else if ad_kucuk == "connection" {
             for parca in deger_temiz.split(',') {
                 let p = parca.trim();
@@ -371,23 +374,23 @@ fn tek_istek_calistir(
     }
 
     let mut govde_tampon = tampon[govde_bas..].to_vec();
-    let (cozulmus_govde, akis_temiz) = if chunked {
+    let govdesiz = matches!(durum_kodu, 204 | 304);
+    let (cozulmus_govde, akis_temiz) = if govdesiz {
+        (Vec::new(), govde_tampon.is_empty())
+    } else if chunked {
         chunked_govde_oku(akis, &mut govde_tampon)?
     } else if let Some(len) = icerik_uzunlugu {
         while govde_tampon.len() < len {
             let kalan = (len - govde_tampon.len()).min(gecici.len());
             match akis.read(&mut gecici[..kalan]) {
                 Ok(0) => {
-                    return Err(IstekHata::TekrarDene(format!(
+                    return Err(IstekHata::Kesin(format!(
                         "eksik HTTP govdesi: beklenen {len} bayt, alinan {} bayt",
                         govde_tampon.len()
                     )));
                 }
                 Ok(n) => govde_tampon.extend_from_slice(&gecici[..n]),
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) if tekrarlanabilir_io(&e) => {
-                    return Err(IstekHata::TekrarDene(format!("HTTP govdesi okunamadi: {e}")));
-                }
                 Err(e) => {
                     return Err(IstekHata::Kesin(format!("HTTP govdesi okunamadi: {e}")));
                 }
@@ -402,9 +405,6 @@ fn tek_istek_calistir(
                 Ok(0) => break,
                 Ok(n) => govde_tampon.extend_from_slice(&gecici[..n]),
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e) if tekrarlanabilir_io(&e) => {
-                    return Err(IstekHata::TekrarDene(format!("HTTP govdesi okunamadi: {e}")));
-                }
                 Err(e) => {
                     return Err(IstekHata::Kesin(format!("HTTP govdesi okunamadi: {e}")));
                 }
@@ -413,7 +413,7 @@ fn tek_istek_calistir(
         (govde_tampon, false)
     };
 
-    let havuz_uygun_yanit = (chunked || icerik_uzunlugu.is_some()) && !baglanti_kapat && akis_temiz;
+    let havuz_uygun_yanit = (govdesiz || chunked || icerik_uzunlugu.is_some()) && !baglanti_kapat && akis_temiz;
     Ok((durum_kodu, cozulmus_govde, havuz_uygun_yanit))
 }
 
@@ -689,6 +689,63 @@ mod tests {
     fn gecersiz_url_reddedilir() {
         assert!(get_bytes("https://127.0.0.1:11434/api/tags", Duration::from_secs(1)).is_err());
         assert!(get_bytes("http://:11434/api/tags", Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn bozuk_adres_istek_satirini_bolemez() {
+        for u in ["http://127.0.0.1:9/a b", "http://127.0.0.1:9/a\r\nX: 1", "http://127.0.0.1\n:9/"] {
+            assert!(get_bytes(u, Duration::from_millis(200)).unwrap_err().contains("gecersiz URL"), "{u:?}");
+        }
+    }
+
+    #[test]
+    fn baslik_sonu_govdede_aranmaz() {
+        assert_eq!(baslik_bitis_bul(b"HTTP/1.1 200 OK\n\n{\r\n\r\n}"), Some((15, 17)));
+        assert_eq!(baslik_bitis_bul(b"HTTP/1.1 200 OK\r\nA: 1\r\n\r\n\n\n"), Some((21, 25)));
+        assert_eq!(baslik_bitis_bul(b"HTTP/1.1 200 OK\r\n"), None);
+    }
+
+    #[test]
+    fn govdesiz_ve_ara_yanitlar_bekletmez() {
+        let _g = test_kilidi();
+        let (birak, bekle) = std::sync::mpsc::channel::<()>();
+        let (taban, handle) = yerel_sunucu_baslat(move |mut stream| {
+            let _ = istegi_oku(&mut stream);
+            stream.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+            // Ayni soket: ara yanit asil yanit sanilmaz.
+            let _ = istegi_oku(&mut stream);
+            stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+            let _ = bekle.recv();
+        });
+        let bas = Instant::now();
+        assert_eq!(get_bytes(&format!("{taban}/bos"), Duration::from_secs(3)), Ok(vec![]));
+        assert!(bas.elapsed() < Duration::from_secs(2));
+        assert_eq!(get_bytes(&format!("{taban}/ara"), Duration::from_secs(3)), Ok(b"ok".to_vec()));
+        birak.send(()).unwrap();
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn yaniti_baslayan_istek_yinelenmez() {
+        let _g = test_kilidi();
+        for yarim in ["HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{", "HTTP/1.1 20"] {
+            let dinleyici = TcpListener::bind("127.0.0.1:0").unwrap();
+            let taban = format!("http://127.0.0.1:{}", dinleyici.local_addr().unwrap().port());
+            let handle = thread::spawn(move || {
+                let (mut s, _) = dinleyici.accept().unwrap();
+                let _ = istegi_oku(&mut s);
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+                let _ = istegi_oku(&mut s);
+                s.write_all(yarim.as_bytes()).unwrap();
+                drop(s);
+                dinleyici.set_nonblocking(true).unwrap();
+                thread::sleep(Duration::from_millis(300));
+                assert!(dinleyici.accept().is_err(), "islenmis istek ikinci kez gitti");
+            });
+            assert_eq!(get_bytes(&taban, Duration::from_secs(2)), Ok(b"ok".to_vec()));
+            assert!(post_json(&taban, &json!({"a": 1}), Duration::from_secs(1)).is_err());
+            handle.join().unwrap();
+        }
     }
 
     #[test]

@@ -587,8 +587,29 @@ pub struct Ses {
     vazgecti: AtomicBool,
     /// Ses ayari olculuyor: surekli dinleme ayni modeli kullanip sureleri bozmasin.
     olcum: AtomicBool,
+    /// Suren kaydin ilk duraksamada cevrilen basi: ses, ayar ve sonuc.
+    onceden: Mutex<Option<(Vec<f32>, crate::ses_ayar::SesAyari, Cevrilen)>>,
     /// Surekli konusmanin sesli cevabi.
     pub agiz: Arc<crate::agiz::Agiz>,
+}
+
+/// `kayit`, `parca`nin sondaki sessizligi kisaltilmis ya da uzamis hali mi? Oyleyse yeniden cevirmek ayni sonucu verir.
+fn ayni_soz(parca: &[f32], kayit: &[f32]) -> bool {
+    const CERCEVE: usize = 320;
+    // Parca 400 ms susulunca verilir; kaydin sonunda birakilan sessizlik bundan az ya da biraz coktur.
+    const SESSIZ: usize = 20 * CERCEVE;
+    if parca.len() <= SESSIZ {
+        return false;
+    }
+    if kayit.len() <= parca.len() {
+        return parca.len() - kayit.len() <= SESSIZ && parca.starts_with(kayit);
+    }
+    let duzey = |s: &[f32]| s.chunks(CERCEVE).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect::<Vec<_>>();
+    let mut son = duzey(&parca[parca.len() - SESSIZ..]);
+    son.sort_by(f32::total_cmp);
+    // Ortanca: tek bir tikirti siniri yukseltmesin.
+    let sinir = son[son.len() / 2] * 2.0;
+    kayit.len() - parca.len() <= 2 * SESSIZ && kayit.starts_with(parca) && duzey(&kayit[parca.len()..]).iter().all(|d| *d <= sinir)
 }
 
 /// Oturum nasil biterse bitsin ses de kapanir; bu arada yeni oturum acildiysa onunkine dokunulmaz.
@@ -730,6 +751,7 @@ impl Ses {
             mesgul: std::sync::OnceLock::new(),
             vazgecti: AtomicBool::new(false),
             olcum: AtomicBool::new(false),
+            onceden: Mutex::default(),
             agiz: Arc::default(),
         }
     }
@@ -857,14 +879,13 @@ impl Ses {
                 dinle_denetimli(&Ayar { baslama_bekle: bekle.unwrap_or(ayar.baslama_bekle), en_uzun, ..ayar.clone() }, d)
             };
             let onizle = |p: Receiver<Vec<f32>>, dur: &AtomicBool, goster: &dyn Fn(&str, bool)| s.onizle(p, dur, goster);
-            // Uyandirma sozcugu varken cevre konusmasi ekrana dokulmez.
-            let onizlensin = crate::ayarlar::Ayarlar::yukle().uyandirma.is_none_or(|u| u.trim().is_empty());
+
             let kulaklar = Kulaklar {
                 on: Kulak {
                     bayrak: &s.on,
                     dinle: &|bekle, d| kayit(&ayar, bekle, d),
                     cevir: &|pcm| s.yaziya_cevir(pcm, &s.on.iptal),
-                    onizle: if onizlensin { Some(&onizle) } else { None },
+                    onizle: Some(&onizle),
                     cabuk: true,
                     hata_molasi: Duration::from_secs(2),
                 },
@@ -982,6 +1003,8 @@ impl Ses {
                     ornek.set(pcm.len());
                     (kulak.cevir)(pcm)
                 },
+                // Uyandirma sozcugu varken cevre konusmasi ekrana dokulmez.
+                onizle: kulak.onizle.filter(|_| uy.is_none()),
                 ..*kulak
             }
             .dinle_tam(
@@ -1250,6 +1273,8 @@ impl Ses {
             // Panik mikrofonu sonsuza dek alinmis birakmasin.
             let sonuc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.duy(&ui, &stop)))
                 .unwrap_or_else(|_| Err("Dinleme beklenmedik biçimde kapandı; yeniden dene.".into()));
+            // Mikrofon birakilinca baslayan yeni kayit bayragi sifirlar.
+            let vazgecti = s.vazgecti.swap(false, Ordering::SeqCst);
             s.sahip.store(BOS, Ordering::SeqCst);
             match sonuc {
                 Ok(metin) if metin.is_empty() => ui.say(""),
@@ -1261,7 +1286,7 @@ impl Ses {
                     ui.say(&format!("Duydum: {metin}"));
                     let _ = isler.send((metin, true));
                 }
-                Err(_) if s.vazgecti.swap(false, Ordering::SeqCst) => ui.say(""),
+                Err(_) if vazgecti => ui.say(""),
                 Err(e) => ui.notify(&e),
             }
         });
@@ -1318,20 +1343,32 @@ impl Ses {
         }
     }
 
-    /// Kayit surerken duraksamalardaki parcalari gecici olarak yaziya cevirir. Kesin metin bundan
-    /// uretilmez: kaydin tamami bitince yeniden cevrilir. Sozluk ve komutlar gecici metne uygulanmaz.
+    /// Kayit surerken duraksamalardaki parcalari gecici olarak yaziya cevirir. Birden cok parcada kesin metin
+    /// bundan uretilmez: kaydin tamami bitince yeniden cevrilir. Sozluk ve komutlar gecici metne uygulanmaz.
     fn onizle(&self, parcalar: Receiver<Vec<f32>>, dur: &AtomicBool, goster: &dyn Fn(&str, bool)) {
         let ayar = crate::ses_ayar::secili();
+        let onceden = || self.onceden.lock().unwrap_or_else(|x| x.into_inner());
+        *onceden() = None;
+        let ilk = Cell::new(true);
         onizle_dongusu(parcalar, dur, goster, &|pcm| {
             // Model yuklu degilse ya da yazici doluysa beklenmez, model bunun icin yuklenmez.
             let mut y = self.yazici.dene()?;
             let y = y.as_mut().filter(|y| y.yarida_kesilir())?;
-            ayar.cevir(y, pcm, dur).ok().map(|c| c.metin)
+            let c = ayar.cevir(y, pcm, dur).ok()?;
+            let metin = c.metin.clone();
+            *onceden() = ilk.replace(false).then(|| (pcm.to_vec(), ayar.clone(), c));
+            Some(metin)
         });
     }
 
     fn yaziya_cevir(&self, pcm: &[f32], iptal: &AtomicBool) -> Result<String, String> {
-        self.ayarla_cevir(pcm, &crate::ses_ayar::secili(), iptal).map(crate::ses_ayar::duyuldu)
+        let ayar = crate::ses_ayar::secili();
+        // Tek solukta soylenen soz susulurken cevrildi; ayni ses ikinci kez cevrilip bekletilmez.
+        let hazir = self.onceden.lock().unwrap_or_else(|x| x.into_inner()).take();
+        if let Some((_, _, c)) = hazir.filter(|(p, a, c)| *a == ayar && !c.metin.is_empty() && ayni_soz(p, pcm)) {
+            return Ok(crate::ses_ayar::duyuldu(c));
+        }
+        self.ayarla_cevir(pcm, &ayar, iptal).map(crate::ses_ayar::duyuldu)
     }
 
     /// Verilen ayarla cevirir; gerekirse once modelini yukler. Sozluk uygulanmaz.
@@ -1396,6 +1433,41 @@ mod tests {
         assert!(m.birakildi());
         drop(m);
         assert!(!ses.dinliyor() && ses.elle_al(false));
+    }
+
+    #[test]
+    fn susarken_cevrilen_ses_yeniden_cevrilmez() {
+        let soz: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.3).sin() * 0.2).collect();
+        let sessiz = |n: usize| (0..n).map(|i| (i as f32 * 1.7).sin() * 0.001).collect::<Vec<f32>>();
+        let kat = |v: &[&[f32]]| v.concat();
+        let parca = kat(&[&soz, &sessiz(6400)]);
+        // Kendiliginden biten kayitta sondaki sessizlik kisaltilir, cabuk bitende biraz uzar.
+        assert!(ayni_soz(&parca, &parca[..19_200]) && ayni_soz(&parca, &parca));
+        assert!(ayni_soz(&parca, &kat(&[&parca, &sessiz(4800)])));
+        // Duraksamadan sonra yeniden konusulmus, soz kesilmis ya da baska bir kayit.
+        assert!(!ayni_soz(&parca, &kat(&[&parca, &sessiz(1600), &soz[..3200]])));
+        assert!(!ayni_soz(&parca, &kat(&[&parca, &soz[..640]])));
+        assert!(!ayni_soz(&parca, &parca[..12_000]) && !ayni_soz(&parca, &parca[320..]));
+        assert!(!ayni_soz(&parca, &kat(&[&parca, &sessiz(16_000)])));
+        assert!(!ayni_soz(&sessiz(3200), &sessiz(3200)) && !ayni_soz(&[], &[]));
+        // Tikirti siniri yukseltmez.
+        let mut tik = parca.clone();
+        tik[17_000..17_100].fill(0.5);
+        assert!(!ayni_soz(&tik, &kat(&[&tik, &soz[..3200]])));
+
+        let ses = Ses::new();
+        let hazir = |ayar| *ses.onceden.lock().unwrap() = Some((parca.clone(), ayar, Cevrilen { metin: "Chrome'u aç.".into(), sozler: vec![] }));
+        let yok = AtomicBool::new(false);
+        hazir(crate::ses_ayar::secili());
+        assert_eq!(ses.yaziya_cevir(&parca[..19_200], &yok).unwrap(), "Chrome'u aç.");
+        assert!(ses.onceden.lock().unwrap().is_none(), "sonraki soze kalmamali");
+        // Uymayan ses ve degisen ayar gercek ceviriye gider; yazici dolu, orada iptal gorulur.
+        let _dolu = ses.yazici.dene();
+        let yok = AtomicBool::new(true);
+        hazir(crate::ses_ayar::secili());
+        assert!(ses.yaziya_cevir(&soz[..12_000], &yok).is_err());
+        hazir(crate::ses_ayar::SesAyari { isin: 1, ..crate::ses_ayar::secili() });
+        assert!(ses.yaziya_cevir(&parca, &yok).is_err());
     }
 
     #[test]

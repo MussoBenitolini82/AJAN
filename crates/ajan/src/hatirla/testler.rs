@@ -58,11 +58,11 @@ fn yapilan_is_ayni_ekranda_yinelenir() {
     // Oge numaralari baska.
     k.fake.with(|w| w.elements.reverse());
     k.fake.with(|w| w.elements.iter_mut().enumerate().for_each(|(i, x)| x.no = i as u32 + 1));
-    let mut d = false;
+    let mut d = None;
     let bas = Instant::now();
     let r = yap(&k.engine, &k.stop, &[is], &Default::default(), &mut d).unwrap();
     println!("yineleme {} ms", bas.elapsed().as_millis());
-    assert_eq!((r, d, k.fake.sent().len()), (Son::Bitti("Matematik dersini açtım.".into()), true, 2));
+    assert_eq!((r, d.is_some(), k.fake.sent().len()), (Son::Bitti("Matematik dersini açtım.".into()), true, 2));
 }
 
 #[test]
@@ -72,9 +72,9 @@ fn tutmayan_ekranda_modele_doner() {
         let k = guvenli_kit();
         sayfa(&k);
         k.fake.with(|w| f(w));
-        let mut d = false;
+        let mut d = None;
         let r = yap(&k.engine, &k.stop, std::slice::from_ref(&is), &Default::default(), &mut d).unwrap();
-        (r, d, k.fake.sent().len())
+        (r, d.is_some(), k.fake.sent().len())
     };
     assert_eq!(dene(&|w| w.win(1).exe = "notepad.exe".into()), (Son::Modele, false, 0), "baska program");
     assert_eq!(dene(&|w| w.elements[0].name = "Notlar".into()), (Son::Modele, false, 0), "hedef yok");
@@ -144,9 +144,9 @@ fn yazi_yalniz_kaydedilen_kutuya_gider() {
     for (kutu, giden) in [("Bir mesaj yazın", 0), ("Ara", 2)] {
         let k = guvenli_kit();
         aramali(&k, kutu);
-        let mut d = false;
+        let mut d = None;
         yap(&k.engine, &k.stop, std::slice::from_ref(&is), &Default::default(), &mut d).unwrap();
-        assert_eq!((d, k.fake.sent().len()), (giden > 0, giden), "{kutu}: {:?}", k.fake.sent());
+        assert_eq!((d.is_some(), k.fake.sent().len()), (giden > 0, giden), "{kutu}: {:?}", k.fake.sent());
     }
 }
 
@@ -167,9 +167,9 @@ fn red_ve_durdurma_modele_donmez() {
     let k = guvenli_kit();
     sayfa(&k);
     k.stop.stop();
-    let mut d = false;
+    let mut d = None;
     assert!(yap(&k.engine, &k.stop, &[is], &Default::default(), &mut d).is_err());
-    assert!(!d && k.fake.sent().is_empty());
+    assert!(d.is_none() && k.fake.sent().is_empty());
 }
 
 /// Isaretle ayrilan ya da zamanla degisen istekler ayni soz sayilip yanlis isi yinelemez.
@@ -248,11 +248,11 @@ fn kanitsiz_kayit_basari_sayilmaz() {
     let is = Is { baslik: None, yeni: vec![], ..ogren(ISTEK).unwrap() };
     let k = guvenli_kit();
     sayfa(&k);
-    let mut d = false;
+    let mut d = None;
     assert_eq!(yap(&k.engine, &k.stop, &[is], &Default::default(), &mut d).unwrap(), Son::Modele);
-    let mut d = false;
+    let mut d = None;
     let bos = Is { partiler: vec![], ..ogren(ISTEK).unwrap() };
-    assert_eq!((yap(&k.engine, &k.stop, &[bos], &Default::default(), &mut d).unwrap(), d), (Son::Modele, false));
+    assert_eq!((yap(&k.engine, &k.stop, &[bos], &Default::default(), &mut d).unwrap(), d.is_some()), (Son::Modele, false));
 }
 
 /// Benzer ama baska ekranlar: hicbir adim gitmez.
@@ -263,9 +263,9 @@ fn farkli_ekranda_oynamaz() {
         let k = guvenli_kit();
         sayfa(&k);
         k.fake.with(|w| f(w));
-        let mut d = false;
+        let mut d = None;
         let r = yap(&k.engine, &k.stop, std::slice::from_ref(&is), &Default::default(), &mut d);
-        (r.ok(), d, k.fake.sent().len())
+        (r.ok(), d.is_some(), k.fake.sent().len())
     };
     let hic = (Some(Son::Modele), false, 0);
     assert_eq!(dene(&|w| w.elements[0].role = "button".into()), hic, "rolu baska");
@@ -305,8 +305,25 @@ fn ayni_soz_iki_programda() {
     assert!(!ayni_is(&is, &baska));
     let k = guvenli_kit();
     sayfa(&k);
-    let r = yap(&k.engine, &k.stop, &[is, baska], &Default::default(), &mut false).unwrap();
-    assert_eq!(r, Son::Bitti("Matematik dersini açtım.".into()));
+    let mut d = None;
+    let r = yap(&k.engine, &k.stop, &[baska.clone(), is.clone()], &Default::default(), &mut d).unwrap();
+    assert_eq!((r, d.as_ref()), (Son::Bitti("Matematik dersini açtım.".into()), Some(&is)));
+    // Bozulan kayit silinirken oburu kalir.
+    let y = klasor("iki-program").join("h.json");
+    sakla(&y, is.clone()).unwrap();
+    sakla(&y, baska.clone()).unwrap();
+    unut(&y, &is);
+    assert_eq!(oku(&y), [baska]);
+    std::fs::remove_dir_all(y.parent().unwrap()).unwrap();
+}
+
+/// "yanlış yaptın" yalniz hemen onceki ise baglanir.
+#[test]
+fn araya_giren_sozden_sonra_hayir_silmez() {
+    let var = || SON_IS.lock().unwrap().is_some();
+    taze(Is { istek: "olmayan deneme isi".into(), ..ogren(ISTEK).unwrap() });
+    assert_eq!(soz("Spotify'ı aç"), None);
+    assert!(!var());
 }
 
 /// Yazi yalniz arama/adres kutusuna gidiyorsa ve hicbir adim belirsiz degilse is saklanir.
@@ -343,11 +360,13 @@ fn saklanan_adimlar() {
         ("adres cubugu", c, 2, vec![tus("Ctrl + L"), yaz("okul.edu"), tus("enter")]),
         ("tek adli baglanti", c, 0, vec![tikla(6)]),
         ("alana yazma", c, 0, vec![Action::SetText { no: 1, text: "kedi".into() }, tus("enter")]),
+        ("yalniz uygulama acma", c, 0, vec![Action::OpenApp { name: "Spotify".into() }]),
     ] {
         assert!(dene(exe, odak, a).is_some(), "{ad}");
     }
     for (ad, exe, odak, a) in [
         ("mesaj kutusu", c, 2, vec![yaz("kedi")]),
+        ("acar acmaz yazma", c, 0, vec![Action::OpenApp { name: "Spotify".into() }, tus("ctrl+f"), yaz("lofi"), tus("enter")]),
         ("arama sonrasi mesaj kutusu", c, 1, vec![yaz("kedi"), tikla(2), yaz("selam")]),
         ("yazisiz enter", c, 1, vec![tus("enter")]),
         ("iki enter", c, 1, vec![yaz("kedi"), tus("enter"), tus("enter")]),

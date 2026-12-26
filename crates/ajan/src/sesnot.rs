@@ -173,6 +173,10 @@ pub fn simdi_zaman_damgasi() -> String {
     let sn = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs()) as i64;
+    // Yerel saatle UTC arasindaki fark (-12..+12 saat) eklenir.
+    let (s, d, _) = crate::hatirlat::yerel_saat_simdi();
+    let fark = (s as i64 * 60 + d as i64) - sn.rem_euclid(86_400) / 60;
+    let sn = sn + ((fark + 720).rem_euclid(1440) - 720) * 60;
     let gun = sn.div_euclid(86_400);
     let gun_ici = sn.rem_euclid(86_400);
     let saat = gun_ici / 3600;

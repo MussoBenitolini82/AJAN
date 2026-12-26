@@ -432,6 +432,7 @@ impl Ders {
         &self,
         sor: &dyn Fn(&str) -> Result<String, String>,
         iptal: &dyn Fn() -> bool,
+        durum: &dyn Fn(&str),
     ) -> Result<String, String> {
         let o = kilit(&self.ic.oturum).clone().ok_or("Açık ders yok. `/ders` ile başlat.")?;
         if self.ic.bitiyor.swap(true, Ordering::SeqCst) {
@@ -462,7 +463,7 @@ impl Ders {
                 soylendi = true;
                 let n = is.kuyruk.len();
                 drop(is);
-                (o.durum)(&format!("Kalan ses yazıya çevriliyor ({n} parça)…"));
+                durum(&format!("Kalan ses yazıya çevriliyor ({n} parça)…"));
                 is = kilit(&o.is);
                 continue;
             }
@@ -489,7 +490,7 @@ impl Ders {
         if dokum.is_empty() {
             return Err(format!("Derste anlaşılır konuşma yakalanmadı.{ek}"));
         }
-        let (not, eksik) = not_cikar(&dokum, sor, &|| iptal() || o.iptal.load(Ordering::SeqCst), &*o.durum);
+        let (not, eksik) = not_cikar(&dokum, sor, &|| iptal() || o.iptal.load(Ordering::SeqCst), durum);
         if o.iptal.load(Ordering::SeqCst) {
             return Err(format!("Ders bitirme iptal edildi. Döküm: {yer}"));
         }
@@ -749,12 +750,12 @@ mod testler {
         let r = d.bitir(&|i| {
             assert!(i.contains("[00:00:44] cümle 2"), "{i}");
             Ok("<think>x</think>\n### Ana fikirler\n- a".into())
-        }, &|| false).unwrap();
+        }, &|| false, &|_| {}).unwrap();
         assert!(r.starts_with("Ders notu hazır"), "{r}");
         let m = std::fs::read_to_string(&yol).unwrap();
         assert!(m.contains("## Ders notu\n\n### Ana fikirler\n- a\n\n## Döküm\n\n[00:00:00] cümle 1\n[00:00:44] cümle 2\n"), "{m}");
         assert!(!d.aktif_mi());
-        assert!(d.bitir(&|_| Ok("".into()), &|| false).is_err());
+        assert!(d.bitir(&|_| Ok("".into()), &|| false, &|_| {}).is_err());
         std::fs::remove_dir_all(k).unwrap();
     }
 
@@ -765,7 +766,7 @@ mod testler {
         d.baslat_kaynakla(Some(k.clone()), None, sessiz(), kaynak(ton(3.0, 0.2)), cevirici(|_| Ok("integral".into())), EN_UZUN_DERS)
             .unwrap();
         let yol = kilit(&d.ic.oturum).as_ref().unwrap().yol.clone();
-        let r = d.bitir(&|_| Err("model kapalı".into()), &|| false).unwrap();
+        let r = d.bitir(&|_| Err("model kapalı".into()), &|| false, &|_| {}).unwrap();
         assert!(r.contains("Not çıkarılamadı: model kapalı") && r.contains("Döküm kaydedildi"), "{r}");
         assert!(std::fs::read_to_string(&yol).unwrap().contains("[00:00:00] integral"));
         std::fs::remove_dir_all(k).unwrap();
@@ -783,7 +784,7 @@ mod testler {
         d.baslat_kaynakla(Some(k.clone()), None, sessiz(), kaynak(ton(600.0, 0.2)), c, EN_UZUN_DERS).unwrap();
         let yol = kilit(&d.ic.oturum).as_ref().unwrap().yol.clone();
         bekle(|| kilit(&d.ic.oturum).as_ref().is_some_and(|o| kilit(&o.is).kuyruk.len() > 3));
-        d.bitir(&|_| Ok("n".into()), &|| false).unwrap();
+        d.bitir(&|_| Ok("n".into()), &|| false, &|_| {}).unwrap();
         assert!(std::fs::read_to_string(&yol).unwrap().matches("] x\n").count() >= 20);
         std::fs::remove_dir_all(k).unwrap();
     }
@@ -806,12 +807,12 @@ mod testler {
             Err("Hoparlör bulunamadı".into())
         });
         d.baslat_kaynakla(Some(k.clone()), None, sessiz(), kopan, cevirici(|_| Ok("önce".into())), EN_UZUN_DERS).unwrap();
-        let r = d.bitir(&|_| Ok("not".into()), &|| false).unwrap();
+        let r = d.bitir(&|_| Ok("not".into()), &|| false, &|_| {}).unwrap();
         assert!(r.contains("hazır") && r.contains("Hoparlör bulunamadı"), "{r}");
 
         // Model acilamazsa kayit da durur, neden soylenir.
         d.baslat_kaynakla(Some(k.clone()), None, sessiz(), kaynak(ton(3.0, 0.2)), Box::new(|| Err("model yok".into())), EN_UZUN_DERS).unwrap();
-        assert!(d.bitir(&|_| Ok("not".into()), &|| false).unwrap_err().contains("model yok"));
+        assert!(d.bitir(&|_| Ok("not".into()), &|| false, &|_| {}).unwrap_err().contains("model yok"));
         std::fs::remove_dir_all(k).unwrap();
     }
 
@@ -840,7 +841,7 @@ mod testler {
         d.baslat_kaynakla(Some(k.clone()), None, sessiz(), kaynak(ton(600.0, 0.2)), c, EN_UZUN_DERS).unwrap();
         let yol = kilit(&d.ic.oturum).as_ref().unwrap().yol.clone();
         bekle(|| std::fs::read_to_string(&yol).unwrap().contains("] x"));
-        let r = d.bitir(&|_| panic!("modele gidilmemeli"), &|| true);
+        let r = d.bitir(&|_| panic!("modele gidilmemeli"), &|| true, &|_| {});
         assert!(r.unwrap_err().contains("iptal"));
         assert!(yol.exists() && !d.aktif_mi());
         std::fs::remove_dir_all(k).unwrap();
@@ -910,7 +911,7 @@ mod testler {
         });
         d.baslat_kaynakla(Some(k.clone()), None, sessiz(), kaynak(s), ac, EN_UZUN_DERS).unwrap();
         let yol = kilit(&d.ic.oturum).as_ref().unwrap().yol.clone();
-        println!("{:?}", d.bitir(&|i| crate::model::claude_duz_sor("sonnet", i, &|| false), &|| false));
+        println!("{:?}", d.bitir(&|i| crate::model::claude_duz_sor("sonnet", i, &|| false), &|| false, &|_| {}));
         println!("{}", std::fs::read_to_string(&yol).unwrap());
         std::fs::remove_dir_all(k).unwrap();
     }

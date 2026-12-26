@@ -32,6 +32,8 @@ mod hatirlat;
 mod hazir;
 mod ekran_soz;
 mod okunus;
+#[cfg(test)]
+mod olcum;
 mod kasa;
 mod kilit;
 mod kirp;
@@ -392,11 +394,11 @@ fn main() {
             goruntu::ekran_ocr(&c.engine).map(|m| println!("{m}"))
         }),
         Some("gor") => {
-            let soru = args.get(1).map(String::as_str).unwrap_or("");
+            let soru = args[1..].join(" ");
             let s = Secenek { mode: Mode::DryRun, only_app: None };
             kur(s).map_err(|x| x.to_string()).and_then(|c| {
                 let ayar = ayarlar::Ayarlar::yukle();
-                goruntu::yerel_gor(&c.engine, &ayar, soru).map(|m| println!("{m}"))
+                goruntu::yerel_gor(&c.engine, &ayar, &soru).map(|m| println!("{m}"))
             })
         }
         Some("sekmeler") => {

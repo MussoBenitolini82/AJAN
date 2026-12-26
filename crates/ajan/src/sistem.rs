@@ -143,8 +143,12 @@ fn cpu_yuzde_hesapla(
 }
 
 fn pil_bicimle(ac_line_status: u8, battery_flag: u8, battery_life_percent: u8) -> String {
-    if (battery_flag & 128) != 0 || battery_life_percent > 100 {
+    // 255: durum bilinmiyor; "pil yok" biti de icindedir.
+    if battery_flag != 255 && (battery_flag & 128) != 0 {
         return "Yok/Fişte".to_string();
+    }
+    if battery_life_percent > 100 {
+        return "Bilinmiyor".to_string();
     }
     match ac_line_status {
         1 if (battery_flag & 8) != 0 => format!("%{battery_life_percent} (Şarjda)"),
@@ -566,6 +570,7 @@ mod tests {
         assert_eq!(pil_bicimle(1, 1, 100), "%100 (Fişte)");
         assert_eq!(pil_bicimle(0, 1, 64), "%64 (Pilde)");
         assert_eq!(pil_bicimle(1, 128, 255), "Yok/Fişte");
+        assert_eq!(pil_bicimle(0, 255, 255), "Bilinmiyor");
 
         let ozet = ozet_satiri(Some(24), Some(&ram), Some("%82 (Şarjda)")).unwrap();
         assert_eq!(

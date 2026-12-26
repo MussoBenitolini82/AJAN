@@ -196,6 +196,10 @@ impl Elements for UiaElements {
     fn list(&self, window: &WindowInfo, limit: usize, _budget: Duration) -> Result<Vec<Element>> {
         #[cfg(target_os = "macos")]
         {
+            // Ajan kendi onay penceresini goremez ve ona basamaz.
+            if window.pid == std::process::id() {
+                return Err(Error::Blocked("ajanin kendi penceresi".into()));
+            }
             let app = safe_app_name(&window.exe)?;
             let script = format!(
                 r#"tell application "System Events" to tell process "{app}"
@@ -210,9 +214,13 @@ impl Elements for UiaElements {
                 try
                     set nm to (name of el as text)
                 end try
+                set sr to ""
+                try
+                    set sr to (subrole of el as text)
+                end try
                 set {{px, py}} to position of el
                 set {{pw, ph}} to size of el
-                set out to out & r & "\t" & nm & "\t" & px & "," & py & "," & pw & "," & ph & "\n"
+                set out to out & r & "\t" & nm & "\t" & px & "," & py & "," & pw & "," & ph & "\t" & sr & "\n"
                 set n to n + 1
                 if n >= {limit} then exit repeat
             end if
@@ -253,7 +261,7 @@ end tell"#
                     rect,
                     enabled: true,
                     focused: false,
-                    password: false,
+                    password: p.last().is_some_and(|s| s.trim() == "AXSecureTextField"),
                     hwnd: window.hwnd,
                     runtime_id: vec![window.pid as i32, i as i32],
                     acts: vec![ElementAct::Invoke, ElementAct::Focus],

@@ -270,7 +270,7 @@ fn chosen(app: &App, id: u32, physical: bool) {
 /// Koyu menu icin belgelenmemis uxtheme 135 (SetPreferredAppMode); olmazsa menu acik renk kalir.
 fn allow_dark_menus() {
     thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-    if DONE.replace(true) || !theme().dark {
+    if !theme().dark || DONE.replace(true) {
         return;
     }
     unsafe {

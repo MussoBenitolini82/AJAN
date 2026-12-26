@@ -61,6 +61,9 @@ impl Belge {
             return Err(sifreli());
         }
         let doc = son_surumler(doc, b)?;
+        if doc.objects.values().any(cok_derin) {
+            return Err(BOZUK.into());
+        }
         akislari_denetle(&doc, b)?;
 
         let kok = doc.trailer.get(b"Root").and_then(Object::as_reference).map_err(|_| BOZUK)?;
@@ -123,6 +126,23 @@ impl Belge {
         }
         Ok(v)
     }
+}
+
+/// Kopyalama, yazma ve bellekten silme özyinelidir; binlerce kat iç içe nesne yığını taşırırdı.
+fn cok_derin(o: &Object) -> bool {
+    let mut sira = vec![(o, 0)];
+    while let Some((o, n)) = sira.pop() {
+        if n > 200 {
+            return true;
+        }
+        match o {
+            Object::Array(a) => sira.extend(a.iter().map(|x| (x, n + 1))),
+            Object::Dictionary(d) => sira.extend(d.iter().map(|x| (x.1, n + 1))),
+            Object::Stream(s) => sira.extend(s.dict.iter().map(|x| (x.1, n + 1))),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Aynı nesnenin birden çok sıkıştırılmış sürümü varsa lopdf en eskisini tutar; tabloda yazan sürüm konur.
@@ -489,6 +509,21 @@ pub mod tests {
             b
         };
         assert!(dene(&yanlis).unwrap().contains("okunamıyor"));
+        // Çok iç içe nesne: süreç yığın taşmasıyla düşmesin.
+        for (n, acilir) in [(20, true), (2000, false)] {
+            let ic = format!("[{}{}]", "[".repeat(n), "]".repeat(n));
+            let mut b = b"%PDF-1.4\n".to_vec();
+            let mut yer = vec![];
+            for (no, g) in ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 9 9]>>", &format!("<</Type/Page/Parent 2 0 R/Ek {ic}>>")].iter().enumerate() {
+                yer.push(b.len());
+                b.extend(format!("{} 0 obj\n{g}\nendobj\n", no + 1).bytes());
+            }
+            let bas = b.len();
+            b.extend(b"xref\n0 4\n0000000000 65535 f \n");
+            yer.iter().for_each(|y| b.extend(format!("{y:010} 00000 n \n").bytes()));
+            b.extend(format!("trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n{bas}\n%%EOF").bytes());
+            assert_eq!(dene(&b).is_none(), acilir, "{n}: {:?}", dene(&b));
+        }
         // Kendi içine dönen sayfa ağacı.
         let mut d = Document::load(&x).unwrap();
         let kok = d.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();

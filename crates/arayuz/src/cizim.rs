@@ -172,11 +172,9 @@ impl Gfx {
             t.BindDC(dc, &RECT { left: 0, top: 0, right: w, bottom: h })?;
             t.BeginDraw();
             t.Clear(Some(&color(0, 0.0)));
-            let brush = t.CreateSolidColorBrush(&color(0, 1.0), None);
-            if let Ok(brush) = brush {
-                f(&Pen { t: &t, brush, d2d: &self.d2d });
-            }
-            t.EndDraw(None, None)
+            // Firca yoksa kart bos kalir; cizilmis sayilmasin.
+            let ciz = t.CreateSolidColorBrush(&color(0, 1.0), None).map(|brush| f(&Pen { t: &t, brush, d2d: &self.d2d }));
+            t.EndDraw(None, None).and(ciz)
         };
         run().map_err(|e| {
             // Hedef kaybolduysa bir sonraki cizim yenisini kurar.

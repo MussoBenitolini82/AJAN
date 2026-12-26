@@ -50,6 +50,9 @@ pub(crate) enum Yuz {
     Bitti,
 }
 
+/// Durgun goruntuyu belirleyenler: yuz, ileti turu, durmus mu, cam mi, surekli dinleme, izleme, saydamlik.
+type Cizilen = (Yuz, Option<Tur>, bool, bool, bool, bool, f32);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tur {
     /// "...": suren isin adimi.
@@ -185,7 +188,7 @@ struct Hal {
     yer: (i32, i32),
     seviye: f32,
     /// Durgun yuzun son cizimi; degismedikce yeniden cizilmez.
-    cizildi: Option<(Yuz, bool, bool, f32)>,
+    cizildi: Option<Cizilen>,
 }
 impl Hal {
     fn oynuyor(&self) -> bool {
@@ -509,7 +512,9 @@ impl Ada {
             return;
         }
         let durgun = matches!(h.yuz, Yuz::Cizgi | Yuz::Hap | Yuz::Bitti) && !h.oynuyor() && self.basis.get().is_none();
-        let hali = durgun.then_some((h.yuz, app.view() == Status::Stopped, app.ada_cam.get(), h.isik));
+        let tur = h.ileti.as_ref().map(|i| i.tur);
+        let durmus = app.view() == Status::Stopped;
+        let hali = durgun.then_some((h.yuz, tur, durmus, app.ada_cam.get(), app.chat_mode.get(), app.izleme.get(), h.isik));
         if hali.is_some() && h.cizildi == hali {
             return;
         }
@@ -544,7 +549,7 @@ impl Ada {
     /// Fare basiliyken: yarim saniye duran basis konusmayi baslatir; birakma kacarsa bitirilir.
     fn basili_yokla(&self, app: &App) {
         let Some(mut b) = self.basis.get() else { return };
-        let basili = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0);
+        let basili = fare_basili();
         if basili {
             b.yok = None;
         } else if b.yok.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(200) {
@@ -577,8 +582,9 @@ impl Ada {
                 }
                 let dugme = self.hal.try_borrow().ok().and_then(|h| h.dugme()).is_some_and(|r| r.contains(x, y));
                 let merkez = self.konum().map_or(0, |k| k.1);
+                let ada = to_screen(self.hwnd, self.hal.try_borrow().map_or_else(|_| Rect::default(), |h| h.hap()));
                 let fiziksel = app.physical.last().is_some_and(|p| {
-                    matches!(p.kind, giris::PhysicalKind::Click { .. }) && p.at.elapsed() < Duration::from_secs(1)
+                    matches!(p.kind, giris::PhysicalKind::Click { x, y } if ada.contains(x, y)) && p.at.elapsed() < Duration::from_secs(1)
                 });
                 let b = Basis { x: cursor().0, merkez, an: Instant::now(), fiziksel, yok: None, dugme, surukle: false, konus: None };
                 self.basis.set(Some(b));
@@ -800,6 +806,20 @@ mod tests {
         app.handle(Cmd::Dinleme(Some((2, 0.5)), true));
         assert_eq!(yuz(), Yuz::Dinle);
         assert!(!gecirgen(), "bitirme dugmesi tiklanir");
+        // Yuz ayni kalsa da rengi belirleyen durum degisince yeniden cizilir.
+        let cizilen = || a.hal.borrow().cizildi;
+        app.handle(Cmd::Dinleme(None, false));
+        app.handle(Cmd::Is(false));
+        app.chat_mode.set(true);
+        assert!(bekle(&|| yuz() == Yuz::Cizgi && !a.oynuyor() && cizilen().is_some()));
+        let once = cizilen();
+        app.izleme.set(true);
+        app.sync();
+        assert!(cizilen().is_some() && cizilen() != once, "izleme cizgiye yansir");
+        app.chat_mode.set(false);
+        app.izleme.set(false);
+        app.handle(Cmd::Is(true));
+        app.handle(Cmd::Dinleme(Some((2, 0.5)), true));
         app.handle(Cmd::Dinleme(None, false));
         app.handle(Cmd::Is(false));
         app.handle(Cmd::Notify("Tamam".into()));

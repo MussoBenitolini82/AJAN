@@ -406,7 +406,11 @@ fn tarih_var(fold_metin: &str) -> bool {
     let r = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
     let noktali = (0..b.len()).any(|i| r(i) && r(i + 1) && b.get(i + 2) == Some(&b'.') && r(i + 3) && r(i + 4)
         && matches!((b[i + 3], b[i + 4]), (b'0', b'1'..=b'9') | (b'1', b'0'..=b'2')));
+    let iso = b.windows(10).any(|w| {
+        w[0] == b'2' && w.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() }) && matches!((w[5], w[6]), (b'0', b'1'..=b'9') | (b'1', b'0'..=b'2'))
+    });
     noktali
+        || iso
         || ["ocak", "subat", "mart", "nisan", "mayis", "haziran", "temmuz", "agustos", "eylul", "ekim", "kasim", "aralik"]
             .iter()
             .any(|a| fold_metin.match_indices(a).any(|(i, _)| i >= 2 && b[i - 1] == b' ' && r(i - 2)))
@@ -514,6 +518,9 @@ fn cercevele(metin: &str) -> String {
 
 fn istem_kur(kok: &Path, soru: &str, bugun: &str, iptal: &dyn Fn() -> bool) -> Result<Option<Istem>, String> {
     let dosyalar = md_dosyalari(kok, iptal);
+    if iptal() {
+        return Err("Kasa araması iptal edildi.".into());
+    }
     let sira: Vec<usize> = (0..dosyalar.len()).collect();
     let is_sayisi = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
     let bolumler: Vec<Bolum> = std::thread::scope(|s| {
@@ -821,6 +828,16 @@ pub(crate) mod testler {
         std::fs::remove_dir(&bag).unwrap();
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].goreli, "a.md");
+    }
+
+    #[test]
+    fn tarih_bicimleri() {
+        for m in ["final: 2026-12-28", "28.12 sinav", "28 aralik"] {
+            assert!(tarih_var(m), "{m}");
+        }
+        for m in ["2026-13-28", "0532-12-3456", "surum 2026-1", "aralik"] {
+            assert!(!tarih_var(m), "{m}");
+        }
     }
 
     #[test]

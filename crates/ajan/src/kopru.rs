@@ -216,7 +216,7 @@ mod unix {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     const AD: &str = "ajan-gorev";
     pub const ORTAM: &str = "AJAN_KOPRU";
@@ -228,6 +228,8 @@ mod unix {
     pub struct Kopru {
         yol: PathBuf,
         bitti: Arc<AtomicBool>,
+        /// Bagli istemci: kapanirken kesilir, yoksa `serve` onun cikmasini bekler.
+        bagli: Arc<Mutex<Option<UnixStream>>>,
         is: Option<std::thread::JoinHandle<()>>,
     }
 
@@ -242,8 +244,11 @@ mod unix {
             let listener = UnixListener::bind(&p)?;
             let bitti = Arc::new(AtomicBool::new(false));
             let b = bitti.clone();
+            let bagli: Arc<Mutex<Option<UnixStream>>> = Arc::default();
+            let bagli2 = bagli.clone();
             let is = std::thread::Builder::new().name("kopru".into()).spawn(move || {
                 for conn in listener.incoming().flatten() {
+                    *bagli2.lock().unwrap_or_else(|e| e.into_inner()) = conn.try_clone().ok();
                     if b.load(Ordering::SeqCst) {
                         break;
                     }
@@ -255,13 +260,16 @@ mod unix {
                     }
                 }
             })?;
-            Ok(Kopru { yol: p, bitti, is: Some(is) })
+            Ok(Kopru { yol: p, bitti, bagli, is: Some(is) })
         }
     }
 
     impl Drop for Kopru {
         fn drop(&mut self) {
             self.bitti.store(true, Ordering::SeqCst);
+            if let Some(c) = self.bagli.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = c.shutdown(std::net::Shutdown::Both);
+            }
             let _ = UnixStream::connect(&self.yol);
             let _ = std::fs::remove_file(&self.yol);
             if let Some(is) = self.is.take() {

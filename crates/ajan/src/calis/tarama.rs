@@ -42,7 +42,8 @@ fn ayir(yanit: &str, istenen: &[usize]) -> BTreeMap<usize, String> {
     let mut su_an = None;
     for l in yanit.lines() {
         let t = l.trim().trim_matches(['*', '#', ' ']);
-        if let Some(n) = t.strip_prefix("[SAYFA").and_then(|k| k.strip_suffix(']')) {
+        let f = guvenlik::fold(t);
+        if let Some(n) = f.strip_prefix("[sayfa").and_then(|k| k.strip_suffix(']')) {
             su_an = n.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|n| istenen.contains(n));
             if let Some(n) = su_an {
                 o.entry(n).or_default();
@@ -52,6 +53,10 @@ fn ayir(yanit: &str, istenen: &[usize]) -> BTreeMap<usize, String> {
             m.push_str(l.trim_end());
             m.push('\n');
         }
+    }
+    // Tek sayfa istenince baslik atlanabiliyor.
+    if let (true, [n], false) = (o.is_empty(), istenen, yanit.trim().is_empty()) {
+        o.insert(*n, yanit.trim().to_string());
     }
     o
 }
@@ -104,7 +109,9 @@ impl Calis {
             if iptal() {
                 return Err("Soru hazırlığı bırakıldı.".into());
             }
-            if let (true, Some(e)) = (okunan.is_empty(), hata) {
+            // Onceden okunan az metin asil hatayi "kaynak kısa" diye gizlemesin.
+            let dolu: usize = okunan.values().map(|m| m.chars().filter(|c| c.is_alphanumeric()).count()).sum();
+            if let (true, Some(e)) = (dolu < super::EN_AZ_KAYNAK, hata) {
                 return Err(e);
             }
         }
@@ -212,5 +219,8 @@ mod tests {
     fn dokum_sayfalara_ayrilir() {
         let m = ayir("Önsöz\n**[SAYFA 3]**\nRang\n[1 0; 0 1]\n[SAYFA 9]\nuydurma\n[SAYFA 5]\n", &[2, 4]);
         assert_eq!(m, [(2, "Rang\n[1 0; 0 1]\n".to_string()), (4, String::new())].into());
+        assert_eq!(ayir("[Sayfa 3]\nRang\n", &[2, 4]), [(2, "Rang\n".to_string())].into());
+        assert_eq!(ayir("Rang\nİz\n", &[2]), [(2, "Rang\nİz".to_string())].into());
+        assert!(ayir("Rang\n", &[2, 4]).is_empty() && ayir("\n", &[2]).is_empty() && ayir("[SAYFA 9]\nRang", &[2, 4]).is_empty());
     }
 }

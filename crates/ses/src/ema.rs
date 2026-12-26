@@ -50,7 +50,8 @@ pub enum Durum {
 
 pub struct Ema {
     cocuk: Option<Child>,
-    gir: Box<dyn Write>,
+    /// Yazici is parcacigina: girdisini okumayan surec konusmaciyi kilitlemesin.
+    gir: mpsc::Sender<Vec<u8>>,
     al: Receiver<(u32, Durum)>,
     yuklendi: bool,
     /// Son yollanan satirin sirasi; eski siralarin sesi atilir.
@@ -69,14 +70,18 @@ impl Ema {
 
     fn surec(komut: &mut Command, once: &[u8], uyandir: impl Fn() + Send + 'static) -> Option<Self> {
         let mut cocuk = komut.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-        let (mut gir, cik) = (cocuk.stdin.take()?, cocuk.stdout.take()?);
-        gir.write_all(once).ok()?;
-        let mut e = Self::bagla(gir, cik, uyandir)?;
+        let (gir, cik) = (cocuk.stdin.take()?, cocuk.stdout.take()?);
+        let Some(mut e) = Self::bagla(gir, cik, uyandir) else {
+            let _ = cocuk.kill();
+            let _ = cocuk.wait();
+            return None;
+        };
         e.cocuk = Some(cocuk);
+        e.gir.send(once.to_vec()).ok()?;
         Some(e)
     }
 
-    pub(crate) fn bagla(gir: impl Write + 'static, cik: impl Read + Send + 'static, uyandir: impl Fn() + Send + 'static) -> Option<Self> {
+    pub(crate) fn bagla(mut gir: impl Write + Send + 'static, cik: impl Read + Send + 'static, uyandir: impl Fn() + Send + 'static) -> Option<Self> {
         let (ver, al) = mpsc::channel();
         std::thread::Builder::new()
             .name("ses-ema".into())
@@ -90,7 +95,19 @@ impl Ema {
                 uyandir();
             })
             .ok()?;
-        Some(Self { cocuk: None, gir: Box::new(gir), al, yuklendi: false, no: 0, acik: 0, canli: Instant::now() })
+        let (yaz, yazilacak) = mpsc::channel::<Vec<u8>>();
+        std::thread::Builder::new()
+            .name("ses-ema-yaz".into())
+            .spawn(move || {
+                // Surec kapatilinca bekleyen yazma hata verir ve biter.
+                for b in yazilacak {
+                    if gir.write_all(&b).and_then(|()| gir.flush()).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { cocuk: None, gir: yaz, al, yuklendi: false, no: 0, acik: 0, canli: Instant::now() })
     }
 
     /// Model yuklendi mi (son `durum` cagrisina gore).
@@ -106,7 +123,7 @@ impl Ema {
         self.no = self.no.wrapping_add(1);
         self.acik += 1;
         let satir = format!("{} {}\n", self.no, metin.split_whitespace().collect::<Vec<_>>().join(" "));
-        self.gir.write_all(satir.as_bytes()).and_then(|()| self.gir.flush()).is_ok()
+        self.gir.send(satir.into_bytes()).is_ok()
     }
 
     /// Metni okutmaya baslar; sesi `durum` parca parca verir. Suren uretim kesilir.
@@ -297,6 +314,19 @@ pub(crate) mod testler {
         e.canli = once;
         assert!(e.vazgec() && e.iste("iki"));
         assert_eq!(e.durum(), Durum::Olu);
+    }
+
+    /// Girdisini hic okumayan surec: boru dolsa da ne acilis ne istek bekletir, birakilinca kapanir.
+    #[test]
+    fn girdisini_okumayan_surec_kilitlemez() {
+        let (bitti, bekle) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut e = Ema::surec(Command::new("ping").args(["-n", "30", "127.0.0.1"]), &[b' '; 200_000], || ()).unwrap();
+            assert!(e.iste(&"uzun söz ".repeat(20_000)) && e.vazgec());
+            drop(e);
+            bitti.send(()).unwrap();
+        });
+        assert!(bekle.recv_timeout(Duration::from_secs(10)).is_ok());
     }
 
     /// Kapanan surec takilma degil, hemen "olu" sayilir: konusmaci yedek sese doner.

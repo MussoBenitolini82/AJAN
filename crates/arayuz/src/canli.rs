@@ -34,8 +34,12 @@ fn post(h: HWND, msg: u32, wp: usize, (x, y): (i32, i32)) {
     unsafe { PostMessageW(h, msg, WPARAM(wp), LPARAM(((y as isize) << 16) | x as isize)).unwrap() };
 }
 
+/// Kart penceresi sinif adiyla araniyor: kart acan testler sirayla calisir.
+pub(crate) static KART: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn sahte_iletiler_onaylatamaz() {
+    let _tek = KART.lock().unwrap_or_else(|e| e.into_inner());
     let stop = StopToken::new();
     let parts = UiParts { stop: stop.clone(), physical: PhysicalLog::default(), on_event: Box::new(|_| {}) };
     let cfg = UiConfig { hotkey: None, place_file: None, tray: false, offscreen: true, ..Default::default() };
