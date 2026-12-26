@@ -544,9 +544,12 @@ mod tests {
         ] {
             assert!(!olagan_komut(k, None), "{k:?}");
         }
-        for k in ["explorer powershell", "explorer cmd", "explorer C:\\Windows\\regedit", "explorer C:\\Windows\\notepad.exe\\", "notepad C:ayarlar.json"] {
+        for k in ["explorer powershell", "explorer cmd", "explorer C:\\Windows\\notepad.exe\\", "notepad C:ayarlar.json"] {
             assert!(!olagan_komut(k, None), "{k}");
         }
+        // Uzantisiz yolun program olup olmadigina diskte bakilir.
+        #[cfg(windows)]
+        assert!(!olagan_komut("explorer C:\\Windows\\regedit", None));
         for k in [
             "type C:ayarlar.json",
             "git diff C:\\Users\\x\\AppData\\Local\\\\Ajan\\ayarlar.json NUL",
