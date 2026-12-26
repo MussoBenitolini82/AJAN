@@ -1,5 +1,5 @@
 //! Mikrofon dugmesi: dinler, yaziya cevirir ve yazilmis istek gibi cubuga verir.
-//! Ajan yalniz surekli konusmada sesli cevap verir (`agiz`). Ses kaydi diske yazilmaz.
+//! Ajan soylenerek sorulana sesli cevap verir (`agiz`). Ses kaydi diske yazilmaz.
 use arayuz::Ui;
 use guvenlik::fold;
 use ortak::{GuardState, StopToken};
@@ -757,6 +757,7 @@ impl Ses {
     }
 
     pub fn mesgulu_bagla(&self, m: Arc<AtomicBool>) {
+        self.agiz.mesgulu_bagla(m.clone());
         let _ = self.mesgul.set(m);
     }
 
@@ -826,7 +827,11 @@ impl Ses {
 
     /// Ses `ses_bosta_dk` dakikadir kullanilmadiysa modeli birakir (~2 GB); sonraki dinleme onu yeniden yukler.
     pub fn vram_uyut_gerekirse(&self) {
-        self.yazici.uyut(bosta_siniri(crate::ayarlar::Ayarlar::yukle().ses_bosta_dk), &|| self.kullanimda());
+        let sinir = bosta_siniri(crate::ayarlar::Ayarlar::yukle().ses_bosta_dk);
+        self.yazici.uyut(sinir, &|| self.kullanimda());
+        if !self.dinliyor() {
+            self.agiz.uyut(sinir);
+        }
     }
 
     pub fn sus(&self) {
@@ -1020,7 +1025,10 @@ impl Ses {
                 &|m| matches!(niyet_bul(m, uy, false, 0, None), Niyet::Dur | Niyet::Kapat),
             );
             // Bekleyen duyurular bir sonraki dinlemeyi beklemesin; o hic gelmeyebilir.
-            self.agiz.dinleniyor(false);
+            // Mikrofonu dugme aldiysa kullanici konusuyordur.
+            if self.sahip.load(Ordering::SeqCst) == benim {
+                self.agiz.dinleniyor(false);
+            }
             let bende = self.sahip.compare_exchange(benim, BOS, Ordering::SeqCst, Ordering::SeqCst).is_ok();
             if !self.sohbet.acik_mi(no) || stop.state() == GuardState::Stopped {
                 break;
@@ -1267,6 +1275,7 @@ impl Ses {
         if !self.elle_al(basili) {
             return;
         }
+        self.agiz.tusla_dinleniyor();
         let (s, ui, stop, isler) = (self.clone(), ui.clone(), stop.clone(), isler.clone());
         let is = std::thread::Builder::new().name("dinle".into()).spawn(move || {
             ui.say("Dinliyorum…");
@@ -1275,6 +1284,7 @@ impl Ses {
                 .unwrap_or_else(|_| Err("Dinleme beklenmedik biçimde kapandı; yeniden dene.".into()));
             // Mikrofon birakilinca baslayan yeni kayit bayragi sifirlar.
             let vazgecti = s.vazgecti.swap(false, Ordering::SeqCst);
+            s.agiz.dinleniyor(false);
             s.sahip.store(BOS, Ordering::SeqCst);
             match sonuc {
                 Ok(metin) if metin.is_empty() => ui.say(""),
@@ -1291,6 +1301,7 @@ impl Ses {
             }
         });
         if is.is_err() {
+            self.agiz.dinleniyor(false);
             self.sahip.store(BOS, Ordering::SeqCst);
         }
     }

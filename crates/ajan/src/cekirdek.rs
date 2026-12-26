@@ -177,7 +177,7 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
     let _ = motor_yeri.set((Arc::downgrade(&engine), ui.clone()));
 
     let agiz = ses.agiz.clone();
-    ui.duyuru_bagla(move |m| agiz.duyuru(m));
+    ui.duyuru_bagla(move |m, soylendi| agiz.duyuru(m, soylendi));
 
     let sakli = Sakli::default();
     let dm = mesgul.clone();
@@ -194,8 +194,13 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
         for (metin, sesli) in is_rx {
             let Some(e) = e.upgrade() else { return };
             // Yeni istek onceki cevabin okunmasini keser; zamanli is kesmez.
-            if let Some(s) = c.ses.as_ref().filter(|_| !metin.starts_with(ZAMANLI)) {
-                s.agiz.yeni_tur();
+            let zamanli = metin.starts_with(ZAMANLI);
+            if let Some(a) = c.ses.as_ref().map(|s| s.agiz.clone()) {
+                if !zamanli {
+                    a.yeni_tur();
+                }
+                // Istegin arka planda suren isleri de bu tutamaci kopyalar.
+                c.ui = c.ui.istek_icin(a.istek_basladi(sesli, zamanli));
             }
             // Tek istekteki hata cubugu butun oturum boyunca sagir birakmasin.
             let is = std::panic::AssertUnwindSafe(|| c.yap_secenekle(&e, &metin, sesli));
@@ -205,10 +210,10 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
                 cevap = if cevap.is_empty() { s } else { format!("{s}\n\n{cevap}") };
             }
             // Arka plana gecen is durumunu kendi yazdi; bos bildirim onu siler ve cubugu acar.
+            // Is modele gittiyse sonucu gorev bildirir; cubuk simdi acilirsa tiklamalarin onune gecer.
             if cevap.is_empty() {
                 continue;
             }
-            // Is modele gittiyse sonucu gorev bildirir; cubuk simdi acilirsa tiklamalarin onune gecer.
             if c.mesgul.load(Ordering::SeqCst) {
                 c.ui.say(&cevap);
             } else {
@@ -953,9 +958,9 @@ impl Cubuk {
         if kok == "/seslicevap" {
             let m = crate::agiz::ayar_komutu(&arg);
             // Acik konusmada hemen gecerli olsun.
-            if let Some(s) = self.ses.as_ref().filter(|s| s.sohbet_acik()) {
+            if let Some(s) = self.ses.as_ref() {
                 match fold(&arg).as_str() {
-                    "ac" if !s.agiz.acik_mi() => s.agiz.ac(),
+                    "ac" if s.sohbet_acik() && !s.agiz.acik_mi() => s.agiz.ac(),
                     "kapat" => s.agiz.kapat(),
                     _ => {}
                 }
@@ -2091,7 +2096,7 @@ impl Yurutucu {
         if let Some((s, c)) = &cevaplanan {
             gecmis.push_str(&s.istem_notu(c));
         }
-        let g = Gorev { istek, gecmis, saglayici, seviye, ekran, akan: true, sesli, bilgi, yapilan, teyit, agiz: agiz.filter(|_| !zamanli).and_then(|a| a.tur()).map(Arc::new) };
+        let g = Gorev { istek, gecmis, saglayici, seviye, ekran, akan: true, sesli, bilgi, yapilan, teyit, agiz: agiz.as_ref().filter(|_| !zamanli).and_then(|a| a.tur(ui.soylendi())).map(Arc::new) };
         let bas = Instant::now();
         let son = model::yurut_havuzla(&havuz, e, &stop, &g, &|m| ui.say(m));
         if let Some(k) = veri_klasoru() {
@@ -2118,6 +2123,9 @@ impl Yurutucu {
                 Ok(()) => {
                     kilit(&sohbet).ekle(&g.istek, &format!("Ajan özelliği başlatıldı: {komut}"));
                     ui.say(&format!("Anladığım: `{komut}`"));
+                    if let Some(a) = agiz.as_ref().filter(|_| !zamanli) {
+                        a.devret(ui.soylendi());
+                    }
                     // Komut sirada beklerken bu gorev suruyor gorunmesin.
                     drop(bitir);
                     // Zamanli isin sectigi ozellik de zamanlidir.

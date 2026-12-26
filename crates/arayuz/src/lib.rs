@@ -260,7 +260,7 @@ struct Inner {
     duyuru: std::sync::OnceLock<Duyuru>,
 }
 /// Gosterilen sonucu ayrica alan islev.
-type Duyuru = Box<dyn Fn(&str) + Send + Sync>;
+type Duyuru = Box<dyn Fn(&str, bool) + Send + Sync>;
 #[cfg(windows)]
 impl Inner {
     fn send(&self, c: Cmd) -> bool {
@@ -288,7 +288,7 @@ impl Drop for Inner {
 /// Kopyalanabilir tutamac. `ask` disinda hicbir cagri beklemez.
 #[cfg(windows)]
 #[derive(Clone)]
-pub struct Ui(Arc<Inner>);
+pub struct Ui(Arc<Inner>, bool);
 
 #[cfg(windows)]
 impl Ui {
@@ -326,7 +326,7 @@ impl Ui {
             pointer_at: Mutex::new(None),
             report,
             duyuru: Default::default(),
-        })))
+        }), false))
     }
 
     /// Pencereleri ve tepsi simgesini kaldirir. `on_event` icinde Ui kopyasi tutuluyorsa gereklidir.
@@ -347,6 +347,13 @@ impl Ui {
     pub fn set_status(&self, s: Status) {
         self.0.send(Cmd::Status(s));
     }
+    /// Ayni cubugun, soylenerek sorulan (`true`) ya da yazilan istege ait tutamaci: `notify` bunu sesli cevaba bildirir.
+    pub fn istek_icin(&self, soylendi: bool) -> Ui {
+        Ui(self.0.clone(), soylendi)
+    }
+    pub fn soylendi(&self) -> bool {
+        self.1
+    }
     /// Durum satirindaki kisa bilgi; bos metin siler.
     pub fn say(&self, text: &str) {
         self.0.send(Cmd::Say(text.to_owned()));
@@ -354,7 +361,7 @@ impl Ui {
     /// Sonucu gosterir: cubuk gizliyse odak almadan acilir. Model calisirken kullanma; cubuk tiklamalarin onune gecer.
     pub fn notify(&self, text: &str) {
         if let Some(d) = self.0.duyuru.get() {
-            d(text);
+            d(text, self.1);
         }
         self.0.send(Cmd::Notify(text.to_owned()));
     }
@@ -381,7 +388,7 @@ impl Ui {
         self.0.send(Cmd::Web(komut.to_owned()));
     }
     /// `notify` ile gosterilen her ileti buraya da verilir (sesli cevap). Bir kez baglanir.
-    pub fn duyuru_bagla(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+    pub fn duyuru_bagla(&self, f: impl Fn(&str, bool) + Send + Sync + 'static) {
         let _ = self.0.duyuru.set(Box::new(f));
     }
     /// Ekran izleniyor isareti; cam kenar izlenen pencerenin (None: ondekinin) ekraninda durur.

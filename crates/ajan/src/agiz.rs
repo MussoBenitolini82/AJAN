@@ -1,9 +1,10 @@
 //! Canli konusmanin agzi: Claude'un cevabi akarken biten cumleler beklenmeden seslendirilir.
-//! Yalniz surekli konusma acikken ses cikar.
+//! Surekli konusmada her cevap, tusla sorulunca yalniz o sorunun cevabi okunur; yazarak sorulan sessizdir.
 use guvenlik::fold;
 use ses::konus::Konusmaci;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Bir cevapta sesli okunan en cok harf; gerisi ekranda kalir.
 const EN_COK_HARF: usize = 600;
@@ -169,7 +170,17 @@ pub fn ilk_cumle_var(m: &str) -> bool {
 pub struct Agiz {
     ses: Mutex<Option<Konusmaci>>,
     akis: Mutex<Akis>,
+    /// Surekli konusma suruyor.
     acik: AtomicBool,
+    /// Motor yukleniyor: ayni anda iki kez yuklenmesin.
+    yukleme: Mutex<()>,
+    /// Her kapanista artar: o sirada yuklenen motor sonradan yerlesmesin.
+    kapanis: AtomicU64,
+    mesgul: OnceLock<Arc<AtomicBool>>,
+    /// Tusla sorulan is bir ozellige devredildi: siradaki istek de onun parcasidir.
+    devir: AtomicBool,
+    /// Tus icin acilan sesin son kullanildigi an.
+    son: Mutex<Option<Instant>>,
     /// Hoparlore giden sozler; kesme `KES` olarak yazilir.
     #[cfg(test)]
     giden: Mutex<Vec<String>>,
@@ -186,26 +197,111 @@ impl Agiz {
         if !a.sesli_cevap {
             return;
         }
-        let yol = |s: &Option<String>| s.as_ref().map(std::path::PathBuf::from);
-        match Konusmaci::yeni_secenekli(yol(&a.piper_exe).as_deref(), yol(&a.piper_model).as_deref(), a.piper_kullan) {
-            Ok(k) => {
-                kilit(&self.akis).yeni_tur(false);
-                // Bayrak ile motor birlikte degisir; eski motor kilit birakildiktan sonra kapanir.
-                let _eski = {
-                    let mut ses = kilit(&self.ses);
-                    self.acik.store(true, Ordering::SeqCst);
-                    ses.replace(k)
-                };
+        kilit(&self.akis).yeni_tur(false);
+        self.motor_ac(&a, true);
+    }
+
+    /// Ses motoru yoksa yukler. Yuklenirken `ses` kilidi tutulmaz: tusa basan ya da "dur" diyen beklemesin.
+    fn motor_ac(&self, a: &crate::ayarlar::Ayarlar, surekli: bool) {
+        let _tek = kilit(&self.yukleme);
+        let kapanis = self.kapanis.load(Ordering::SeqCst);
+        let mut yeni = None;
+        // Birim testi gercek sesi yuklemesin.
+        if kilit(&self.ses).is_none() && !cfg!(test) {
+            let yol = |s: &Option<String>| s.as_ref().map(std::path::PathBuf::from);
+            match Konusmaci::yeni_secenekli(yol(&a.piper_exe).as_deref(), yol(&a.piper_model).as_deref(), a.piper_kullan) {
+                Ok(k) => yeni = Some(k),
+                Err(e) => return eprintln!("sesli cevap yok: {e}"),
             }
-            Err(e) => eprintln!("sesli cevap yok: {e}"),
         }
+        let mut ses = kilit(&self.ses);
+        if self.kapanis.load(Ordering::SeqCst) != kapanis {
+            drop(ses);
+            return;
+        }
+        if yeni.is_some() {
+            *ses = yeni;
+        }
+        // Yukleme gerekmediyse de motor bu arada kapanmis olabilir.
+        if ses.is_some() {
+            *kilit(&self.son) = Some(Instant::now());
+            // Bayrak ile motor birlikte degisir.
+            if surekli {
+                self.acik.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub fn mesgulu_bagla(&self, m: Arc<AtomicBool>) {
+        let _ = self.mesgul.set(m);
+    }
+
+    /// Kullanici tusa basip konusuyor: okunan cevap kesilir, ses o konusurken yuklenir.
+    pub fn tusla_dinleniyor(self: &Arc<Self>) {
+        self.sus();
+        self.dinleniyor(true);
+        let g = self.clone();
+        let _ = std::thread::Builder::new().name("ses-hazirla".into()).spawn(move || {
+            let a = crate::ayarlar::Ayarlar::yukle();
+            if a.sesli_cevap {
+                g.motor_ac(&a, false);
+            }
+        });
+    }
+
+    /// Cubuk yeni istege basladi. `sesli`: kullanici soyledi. Donen: bu istegin cevabi sesli okunur.
+    pub fn istek_basladi(&self, sesli: bool, zamanli: bool) -> bool {
+        // Araya giren zamanli is, devredilen isin hakkini yemez.
+        let soylendi = !zamanli && (self.devir.swap(false, Ordering::SeqCst) || sesli);
+        if !soylendi || self.acik_mi() {
+            return soylendi;
+        }
+        let a = crate::ayarlar::Ayarlar::yukle();
+        if a.sesli_cevap {
+            self.motor_ac(&a, false);
+        }
+        a.sesli_cevap
+    }
+
+    /// Model, soylenen isi Ajan'in bir ozelligine verdi; onun sonucu da okunur.
+    pub fn devret(&self, soylendi: bool) {
+        self.devir.store(soylendi, Ordering::SeqCst);
+    }
+
+    /// Surekli konusmada her sonuc, baska zaman yalniz soylenerek sorulanin sonucu okunur.
+    fn okunur(&self, soylendi: bool) -> bool {
+        // Birim testinde motor yoktur.
+        self.acik_mi() || soylendi && (cfg!(test) || kilit(&self.ses).is_some())
+    }
+
+    fn mesgul_mu(&self) -> bool {
+        self.mesgul.get().is_some_and(|m| m.load(Ordering::SeqCst))
+    }
+
+    /// Tus icin acilan sesi bosta kalinca birakir; surekli konusmaninki onunla kapanir.
+    pub fn uyut(&self, sinir: Option<Duration>) {
+        let _eski = {
+            let mut ses = kilit(&self.ses);
+            let kullanimda = self.acik_mi() || self.mesgul_mu() || ses.as_ref().is_some_and(Konusmaci::konusuyor);
+            let mut son = kilit(&self.son);
+            if kullanimda {
+                *son = Some(Instant::now());
+                return;
+            }
+            if !sinir.is_some_and(|s| son.is_some_and(|t| t.elapsed() >= s)) {
+                return;
+            }
+            ses.take()
+        };
     }
 
     pub fn kapat(&self) {
         // Birakilinca soz kesilir.
         let k = {
             let mut ses = kilit(&self.ses);
+            self.kapanis.fetch_add(1, Ordering::SeqCst);
             self.acik.store(false, Ordering::SeqCst);
+            self.devir.store(false, Ordering::SeqCst);
             ses.take()
         };
         let mut a = kilit(&self.akis);
@@ -235,8 +331,8 @@ impl Agiz {
     }
 
     /// Modelin cevabini okuyacak tur; ses kapaliysa None.
-    pub fn tur(self: &Arc<Self>) -> Option<Sozcu> {
-        self.acik_mi().then(|| Sozcu { no: kilit(&self.akis).yeni_tur(true), agiz: self.clone() })
+    pub fn tur(self: &Arc<Self>, soylendi: bool) -> Option<Sozcu> {
+        self.okunur(soylendi).then(|| Sozcu { no: kilit(&self.akis).yeni_tur(true), agiz: self.clone() })
     }
 
     /// Kullanici konusuyor mu? O sirada duyuru okunmaz: hoparlordeki ses sozunu bozardi.
@@ -259,8 +355,8 @@ impl Agiz {
     }
 
     /// Ekranda gosterilen her sonuc: komut cevabi, hatirlatici, izleme haberi. Suren cevaba dokunmaz.
-    pub fn duyuru(&self, metin: &str) {
-        if !self.acik_mi() {
+    pub fn duyuru(&self, metin: &str, soylendi: bool) {
+        if !self.okunur(soylendi) {
             return;
         }
         let mut a = kilit(&self.akis);
@@ -351,10 +447,10 @@ pub fn ayar_komutu(arg: &str) -> String {
     let acik = match fold(arg).as_str() {
         "ac" => true,
         "kapat" => false,
-        _ => return format!("Sürekli konuşmada sesli cevap {}.", if Ayarlar::yukle().sesli_cevap { "açık" } else { "kapalı" }),
+        _ => return format!("Sesli cevap {}.", if Ayarlar::yukle().sesli_cevap { "açık" } else { "kapalı" }),
     };
     match Ayarlar::yol().map(|p| Ayarlar::alanlari_kaydet(&p, &[("sesli_cevap", acik.into())])) {
-        Some(Ok(())) if acik => "Sesli cevap açıldı: sürekli konuşma açıkken cevapları sesli söylerim.".into(),
+        Some(Ok(())) if acik => "Sesli cevap açıldı: konuşarak sorduklarını sesli cevaplarım.".into(),
         Some(Ok(())) => "Sesli cevap kapatıldı; cevapları yalnız yazarım.".into(),
         Some(Err(e)) => format!("Ayar kaydedilemedi: {e}"),
         None => "Ayar dosyası bulunamadı.".into(),
@@ -398,30 +494,65 @@ mod testler {
     fn duyuru_ve_eski_tur_karismaz() {
         let g = Arc::new(Agiz::default());
         g.acik.store(true, Ordering::SeqCst);
-        let t = g.tur().unwrap();
+        let t = g.tur(false).unwrap();
         t.akan("Bir. İki");
-        g.duyuru("Çay hazır");
+        g.duyuru("Çay hazır", false);
         assert_eq!(kilit(&g.akis).okunan, "Bir.");
         g.sus();
-        g.duyuru("Çay hazır");
+        g.duyuru("Çay hazır", false);
         assert!(kilit(&g.akis).kapali);
         t.bitti("Bir. İki.");
-        g.duyuru("Bir. İki.");
+        g.duyuru("Bir. İki.", false);
         assert_eq!(kilit(&g.akis).son, None, "ekrana yazilan cevap ikinci kez okunmaz");
         // Bitmis cevabi susturmak sonrakini susturmaz.
         g.sus();
         assert!(!kilit(&g.akis).kapali);
-        let yeni = g.tur().unwrap();
+        let yeni = g.tur(false).unwrap();
         t.akan("Eski. x");
         assert_eq!(kilit(&g.akis).okunan, "");
         yeni.akan("Yeni. x");
         assert_eq!(kilit(&g.akis).okunan, "Yeni.");
         // Kullanici konusurken gelen duyuru bekler.
         g.dinleniyor(true);
-        g.duyuru("Su kaynadı");
+        g.duyuru("Su kaynadı", false);
         assert_eq!(kilit(&g.akis).bekleyen, ["Su kaynadı."]);
         g.dinleniyor(false);
         assert!(kilit(&g.akis).bekleyen.is_empty());
+    }
+
+    /// Soylenerek sorulanin cevabi okunur; yazilanin, hatirlaticinin ve zamanli isin okunmaz. Isler karisinca da.
+    #[test]
+    fn soylenen_okunur_yazilan_okunmaz() {
+        let g = Arc::new(Agiz::default());
+        let giden = |g: &Agiz| std::mem::take(&mut *kilit(&g.giden)).into_iter().filter(|m| m != KES).collect::<Vec<_>>();
+        assert!(g.istek_basladi(true, false));
+        assert!(!g.istek_basladi(false, false) && !g.istek_basladi(true, true));
+        // Yazilan uzun is surerken soylenen is baslar ve once biter.
+        g.duyuru("Sesi kıstım.", true);
+        g.duyuru("Yazılı iş bitti.", false);
+        assert!(g.tur(false).is_none());
+        // Arka plandaki ozetin sonucu, araya baska istek girse de okunur.
+        g.duyuru("Sayfa futbolu anlatıyor.", true);
+        assert_eq!(giden(&g), ["Sesi kıstım.", "Sayfa futbolu anlatıyor."]);
+        let t = g.tur(true).unwrap();
+        t.akan("Gök mavi. Çünkü");
+        t.bitti("Gök mavi. Çünkü ışık saçılır.");
+        g.duyuru("Gök mavi. Çünkü ışık saçılır.", true);
+        assert_eq!(giden(&g), ["Gök mavi.", "Çünkü ışık saçılır."]);
+        // Devir bir kez gecer, araya giren zamanli is onu yemez.
+        g.devret(true);
+        assert!(!g.istek_basladi(false, true));
+        assert!(g.istek_basladi(false, false));
+        assert!(!g.istek_basladi(false, false));
+        g.devret(false);
+        assert!(!g.istek_basladi(false, false));
+        // Yeniden tusa basinca suren cevabin gerisi okunmaz.
+        let t = g.tur(true).unwrap();
+        g.sus();
+        g.dinleniyor(true);
+        t.bitti("Eski cevap.");
+        g.dinleniyor(false);
+        assert!(giden(&g).is_empty());
     }
 
     #[test]
@@ -611,16 +742,16 @@ mod testler {
     #[test]
     fn parcali_tur_ve_ekrana_yazma() {
         let g = acik_agiz();
-        let t = g.tur().unwrap();
+        let t = g.tur(false).unwrap();
         t.akan("Bakıyorum. Şim");
         t.parca_basi();
         t.akan("Buldum. Aç");
         t.akan("Buldum. Açtım.");
         t.bitti("Buldum. Açtım.");
-        g.duyuru("Buldum. Açtım.");
+        g.duyuru("Buldum. Açtım.", false);
         assert_eq!(*kilit(&g.giden), ["Bakıyorum.", "Buldum.", "Açtım."]);
         // Ayni cumle sonradan yeniden haber verilirse okunur.
-        g.duyuru("Buldum. Açtım.");
+        g.duyuru("Buldum. Açtım.", false);
         assert_eq!(kilit(&g.giden).len(), 4);
     }
 
@@ -628,18 +759,18 @@ mod testler {
     #[test]
     fn kesilen_cevap_ekrana_yazilinca_bastan_okunmaz() {
         let g = acik_agiz();
-        let t = g.tur().unwrap();
+        let t = g.tur(false).unwrap();
         t.bitti("Uzun cevap burada.");
         g.yeni_tur();
-        g.duyuru("Uzun cevap burada.");
+        g.duyuru("Uzun cevap burada.", false);
         assert_eq!(*kilit(&g.giden), ["Uzun cevap burada.", KES]);
-        g.duyuru("Çay hazır.");
+        g.duyuru("Çay hazır.", false);
         assert_eq!(kilit(&g.giden).last().unwrap(), "Çay hazır.");
         // Kapatilip acilinca eski cevap hatirlanmaz.
-        g.tur().unwrap().bitti("Tamam oldu.");
+        g.tur(false).unwrap().bitti("Tamam oldu.");
         g.kapat();
         g.acik.store(true, Ordering::SeqCst);
-        g.duyuru("Tamam oldu.");
+        g.duyuru("Tamam oldu.", false);
         assert_eq!(kilit(&g.giden).last().unwrap(), "Tamam oldu.");
     }
 
@@ -662,17 +793,17 @@ mod testler {
     #[test]
     fn kapaliyken_ses_ve_bekleyen_kalmaz() {
         let g = Arc::new(Agiz::default());
-        assert!(g.tur().is_none());
-        g.duyuru("Merhaba");
+        assert!(g.tur(false).is_none());
+        g.duyuru("Merhaba", false);
         g.acik.store(true, Ordering::SeqCst);
-        let t = g.tur().unwrap();
+        let t = g.tur(false).unwrap();
         g.dinleniyor(true);
-        g.duyuru("Çay hazır");
+        g.duyuru("Çay hazır", false);
         g.kapat();
         g.dinleniyor(false);
         t.akan("Geç gelen. x");
         t.bitti("Geç gelen. x");
-        g.duyuru("Geç gelen. x");
+        g.duyuru("Geç gelen. x", false);
         assert!(kilit(&g.giden).is_empty(), "{:?}", kilit(&g.giden));
     }
 
@@ -681,11 +812,11 @@ mod testler {
     fn bekleyen_duyurular_kaybolmaz() {
         let g = acik_agiz();
         g.dinleniyor(true);
-        g.duyuru("Bir oldu.");
-        g.duyuru("İki oldu.");
+        g.duyuru("Bir oldu.", false);
+        g.duyuru("İki oldu.", false);
         g.yeni_tur();
         g.dinleniyor(true);
-        g.duyuru("Üç oldu.");
+        g.duyuru("Üç oldu.", false);
         g.dinleniyor(false);
         g.dinleniyor(false);
         assert_eq!(*kilit(&g.giden), [KES, "Bir oldu.", "İki oldu.", "Üç oldu."]);
@@ -708,7 +839,7 @@ mod testler {
                             let mut z = Zar(deneme * 97 + k + 1);
                             for n in 0..TUR {
                                 let m: String = (0..6).map(|c| format!("Tur{k}x{n}c{c} bitti. ")).collect();
-                                let t = g.tur().unwrap();
+                                let t = g.tur(false).unwrap();
                                 let mut i = 0;
                                 while i < m.len() {
                                     i = (i + 1 + z.at(30)).min(m.len());
@@ -719,7 +850,7 @@ mod testler {
                         })
                     })
                     .collect();
-                let duyuran = s.spawn(move || (0..DUYURU).for_each(|n| g.duyuru(&format!("Duyuru{n} geldi."))));
+                let duyuran = s.spawn(move || (0..DUYURU).for_each(|n| g.duyuru(&format!("Duyuru{n} geldi."), false)));
                 s.spawn(move || {
                     let mut z = Zar(deneme + 1000);
                     while !bitti.load(Ordering::SeqCst) {

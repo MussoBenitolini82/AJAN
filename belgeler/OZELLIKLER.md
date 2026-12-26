@@ -26,7 +26,7 @@ Durum: [ ] yok · [~] yazıldı, masaüstünde denenmedi · [x] denendi
 - [~] Tekrar freni: model aynı ekranda iki kez işe yaramayan adımı (ya da iki ekran arasında dönen döngüyü) üçüncü kez gönderemez, art arda 6 ilerlemesiz adımda durur; gönderilmiş mesaj aynı işte ikinci kez gitmez, emin olunamazsa sorulur ("iki kez gönder" denirse serbest). Sonucu görülmeyen işte cevabın sonuna "Sonucu ekranda doğrulayamadım; bir bakar mısın?" eklenir
 - [~] Cümlede açılacak uygulama netse model beklenmeden öne getirilir (yalnız sürüş modu)
 - [~] Yerel Ollama (`ollama:`), OpenAI uyumlu (`api:` — LM Studio, OpenRouter, DeepSeek) ve Gemini REST API (`gemini-api:`)
-- [~] Canlı konuşma (`/sohbet`, "canlı konuşalım", sağ Ctrl iki kez): cevap ilk cümlesi hazır olunca okunur, bitmiş cümlede uzun sessizlik beklenmez. Kulaklıkta konuşunca Ajan susup dinler; hoparlörde yalnız "dur" ya da "sus" keser. "Sesli cevabı kapat" yalnız yazar
+- [~] Canlı konuşma (`/sohbet`, "canlı konuşalım", sağ Ctrl iki kez): cevap ilk cümlesi hazır olunca okunur, bitmiş cümlede uzun sessizlik beklenmez. Kulaklıkta konuşunca Ajan susup dinler; hoparlörde yalnız "dur" ya da "sus" keser. "Sesli cevabı kapat" yalnız yazar Sağ Ctrl basılı tutularak ya da mikrofon düğmesiyle sorulan da sesli cevaplanır; yazarak sorulan sessizdir.
 - [~] Ekran izleme (`/izle`): "ekranımı izle" hata yazısını Claude'suz yakalar; "bu sayfada stok gelince haber ver" öndeki pencereye bağlanır, yazı değişince Claude'a sorar (en çok 3 saat, 60 soru). Banka, parola ve yönetici pencereleri okunmaz; adada turkuaz çizgi durur, "izlemeyi bırak" bitirir
 - [ ] Canlı ses+ekran (Gemini Live — ayrı API anahtarı gerektirir; yerine API'siz sürekli sohbet modu eklendi)
 ## Dalga 4: ders ve proje

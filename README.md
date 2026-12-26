@@ -1,10 +1,94 @@
-# AJAN
+<div align="center">
 
-Yerel GPU (Ollama + Whisper), sıfır-disk RAM içi OCR, hızlı masaüstü otomasyonu ve MCP sunucusu özelliklerini tek bir hafif Rust uygulamasında birleştiren masaüstü yapay zeka ajanı.
+<a href="https://mussobenitolini82.github.io/AJAN/"><img src="belgeler/gorsel/kapak.png" alt="Ajan: Söyle, bilgisayarında yapsın." width="100%"></a>
 
-> Local-first desktop AI agent written in Rust with hybrid LLM routing (Ollama / Claude / Gemini), GPU-accelerated Whisper speech-to-text, in-memory OCR, desktop control, and MCP server support.
+<br><br>
 
-## Öne Çıkan Özellikler
+[![İndir](https://img.shields.io/badge/Windows%20için%20indir-6d5efc?style=for-the-badge)](https://github.com/MussoBenitolini82/AJAN/releases/latest)
+[![Tarayıcıda dene](https://img.shields.io/badge/Tarayıcıda%20dene-0ea5e9?style=for-the-badge)](https://mussobenitolini82.github.io/AJAN/)
+
+[![CI](https://github.com/MussoBenitolini82/AJAN/actions/workflows/ci.yml/badge.svg)](https://github.com/MussoBenitolini82/AJAN/actions/workflows/ci.yml)
+![Rust](https://img.shields.io/badge/Rust-2021-c08bff)
+![Windows 10 ve 11](https://img.shields.io/badge/Windows-10%20%7C%2011-6cc6ff)
+[![MIT](https://img.shields.io/badge/lisans-MIT-7ff0d6)](LICENSE)
+
+**[Kurulum](#kurulum-windows)** · **[Neler yapar](#neler-yapar)** · **[Görünüm](#görünüm)** · **[Kaynaktan derleme](#kaynaktan-derleme)** · **[Tüm özellikler](belgeler/OZELLIKLER.md)**
+
+</div>
+
+Ajan, Windows bilgisayarını konuşarak ya da yazarak kullanmanı sağlayan masaüstü yardımcısıdır. Sık işleri kendisi hemen yapar; geri kalanını Claude, Gemini ya da bilgisayarındaki yerel bir modelle çözer.
+
+> *Ajan is a Turkish-first, open-source desktop AI agent for Windows, written in Rust: local speech recognition, natural voice replies, and safe on-screen control.*
+
+<img src="belgeler/gorsel/nasil.png" alt="Söylersin, anlar, yapar, sorar" width="100%">
+
+## Neler yapar
+
+| | Söyle | Ne olur |
+|:---:|---|---|
+| 🎵 | “YouTube'da lofi aç” | Videoyu bulur, açar |
+| ✍️ | “Not Defteri'ne şunu yaz: yarın 10'da toplantı” | Açar ve yazar |
+| 🌐 | “Bu sayfayı özetle” | Açık sayfayı okur, kısaca anlatır |
+| 👀 | “Bu sayfada stok gelince haber ver” | Sayfayı izler, değişince söyler |
+| 📐 | “100x60x10 plaka çiz” | SolidWorks'te çizer, ölçüsünü denetler |
+| ⏰ | “İndirme bitince bilgisayarı uyut” | Bekler, sonra uyutur |
+| 🎙️ | “Canlı konuşalım” | Karşılıklı konuşursun, sesli cevap verir |
+
+## Görünüm
+
+İşi yokken ekranda durmaz. Çağırınca ya da çalışırken üst kenardan küçük bir **dinamik ada** iner.
+
+<div align="center">
+<img src="belgeler/gorsel/ada.gif" alt="Dinamik ada dinlerken, çalışırken ve iş bitince" width="760">
+</div>
+
+<table>
+<tr>
+<td width="50%"><img src="belgeler/gorsel/ada.png" alt="Adanın dinliyor, çalışıyor, bitti ve cevap halleri; siyah ve cam"></td>
+<td width="50%"><img src="belgeler/gorsel/sohbet.png" alt="Sohbet penceresi; siyah ve cam"></td>
+</tr>
+<tr>
+<td align="center"><b>Ada</b> · siyah ya da cam</td>
+<td align="center"><b>Sohbet</b> · yazarak konuşmak için</td>
+</tr>
+</table>
+
+<sub>Ada ve sohbet görselleri örnek yazılarla, Ajan'ın kendi çiziminden hazırlandı.</sub>
+
+| Tuş | Ne yapar |
+|---|---|
+| <kbd>Sağ Ctrl</kbd> yarım saniye tut | Dinler; bırakınca ya da susunca işe başlar |
+| <kbd>Sağ Ctrl</kbd> iki kez | Sürekli dinlemeyi açar, kapatır |
+| <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Boşluk</kbd> | Sohbeti açar |
+| <kbd>Esc</kbd> | Dinlemekten vazgeçer |
+
+## Güvenlik ve gizlilik
+
+- **Sesin bilgisayarında kalır.** Konuşmayı yazıya çevirme ve sesli cevap internetsiz çalışır.
+- **Önemli işte sorar.** Ödeme, silme, kurulum ve parola adımları her zaman onayını bekler.
+- **Kontrol sende.** Fareye dokunduğunda bekler; iki kez <kbd>Esc</kbd> hemen durdurur.
+- Bir isteği Claude ya da Gemini ile yaparken istek ve gereken ekran bilgisi o servise gider.
+
+## Kurulum (Windows)
+
+1. [Son sürümden](https://github.com/MussoBenitolini82/AJAN/releases/latest) `Ajan-Kurulum-….exe` dosyasını indir.
+2. Çift tıkla, kur. Yönetici izni, Python ya da Rust gerekmez.
+3. [Claude Code](https://claude.com/claude-code)'u kur, terminalde bir kez `claude` yazıp giriş yap. Açık uçlu işler için gerekir; hazır komutlar onsuz da çalışır.
+
+| | |
+|---|---|
+| **Sistem** | Windows 10 (2004) ya da 11, 64 bit |
+| **Disk** | Yaklaşık 2,5 GB; indirme yaklaşık 1 GB |
+| **Ekran kartı** | NVIDIA önerilir. Yoksa konuşma işlemciyle çözülür: kısa bir cümle yaklaşık 10 saniye sürebilir |
+| **Kaldırma** | Ayarlar → Uygulamalar → Ajan. Ayarların `%LOCALAPPDATA%\Ajan` klasöründe kalır |
+
+> [!NOTE]
+> Kurucu dijital olarak imzalı değil; Windows “bilinmeyen yayımcı” uyarısı gösterebilir. İstersen kaynaktan kendin derleyebilirsin.
+
+<details>
+<summary><b>Teknik özellikler</b></summary>
+
+<br>
 
 - **Hibrit & Yerel LLM Motoru:** Yerel [Ollama](https://ollama.com) (`qwen3:4b`, `qwen3:8b`, `qwen2.5vl:7b`, `nomic-embed-text`), OpenAI uyumlu API'ler, Claude ve Gemini desteği. Saf Rust `TcpStream` keep-alive ve NDJSON canlı token akışı.
 - **Güvenli Masaüstü Kontrolü:** Risk değerlendirme katmanı (`guvenlik`), kullanıcı onay kartları, fiziksel girdi nöbetçisi ve durdurma anahtarı.
@@ -19,26 +103,9 @@ Yerel GPU (Ollama + Whisper), sıfır-disk RAM içi OCR, hızlı masaüstü otom
   - `/sistem`, `/vram`, `/vram bosalt`, `/zaman`, `/geri`, `/hiz`
 - **Cam Arayüz & MCP:** Windows 11 Acrylic WebView2 komut çubuğu, mini sohbet balonu, akıllı bağlam çipleri ve `ajan mcp` ile harici istemci (Claude Code vb.) desteği.
 
-## Görünüm
+</details>
 
-Windows'ta Ajan, işi yokken ekranda durmaz. Çağrılınca ya da çalışırken üst kenardan küçük bir **dinamik ada** olarak iner.
-
-![Dinamik ada: dinliyor, çalışıyor, bitti ve cevap halleri; solda siyah, sağda cam görünüm](belgeler/gorsel/ada.png)
-
-![Sohbet penceresi; solda siyah, sağda cam görünüm](belgeler/gorsel/sohbet.png)
-
-Görseller örnek yazılarla, Ajan'ın kendi çiziminden hazırlandı; cam görünümün tonu arkasındaki pencereye göre değişir.
-
-| Tuş | Ne yapar |
-|---|---|
-| Sağ Ctrl'yi yarım saniye tut | Dinler; bırakınca ya da susunca işe başlar |
-| Sağ Ctrl'ye iki kez bas | Sürekli dinlemeyi açar, kapatır |
-| Ctrl+Alt+Boşluk | Sohbeti açar |
-| Esc | Dinlemekten vazgeçer |
-
-Ayarlar → Görünüm: **siyah ada**, **cam ada** ya da **eski çubuk**.
-
-## Kurulum ve Derleme
+## Kaynaktan Derleme
 
 ### Gereksinimler
 
@@ -64,6 +131,8 @@ ajan.exe mcp            # MCP sunucu modu
 ```
 
 Ses DLL'i derlemek için `ses-dll\derle.bat` betiğine bakabilirsiniz.
+
+Tek dosyalık kurucuyu `paketle.ps1` üretir (Inno Setup 6 ister); gereken dosyalar betiğin başında yazar. NVIDIA kartı olmayan bilgisayarlar için işlemci hızlandırmasını `ses-dll\derle_cpu.bat` derler.
 
 ### macOS Derleme (Apple Silicon / Intel)
 

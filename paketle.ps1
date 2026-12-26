@@ -1,170 +1,102 @@
 ﻿<#
 .SYNOPSIS
-    Ajan - Windows 11 Taşınabilir (Portable) Dağıtım Paketleyici
+    Ajan'ı tek dosyalık Windows kurucusuna (dagitim\Ajan-Kurulum-<sürüm>.exe) dönüştürür.
 
 .DESCRIPTION
-    kurulu\ altındaki güncel uygulama dosyalarını, kurulum\Ajan-Kur.ps1
-    betiğini ve Türkçe OKU_BENI.txt dosyasını bir araya getirerek
-    dagitim\Ajan-Portable\ klasörünü oluşturur.
-    -Zip parametresi verilirse dagitim\Ajan-Portable.zip arşivini de üretir.
+    Programı, konuşma tanımayı (whisper.cpp + model), NVIDIA hızlandırmasını ve EMA sesini kendi Python'uyla
+    dagitim\dosya altında toplar, sonra Inno Setup ile paketler. İndirme yapmaz; eksik dosya varsa durur.
 
-.PARAMETER Zip
-    Belirtilirse dagitim\Ajan-Portable.zip dosyasını oluşturur.
+    Gerekenler: Rust, Inno Setup 6, Visual Studio 2022 C++ yeniden dağıtılabilir dosyaları,
+    kurulu\ (ajan_ses, whisper, ggml ve CUDA DLL'leri), ucuncu\cpu (ses-dll\derle_cpu.bat), modeller\ (whisper modeli ve ema).
+
+.PARAMETER YalnizHazirla
+    Klasörü hazırlar, kurucuyu üretmez.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\paketle.ps1
-.EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\paketle.ps1 -Zip
 #>
-
 [CmdletBinding()]
-param(
-    [switch]$Zip
-)
+param([switch]$YalnizHazirla)
 
 Set-StrictMode -Version Latest
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+$kok = $PSScriptRoot
+$kurulu = Join-Path $kok 'kurulu'
+$model = Join-Path $kok 'modeller'
+$dagitim = Join-Path $kok 'dagitim'
+$dosya = Join-Path $dagitim 'dosya'
+$hedef = Join-Path $dagitim 'derleme'
 
+function Kopyala([string]$klasor, [string[]]$adlar, [string]$yer) {
+    $y = Join-Path $dosya $yer
+    New-Item -ItemType Directory -Force $y | Out-Null
+    foreach ($a in $adlar) { Copy-Item -LiteralPath (Join-Path $klasor $a) -Destination $y -Force }
+}
+
+# robocopy 8'den küçük kodlarda başarılıdır.
+function Aynala([string]$nereden, [string]$nereye, [string[]]$secenek) {
+    & robocopy $nereden $nereye /MIR /NFL /NDL /NJH /NJS /NP @secenek | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "Kopyalanamadı: $nereden" }
+}
+
+# Yayımlanan programda derleyenin klasör yolları ve kullanıcı adı görünmesin.
+$ev = $env:USERPROFILE
+$eskiHedef, $eskiBayrak = $env:CARGO_TARGET_DIR, $env:CARGO_ENCODED_RUSTFLAGS
 try {
-    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-} catch {
-    # Konsol yönlendirilmişse yoksay
+    $env:CARGO_TARGET_DIR = $hedef
+    $env:CARGO_ENCODED_RUSTFLAGS = @("$ev\.cargo=cargo", "$ev\.rustup=rustup", "$ev=ev", "$kok=ajan" | ForEach-Object { "--remap-path-prefix=$_" }) -join [char]0x1f
+    Push-Location $kok
+    $ErrorActionPreference = 'Continue'
+    & cargo build --release -p ajan --locked
+    $kod = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($kod -ne 0) { throw 'Derlenemedi.' }
+} finally {
+    Pop-Location
+    $env:CARGO_TARGET_DIR, $env:CARGO_ENCODED_RUSTFLAGS = $eskiHedef, $eskiBayrak
 }
+$exe = Join-Path $hedef 'release\ajan.exe'
+$icerik = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe))
+if ($icerik.IndexOf($ev, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw 'ajan.exe içinde kullanıcı klasörünün yolu var.' }
 
-$kokKlasor = $PSScriptRoot
-$kuruluKlasor = Join-Path $kokKlasor "kurulu"
-$kurulumBetigi = Join-Path $kokKlasor "kurulum\Ajan-Kur.ps1"
-$dagitimKok = Join-Path $kokKlasor "dagitim"
-$portableKlasor = Join-Path $dagitimKok "Ajan-Portable"
-$zipYolu = Join-Path $dagitimKok "Ajan-Portable.zip"
+Kopyala (Split-Path $exe) @('ajan.exe') 'program'
+Kopyala $kurulu @('WebView2Loader.dll') 'program'
+Kopyala $kurulu @('ajan_ses.dll', 'whisper.dll', 'ggml.dll', 'ggml-base.dll') 'duyma'
+# Ekran kartı yoksa ggml işlemciye en uygun arka ucu seçer; yalnız x64 kalırsa konuşma dakikalarca çözülür.
+$cpu = @(Get-Item (Join-Path $kok 'ucuncu\cpu\ggml-cpu-*.dll') -ErrorAction SilentlyContinue)
+if ($cpu.Name -notcontains 'ggml-cpu-haswell.dll') { throw 'İşlemci arka uçları eksik: önce ses-dll\derle_cpu.bat çalıştırın.' }
+Kopyala (Join-Path $kok 'ucuncu\cpu') $cpu.Name 'duyma'
+Kopyala $kurulu @('ggml-cuda.dll', 'cublas64_12.dll', 'cublasLt64_12.dll', 'cudart64_12.dll') 'cuda'
+Kopyala $model @('ggml-large-v3-turbo-q5_0.bin') 'modeller'
 
-# Ön kontroller
-if (-not (Test-Path (Join-Path $kuruluKlasor "ajan.exe"))) {
-    Write-Host "[HATA] $kuruluKlasor\ajan.exe bulunamadı. Önce uygulamayı derleyip kurulu klasörüne yerleştirin." -ForegroundColor Red
-    exit 1
-}
-if (-not (Test-Path $kurulumBetigi)) {
-    Write-Host "[HATA] Kurulum betiği bulunamadı: $kurulumBetigi" -ForegroundColor Red
-    exit 1
-}
+$vs = Get-Item "$env:ProgramFiles\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT" | Sort-Object FullName | Select-Object -Last 1
+if (-not $vs) { throw 'Visual C++ yeniden dağıtılabilir dosyaları bulunamadı.' }
+Kopyala $vs.FullName @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') 'duyma'
+Kopyala (Join-Path $vs.Parent.FullName 'Microsoft.VC143.OpenMP') @('vcomp140.dll') 'duyma'
 
-Write-Host ""
-Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "  Ajan - Dağıtım Paketleme" -ForegroundColor Cyan
-Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "Kaynak : $kuruluKlasor"
-Write-Host "Hedef  : $portableKlasor"
-Write-Host ""
+# Python ortamı (venv) kurulduğu bilgisayara bağlıdır; yerine asıl Python taşınabilir olarak kopyalanır.
+$ema = Join-Path $model 'ema'
+$py = ((Get-Content (Join-Path $ema 'ortam\pyvenv.cfg')) -match '^home\s*=')[0].Split('=', 2)[1].Trim()
+$ortam = Join-Path $dosya 'modeller\ema\ortam'
+$surum = [string](Get-Item (Join-Path $py 'python3??.dll') | Select-Object -First 1).Name
+Kopyala $ema @('ema.pt', 'decoder.pt', 'config.json', 'cmudict.dict') 'modeller\ema'
+Kopyala $py @('python.exe', 'python3.dll', $surum, 'vcruntime140.dll', 'vcruntime140_1.dll', 'LICENSE.txt') 'modeller\ema\ortam'
+Aynala (Join-Path $py 'DLLs') (Join-Path $ortam 'DLLs') @('/XF', '_tkinter.pyd', 'tcl86t.dll', 'tk86t.dll')
+$paket = Join-Path $ema 'ortam\Lib\site-packages'
+Aynala (Join-Path $py 'Lib') (Join-Path $ortam 'Lib') @('/E', '/XD', 'site-packages', 'test', 'idlelib', 'tkinter', 'ensurepip', 'turtledemo', '__pycache__')
+Aynala $paket (Join-Path $ortam 'Lib\site-packages') @('/XF', '*.lib', 'direct_url.json', '/XD', '__pycache__', "$paket\torch\include", "$paket\torch\bin", "$paket\pip", 'pip-*')
+# Önceden derlenir: yoksa ses, kurulumdan sonraki ilk açılışta çok geç yüklenir. Yollar göreli yazılır.
+& (Join-Path $ortam 'python.exe') -I -m compileall -q -f -j 0 --invalidation-mode unchecked-hash -s $ortam (Join-Path $ortam 'Lib') | Out-Null
+if (-not (Test-Path (Join-Path $ortam 'Lib\site-packages\torch\__pycache__'))) { throw 'Python dosyaları derlenemedi.' }
 
-# Eski paket klasörünü temizle ve yeniden oluştur
-if (Test-Path $portableKlasor) {
-    Remove-Item -Path $portableKlasor -Recurse -Force
-}
-New-Item -ItemType Directory -Path $portableKlasor -Force | Out-Null
+Kopyala $kok @('UCUNCU_TARAF.md') 'lisanslar'
+Copy-Item (Join-Path $kok 'LICENSE') (Join-Path $dosya 'lisanslar\Ajan-MIT.txt') -Force
+Copy-Item (Join-Path $kok 'lisanslar\*.txt') (Join-Path $dosya 'lisanslar') -Force
+if ($YalnizHazirla) { Write-Host "Hazır: $dosya"; exit 0 }
 
-# Paketlenecek uygulama ve çalışma zamanı dosyaları
-$temelDosyalar = @(
-    "ajan.exe",
-    "WebView2Loader.dll",
-    "ajan_ses.dll"
-)
-
-$ekDesenler = @(
-    "whisper.dll",
-    "ggml*.dll",
-    "cublas*.dll",
-    "cudart*.dll"
-)
-
-$kopyalanacaklar = New-Object System.Collections.Generic.List[System.IO.FileInfo]
-$gorulenAdlar = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
-
-foreach ($ad in $temelDosyalar) {
-    $tamYol = Join-Path $kuruluKlasor $ad
-    if (Test-Path $tamYol) {
-        if ($gorulenAdlar.Add($ad)) {
-            $kopyalanacaklar.Add((Get-Item $tamYol))
-        }
-    } elseif ($ad -eq "ajan.exe") {
-        throw "Zorunlu dosya eksik: $tamYol"
-    } else {
-        Write-Host "[Uyarı] Temel dosya bulunamadı, atlanıyor: $ad" -ForegroundColor Yellow
-    }
-}
-
-foreach ($desen in $ekDesenler) {
-    $bulunanlar = Get-ChildItem -Path $kuruluKlasor -Filter $desen -File -ErrorAction SilentlyContinue
-    foreach ($dosya in $bulunanlar) {
-        if ($gorulenAdlar.Add($dosya.Name)) {
-            $kopyalanacaklar.Add($dosya)
-        }
-    }
-}
-
-Write-Host "[1/3] Uygulama dosyaları kopyalanıyor ($($kopyalanacaklar.Count) dosya)..." -ForegroundColor Green
-$toplamBayt = 0L
-foreach ($dosya in $kopyalanacaklar) {
-    Copy-Item -Path $dosya.FullName -Destination (Join-Path $portableKlasor $dosya.Name) -Force
-    $toplamBayt += $dosya.Length
-}
-
-# Kurulum betiğini kopyala
-Write-Host "[2/3] Kurulum betiği ve OKU_BENI.txt hazırlanıyor..." -ForegroundColor Green
-Copy-Item -Path $kurulumBetigi -Destination (Join-Path $portableKlasor "Ajan-Kur.ps1") -Force
-
-# OKU_BENI.txt oluştur (UTF-8)
-$okuBeniIcerik = @"
-Ajan - Windows 11 Taşınabilir Sürüm ve Kurulum Paketi
-=====================================================
-
-1. Doğrudan Çalıştırma (Taşınabilir Kullanım)
-   Kurulum yapmadan kullanmak için bu klasördeki "ajan.exe" dosyasına çift tıklayın.
-
-2. Kullanıcı Kurulumu (Önerilen - Yönetici İzni / UAC Gerektirmez)
-   Ajan'ı %LOCALAPPDATA%\Programs\Ajan klasörüne kurmak ve Masaüstü + Başlat Menüsü
-   kısayolları oluşturmak için PowerShell ile şu komutu çalıştırın:
-
-     powershell -ExecutionPolicy Bypass -File .\Ajan-Kur.ps1
-
-   Windows oturum açılışında otomatik başlamasını da isterseniz:
-
-     powershell -ExecutionPolicy Bypass -File .\Ajan-Kur.ps1 -Baslangic
-
-   (Alternatif olarak Ajan-Kur.ps1 dosyasına sağ tıklayıp "PowerShell ile Çalıştır"
-   seçeneğini kullanabilirsiniz.)
-
-3. Kaldırma
-   %LOCALAPPDATA%\Programs\Ajan klasörünü ve Masaüstü / Başlat Menüsü / Başlangıç
-   kısayollarını silmeniz yeterlidir.
-"@
-
-$okuBeniYolu = Join-Path $portableKlasor "OKU_BENI.txt"
-[System.IO.File]::WriteAllText($okuBeniYolu, $okuBeniIcerik, [System.Text.UTF8Encoding]::new($true))
-
-$toplamMb = [math]::Round($toplamBayt / 1MB, 2)
-
-# İsteğe bağlı ZIP arşivi oluştur
-if ($Zip) {
-    Write-Host "[3/3] ZIP arşivi oluşturuluyor: $zipYolu" -ForegroundColor Green
-    if (Test-Path $zipYolu) {
-        Remove-Item -Path $zipYolu -Force
-    }
-    Compress-Archive -Path (Join-Path $portableKlasor "*") -DestinationPath $zipYolu -CompressionLevel Optimal -Force
-    $zipMb = [math]::Round((Get-Item $zipYolu).Length / 1MB, 2)
-} else {
-    Write-Host "[3/3] -Zip belirtilmediği için arşiv adımı atlandı." -ForegroundColor DarkGray
-}
-
-# Özet
-Write-Host ""
-Write-Host "========================================" -ForegroundColor Green
-Write-Host "  Paketleme tamamlandı!" -ForegroundColor Green
-Write-Host "========================================" -ForegroundColor Green
-Write-Host "Taşınabilir Klasör : $portableKlasor"
-Write-Host "Paketlenen Dosya   : $($kopyalanacaklar.Count) ikili/DLL + Ajan-Kur.ps1 + OKU_BENI.txt ($toplamMb MB)"
-if ($Zip) {
-    Write-Host "ZIP Arşivi         : $zipYolu ($zipMb MB)"
-} else {
-    Write-Host "İpucu              : ZIP oluşturmak için '.\paketle.ps1 -Zip' şeklinde çalıştırın." -ForegroundColor DarkGray
-}
-Write-Host ""
+$iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw 'Inno Setup 6 kurulu değil (jrsoftware.org).' }
+$no = [regex]::Match((Get-Content (Join-Path $kok 'Cargo.toml') -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+& $iscc /Qp "/DSurum=$no" "/DKaynak=$dosya" (Join-Path $kok 'kurulum\Ajan.iss')
+if ($LASTEXITCODE -ne 0) { throw 'Kurucu üretilemedi.' }
+Get-Item (Join-Path $dagitim "Ajan-Kurulum-$no.exe") | Select-Object FullName, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB) } } | Format-List

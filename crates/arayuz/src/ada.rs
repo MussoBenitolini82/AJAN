@@ -957,6 +957,41 @@ mod tests {
         app.ada_hap.set(true);
         cek("7_hap", 60);
     }
+    /// Belgelerdeki hareketli gorsel icin kareler (saydam, RGBA): ARAYUZ_FILM=klasor, `--ignored`.
+    #[test]
+    #[ignore = "belge gorseli icin"]
+    fn ada_filmi() {
+        use crate::pencere::Cmd;
+        let Some(dir) = std::env::var_os("ARAYUZ_FILM").map(std::path::PathBuf::from) else { return };
+        let app = crate::canli::local_app();
+        app.ada.set(true);
+        let a = app.ada_pencere.get().unwrap();
+        let mut no = 0;
+        let mut cek = |kare: usize, adim: &dyn Fn(usize)| {
+            for i in 0..kare {
+                adim(i);
+                app.sync();
+                std::thread::sleep(Duration::from_millis(40));
+                app.sync();
+                let h = a.hal.borrow();
+                let Some(d) = h.dib.as_ref() else { continue };
+                let mut out = format!("P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", d.w, d.h).into_bytes();
+                d.pixels().chunks(4).for_each(|p| out.extend([p[2], p[1], p[0], p[3]]));
+                std::fs::write(dir.join(format!("{no:03}.pam")), out).unwrap();
+                no += 1;
+            }
+        };
+        cek(50, &|i| app.handle(Cmd::Dinleme(Some(((i / 25) as u32, 0.35 + 0.5 * ((i as f32) * 0.9).sin().abs())), true)));
+        app.handle(Cmd::Dinleme(None, false));
+        app.handle(Cmd::Is(true));
+        app.handle(Cmd::Say("YouTube açılıyor…".into()));
+        cek(35, &|_| ());
+        app.handle(Cmd::Say("Lofi aranıyor…".into()));
+        cek(30, &|_| ());
+        app.handle(Cmd::Is(false));
+        app.handle(Cmd::Notify("Lofi çalıyor".into()));
+        cek(35, &|_| ());
+    }
     #[test]
     fn yay_hedefe_varir() {
         for dt in [0.004, 0.016, 0.1] {

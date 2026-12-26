@@ -34,7 +34,9 @@ pub fn bul() -> Option<PathBuf> {
 }
 
 fn python(kok: &Path) -> PathBuf {
-    kok.join("ortam").join("Scripts").join("python.exe")
+    // Kurulum dosyasindaki Python tasinabilirdir: `Scripts` klasoru yoktur.
+    let tasinir = kok.join("ortam").join("python.exe");
+    if tasinir.is_file() { tasinir } else { kok.join("ortam").join("Scripts").join("python.exe") }
 }
 
 #[derive(Debug, PartialEq)]

@@ -18,10 +18,10 @@ struct Inner {
     status: Mutex<Status>,
     duyuru: std::sync::OnceLock<Duyuru>,
 }
-type Duyuru = Box<dyn Fn(&str) + Send + Sync>;
+type Duyuru = Box<dyn Fn(&str, bool) + Send + Sync>;
 
 #[derive(Clone)]
-pub struct Ui(Arc<Inner>);
+pub struct Ui(Arc<Inner>, bool);
 
 impl Ui {
     pub fn start(parts: UiParts) -> Result<Ui> {
@@ -45,7 +45,7 @@ impl Ui {
             mode: Mutex::new(cfg.mode),
             status: Mutex::new(Status::Ready),
             duyuru: Default::default(),
-        })))
+        }), false))
     }
 
     pub fn shutdown(&self) {}
@@ -91,7 +91,15 @@ impl Ui {
         }
     }
 
-    pub fn duyuru_bagla(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+    /// Ayni cubugun, soylenerek sorulan (`true`) ya da yazilan istege ait tutamaci: `notify` bunu sesli cevaba bildirir.
+    pub fn istek_icin(&self, soylendi: bool) -> Ui {
+        Ui(self.0.clone(), soylendi)
+    }
+    pub fn soylendi(&self) -> bool {
+        self.1
+    }
+
+    pub fn duyuru_bagla(&self, f: impl Fn(&str, bool) + Send + Sync + 'static) {
         let _ = self.0.duyuru.set(Box::new(f));
     }
 
@@ -100,7 +108,7 @@ impl Ui {
 
     pub fn notify(&self, text: &str) {
         if let Some(d) = self.0.duyuru.get() {
-            d(text);
+            d(text, self.1);
         }
         println!("{text}");
         #[cfg(target_os = "macos")]

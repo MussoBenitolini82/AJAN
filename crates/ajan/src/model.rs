@@ -528,7 +528,7 @@ impl Havuz {
                     Ok(o) => *s = Some(o),
                     Err(x) => {
                         y.kopma.fetch_add(1, Ordering::SeqCst);
-                        return Ok(Son::Olmadi(format!("Claude başlatılamadı: {x}")));
+                        return Ok(Son::Olmadi(acilamadi(Saglayici::Claude, &x)));
                     }
                 }
             }
@@ -812,7 +812,7 @@ pub(crate) fn goruntu_sor(istem: &str, jpegler: &[Vec<u8>], iptal: &dyn Fn() -> 
 }
 
 fn claude_cevabi(komut: Command, girdi: &str, iptal: &dyn Fn() -> bool) -> Result<String, String> {
-    let mut c = surec_ac(komut, Some(girdi)).map_err(|x| format!("Claude başlatılamadı: {x}"))?;
+    let mut c = surec_ac(komut, Some(girdi)).map_err(|x| acilamadi(Saglayici::Claude, &x))?;
     let cikti = c.child.stdout.take().ok_or("çıktı okunamadı")?;
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -853,7 +853,7 @@ fn claude_cevabi(komut: Command, girdi: &str, iptal: &dyn Fn() -> bool) -> Resul
 fn bir_kez(stop: &StopToken, s: Saglayici, t: &Tur, soyle: &dyn Fn(&str)) -> Result<Son, &'static str> {
     let mut c = match baslat(s, t.model_adi, t.istem) {
         Ok(c) => c,
-        Err(x) => return Ok(Son::Olmadi(format!("{} başlatılamadı: {x}", s.ad()))),
+        Err(x) => return Ok(Son::Olmadi(acilamadi(s, &x))),
     };
     let Some(cikti) = c.child.stdout.take() else { return Ok(Son::Olmadi("çıktı okunamadı".into())) };
     let (tx, rx) = channel();
@@ -1396,6 +1396,14 @@ fn calistir_is_nesnesiyle(mut c: Command) -> std::io::Result<Calisan> {
     Ok(Calisan { child: c.spawn()? })
 }
 
+/// Program hic kurulu degilse ne yapilacagi soylenir.
+fn acilamadi(s: Saglayici, x: &std::io::Error) -> String {
+    if s == Saglayici::Claude && x.kind() == std::io::ErrorKind::NotFound {
+        return "Bu iş için Claude Code gerekiyor ama kurulu değil. claude.com/claude-code adresinden kur, terminalde bir kez `claude` yazıp giriş yap, sonra Ajan'ı kapatıp yeniden aç.".into();
+    }
+    format!("{} başlatılamadı: {x}", s.ad())
+}
+
 fn baslat(s: Saglayici, model_adi: &str, istem: &str) -> std::io::Result<Calisan> {
     surec_ac(komut(s, model_adi, istem), (s == Saglayici::Claude).then_some(istem))
 }
@@ -1476,6 +1484,14 @@ mod tests {
     use super::*;
 
     /// Sozun bitiminden ilk cumlenin seslendirilmesine kadar gecen sure; gercek Claude, ses cikmaz.
+    #[test]
+    fn claude_kurulu_degilse_yol_gosterilir() {
+        let yok = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(acilamadi(Saglayici::Claude, &yok).contains("claude.com/claude-code"));
+        assert!(acilamadi(Saglayici::Gemini, &yok).contains("başlatılamadı"));
+        assert!(acilamadi(Saglayici::Claude, &std::io::Error::from(std::io::ErrorKind::PermissionDenied)).contains("başlatılamadı"));
+    }
+
     #[test]
     #[ignore = "Claude çağırır"]
     fn canli_ilk_cumle_suresi() {
