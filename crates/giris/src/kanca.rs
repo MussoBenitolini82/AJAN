@@ -31,6 +31,8 @@ const HOLDABLE: [VIRTUAL_KEY; 10] = [
     VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2, VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN,
 ];
 const ESC: u8 = VK_ESCAPE.0 as u8;
+/// AltGr'yi gonderen Windows, onundan bu tarama koduyla uydurma bir sol Ctrl uretir; etiketimizi tasimaz.
+const UYDURMA_CTRL: u32 = 0x21D;
 
 /// Ajanin son Esc gonderimi: 32. bit "var", alt 32 bit GetTickCount. Klavye kancasi oluyken
 /// Esc yoklamasi kendi tusumuzu kullanicininkinden bununla ayirir.
@@ -295,7 +297,10 @@ impl State {
         }
         // Surucunun ayni etiketi tasiyan gercek girdisi bizim sayilmaz.
         let ours = injected && extra == EVENT_TAG;
-        if self.observe(e, ours) {
+        if let (true, false, Event::Move(x, y)) = (injected, ours, e) {
+            // Imleci ortalayan oyun ya da kaplama; uzaktan baglanan kullanicinin tiki ve tusu yine sayilir.
+            self.logic.imlec(x, y);
+        } else if self.observe(e, ours) {
             note_pause(e, injected, extra);
         }
         if ours || injected {
@@ -335,7 +340,12 @@ impl State {
     /// true: bu olay ajani duraklatti.
     fn observe(&mut self, e: Event, ours: bool) -> bool {
         let now = self.now();
-        match self.logic.observe(e, ours, self.active.load(Ordering::SeqCst), now) {
+        let active = self.active.load(Ordering::SeqCst);
+        if e == Event::Down(ESC) && !ours && (active || self.logic.is_paused()) {
+            // Duraklamadan once: bekleyen is, duraklamayi gorup kisa dokunus sanmasin.
+            self.token.esc_basildi();
+        }
+        match self.logic.observe(e, ours, active, now) {
             Decision::Stop => self.token.stop(),
             Decision::Pause => {
                 self.token.pause();
@@ -410,6 +420,9 @@ fn with_state(f: impl FnOnce(&mut State)) {
 unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+        if k.scanCode == UYDURMA_CTRL {
+            return CallNextHookEx(None, code, wp, lp);
+        }
         let vk = k.vkCode as u8;
         let e = if k.flags.contains(LLKHF_UP) { Event::Up(vk) } else { Event::Down(vk) };
         let injected = (k.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)).0 != 0;
@@ -423,7 +436,15 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
         let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
         if let Some(e) = mouse_event(wp.0 as u32, m) {
             let injected = m.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0;
-            with_state(|s| s.feed(e, m.dwExtraInfo, injected, m.time, (m.pt.x, m.pt.y)));
+            // Kanca, imlec oynamadan once cagrilir.
+            let mut once = POINT::default();
+            let once = (matches!(e, Event::Move(..)) && !injected && GetCursorPos(&mut once).is_ok()).then_some(once);
+            with_state(|s| {
+                if let Some(p) = once {
+                    s.logic.imlec(p.x, p.y);
+                }
+                s.feed(e, m.dwExtraInfo, injected, m.time, (m.pt.x, m.pt.y));
+            });
         }
     }
     CallNextHookEx(None, code, wp, lp)
@@ -644,6 +665,35 @@ mod tests {
             s.feed(e, 0, false, 0, (0, 0));
         }
         assert_eq!(s.token.check(), Err(Error::Stopped));
+    }
+
+    #[test]
+    fn baska_programin_imlec_cekmesi_duraklatmaz_tusu_duraklatir() {
+        let mut s = state(true);
+        for i in 0..50 {
+            s.feed(Event::Move(if i % 2 == 0 { 0 } else { 900 }, 400), 0, true, i, (0, 0));
+        }
+        assert!(s.token.check().is_ok());
+        s.feed(Event::Down(1), 0, true, 60, (0, 0));
+        assert_eq!(s.token.check(), Err(Error::Paused), "uzaktan baglanan kullanici");
+        let mut s = state(true);
+        s.feed(Event::Move(0, 0), 0, false, 1, (0, 0));
+        s.feed(Event::Move(900, 0), 0, false, 2, (0, 0));
+        assert_eq!(s.token.check(), Err(Error::Paused), "gercek fare yine duraklatir");
+    }
+
+    #[test]
+    fn esc_is_surerken_ya_da_duraklamisken_sayilir() {
+        let mut s = state(false);
+        s.feed(Event::Down(ESC), 0, false, 1, (0, 0));
+        assert_eq!(s.token.esc_sayisi(), 0, "bostaki Esc isle ilgili degil");
+        let mut s = state(true);
+        s.feed(Event::Down(ESC), EVENT_TAG, true, 1, (0, 0));
+        assert_eq!(s.token.esc_sayisi(), 0, "Ajan'in kendi Esc'si");
+        s.feed(Event::Down(0x41), 0, false, 2, (0, 0));
+        s.active.store(false, Ordering::SeqCst);
+        s.feed(Event::Down(ESC), 0, false, 3, (0, 0));
+        assert_eq!((s.token.esc_sayisi(), s.token.state()), (1, ortak::GuardState::Paused));
     }
 
     #[test]

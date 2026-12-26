@@ -146,6 +146,8 @@ fn plaka_coz(imler: &[&Im]) -> Option<Result<Govde, Vec<String>>> {
                         i += 1;
                         *d
                     }
+                    // "50 en 30 boy": sayi adin hemen onunde degilse hangi olcu oldugu belirsizdir.
+                    _ if i == 0 || !kalan.last().is_some_and(|k| std::ptr::eq(*k, imler[i - 1])) => return None,
                     _ => match kalan.pop() {
                         Some(Sayi(d)) => *d,
                         _ => return None,
@@ -224,11 +226,11 @@ fn ham_parcalar(tarif: &str) -> Vec<&str> {
     let mut sonuc = Vec::new();
     let mut bas = 0;
     for (i, ch) in tarif.char_indices() {
-        let ondalik_nokta = ch == '.'
+        let ondalik = matches!(ch, '.' | ',')
             && i > 0
             && bytes[i - 1].is_ascii_digit()
             && tarif.get(i + 1..).and_then(|s| s.as_bytes().first()).is_some_and(u8::is_ascii_digit);
-        if matches!(ch, ',' | ';') || (ch == '.' && !ondalik_nokta) {
+        if matches!(ch, ',' | ';' | '.') && !ondalik {
             sonuc.push(&tarif[bas..i]);
             bas = i + ch.len_utf8();
         }
@@ -255,7 +257,8 @@ pub(super) fn adet_yazili_mi(parca: &str) -> bool {
         .replace(" tane", "")
         .replace(" adet", "")
         .replace(" cap ", " cap");
-    [" 4 delik", " dort delik", " 1 delik", " bir delik"].iter().any(|k| f.contains(k))
+    // "bir" sayi okunmaz: "1 mm bir delik"te 1 captir.
+    [" 4 delik", " dort delik", " 1 delik"].iter().any(|k| f.contains(k))
 }
 
 /// Yalniz tamami anlasilan tarif cozulur; tek yabanci kelime bile None (model bakar).
@@ -311,7 +314,7 @@ pub(super) fn yerel(tarif: &str) -> Option<Result<Parca, Vec<String>>> {
             i += 1;
         }
         // "4 delik", "1 delik": sayi adettir, cap yazilmamis.
-        if delik && parca_adet_yazili && matches!((kose, merkez, &sayilar[..]), (true, false, [4.0]) | (false, true, [1.0])) {
+        if delik && parca_adet_yazili && matches!((kose, merkez, &sayilar[..]), (true, false, [4.0] | [1.0]) | (false, true, [4.0] | [1.0])) {
             eksik.push("delik çapı".into());
         }
         match (kose, delik, merkez, radyus, &sayilar[..]) {
@@ -429,7 +432,7 @@ fn sayilar(tarif: &str) -> Vec<f64> {
 }
 
 /// Her sayi gectigi kadar, bir kez.
-fn tek_tek(metin: &str) -> Vec<f64> {
+pub(super) fn tek_tek(metin: &str) -> Vec<f64> {
     let t = fold(metin);
     let rakam = t.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')));
     let rakam = rakam.filter_map(|p| p.trim_matches(['.', ',']).replace(',', ".").parse().ok());
@@ -505,7 +508,7 @@ pub(super) fn parcaya_cevir(tarif: &str, sor: &dyn Fn(&str) -> Result<String, St
     if let Some(y) = yapilamayan(tarif) {
         return Err(format!("Şunu henüz çizemiyorum: {y}."));
     }
-    let kor = fold(tarif).split(' ').any(|k| k == "kor");
+    let kor = fold(tarif).split(|c: char| !c.is_alphanumeric()).any(|k| k == "kor");
     let mut soru = istem(tarif);
     for deneme in 0..2 {
         match json_oku(&sor(&soru)?) {
@@ -555,6 +558,11 @@ mod testler {
         assert_eq!(p.kose_radyus, Some(5.0));
         let p = yerel("12,5 × 60 × 2.5 mm sac çiz").unwrap().unwrap();
         assert_eq!(p.govde, Govde::Plaka { en: 12.5, boy: 60.0, kalinlik: 2.5 });
+        // Sayi-ad sirasi karisiksa olcu kaydirilmaz, model bakar.
+        assert!(yerel("50 en 30 boy 10 kalınlık plaka").is_none());
+        // Ondalik virgul parca ayirmaz: "1 delik" yine adettir.
+        assert!(yerel("12,5x60x10 plaka, ortada 1 delik").unwrap().is_err());
+        assert_eq!(yerel("100x60x10 plaka, ortada 1 mm bir delik").unwrap().unwrap().delikler[0].cap, 1.0);
         let p = yerel("100x60x10 blok, ortada 20 mm delik").unwrap().unwrap();
         assert_eq!(p.delikler, [Delik { cap: 20.0, derinlik: boydan(), yer: Yer::Merkez }]);
     }

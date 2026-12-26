@@ -248,12 +248,13 @@ pub fn kaydet(yol: &Path, is: &Is, degistir: bool) -> Result<bool, String> {
 }
 
 pub fn sil(yol: &Path, ad: &str) -> Result<Is, String> {
-    let hedeflenen = bul(yol, ad)?;
+    // Kilitten once okunursa araya giren kaydin parola anahtarlari kasada kalir.
     let _k = kilitle(yol);
+    let silinen = bul(yol, ad)?;
     let mut v = hepsi(yol)?;
-    v.retain(|i| !ayni_ad(&i.ad, &hedeflenen.ad));
+    v.retain(|i| !ayni_ad(&i.ad, &silinen.ad));
     yaz(yol, &v)?;
-    Ok(hedeflenen)
+    Ok(silinen)
 }
 
 fn yaz(yol: &Path, v: &[Is]) -> Result<(), String> {

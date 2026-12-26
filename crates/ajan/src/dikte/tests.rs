@@ -84,12 +84,12 @@ fn konus(gruplar: &[&[usize]], d: &Denetim) -> Vec<f32> {
                 return hepsi;
             }
             let p = ses(*no);
-            (d.izle)(Anlik { sure, seviye: 0.8, parca: None });
-            (d.izle)(Anlik { sure, seviye: 0.05, parca: Some(&p) });
+            (d.izle)(Anlik { sure, seviye: 0.8, sessiz: Duration::ZERO, parca: None });
+            (d.izle)(Anlik { sure, seviye: 0.05, sessiz: Duration::ZERO, parca: Some(&p) });
             hepsi.extend(p);
         }
         for _ in 0..SESSIZ_TIK {
-            (d.izle)(Anlik { sure, seviye: 0.05, parca: None });
+            (d.izle)(Anlik { sure, seviye: 0.05, sessiz: Duration::ZERO, parca: None });
         }
     }
     hepsi
@@ -269,7 +269,7 @@ fn verilmeyen_kuyruk_ve_hata_oncesi_soz_yazilir() {
                 dinle: &|_, d| {
                     let mut p = konus(&[&[1]], d);
                     let iki = ses(2);
-                    (d.izle)(Anlik { sure: Duration::ZERO, seviye: 0.1, parca: Some(&iki) });
+                    (d.izle)(Anlik { sure: Duration::ZERO, seviye: 0.1, sessiz: Duration::ZERO, parca: Some(&iki) });
                     p.extend(iki);
                     p.extend(ses(3));
                     bitir.store(true, Ordering::SeqCst);
@@ -895,7 +895,7 @@ fn kuyruk(taban: f32, son: &[f32], t: &mut u32) -> Option<Vec<Vec<f32>>> {
     let mut parca = gurultu(HZ, 0.05, t);
     parca.extend(gurultu(HZ * 4 / 10, taban, t));
     let mut g = Grup::default();
-    g.anlik(&Anlik { sure: Duration::ZERO, seviye: 0.1, parca: Some(&parca) });
+    g.anlik(&Anlik { sure: Duration::ZERO, seviye: 0.1, sessiz: Duration::ZERO, parca: Some(&parca) });
     assert!(g.al().is_some());
     g.bitir(&[&parca[..], son].concat())
 }

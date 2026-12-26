@@ -67,10 +67,16 @@ pub struct Ayarlar {
     pub ses_kelimeleri: Vec<String>,
     /// Sesli komuttaki bozuk ad, ondeki pencerenin dugme ve menu adlariyla duzeltilsin mi.
     pub ekrana_gore: bool,
+    /// Surekli konusma acikken cevaplar sesli de okunsun mu.
+    pub sesli_cevap: bool,
     /// "ada": siyah dinamik ada; "cam": yari saydam ada; "cubuk": eski gorunum.
     pub gorunum: String,
     /// Ada bosta da kucuk hap olarak dursun mu.
     pub ada_hap: bool,
+    /// Ajan ekrana bakarken kenarlarda cam cerceve gorunsun mu.
+    pub cam_kenar: bool,
+    /// Ses bu kadar dakika kullanilmazsa konusma modeli bellekten birakilir; 0: hic birakilmaz.
+    pub ses_bosta_dk: u32,
     /// Konusma tanima ayari; "sesimi ayarla" kullanicinin kendi kayitlariyla secer.
     #[serde(default)]
     pub ses_ayari: crate::ses_ayar::SesAyari,
@@ -109,8 +115,11 @@ impl Default for Ayarlar {
             ilk_izin_soruldu: false,
             ses_kelimeleri: Vec::new(),
             ekrana_gore: false,
+            sesli_cevap: true,
             gorunum: "ada".into(),
             ada_hap: false,
+            cam_kenar: true,
+            ses_bosta_dk: 10,
             ses_ayari: Default::default(),
         }
     }
@@ -181,6 +190,7 @@ impl Ayarlar {
 
     /// Yalniz verilen alanlari yazar; oteki alanlar oldugu gibi kalir. Bozuk dosyanin ustune yazmaz.
     pub fn alanlari_kaydet(yol: &Path, alanlar: &[(&str, serde_json::Value)]) -> std::io::Result<()> {
+        let _k = crate::dosya::kilitle(yol);
         let mut obj = match std::fs::read_to_string(yol) {
             Ok(m) => match serde_json::from_str::<serde_json::Value>(m.trim_start_matches('\u{feff}')) {
                 Ok(serde_json::Value::Object(o)) => o,
@@ -235,6 +245,8 @@ mod tests {
         assert!(a.piper_kullan);
         assert!(a.ses_kelimeleri.is_empty());
         assert!(!a.ekrana_gore);
+        assert_eq!(a.ses_bosta_dk, 10);
+        assert_eq!(serde_json::from_str::<Ayarlar>(r#"{"ses_bosta_dk":0}"#).unwrap().ses_bosta_dk, 0);
     }
 
     #[test]
@@ -262,6 +274,23 @@ mod tests {
         assert!(Ayarlar::yol_sorunu(&yol).unwrap().contains("bozuk, satır 2"));
         let _ = std::fs::remove_file(&yol);
         let _ = std::fs::remove_file(yol.with_extension("json.bozuk"));
+    }
+
+    #[test]
+    fn es_zamanli_kaydeden_oteki_alani_ezmez() {
+        let yol = std::env::temp_dir().join(format!("ajan-ayar-kilit-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&yol);
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let yol = &yol;
+                s.spawn(move || Ayarlar::alanlari_kaydet(yol, &[(&format!("alan{i}"), i.into())]).unwrap());
+            }
+        });
+        for i in 0..8 {
+            assert_eq!(Ayarlar::ham_alan(&yol, &format!("alan{i}")), Some(i.into()));
+        }
+        let _ = std::fs::remove_file(&yol);
+        let _ = std::fs::remove_file(yol.with_extension("json.kilit"));
     }
 
     #[test]

@@ -421,7 +421,7 @@ impl Engine {
         }
         if let Some(neden) = neden {
             let ek = yine.map_or(String::new(), |y| format!("{y}. "));
-            let detail = format!("{}.\nNeden soruluyor: {ek}{}", anlat(&h), escape(&neden, 1000));
+            let detail = format!("{}.\nNeden soruluyor: {ek}{}", anlat(&h), crate::eylem::kisa_neden(&neden));
             let req = ConfirmRequest { title: "Onay gerekiyor".into(), detail, needs_click: true, siradan: siradan && yine.is_none() };
             self.ask(req, k.cancel)?;
             kes()?;

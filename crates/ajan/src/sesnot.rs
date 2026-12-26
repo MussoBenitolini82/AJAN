@@ -109,6 +109,10 @@ pub fn kaydet_sesli_not(
         None
     };
 
+    if iptal() {
+        return Err("Sesli not iptal edildi.".into());
+    }
+
     let zaman = simdi_zaman_damgasi();
     let girdi = markdown_girdisi_bicimle(&zaman, transkript, ozet.as_deref());
     let yedek = crate::veri_klasoru_yolu().map(|d| d.join("Ajan").join(YEDEK_DOSYA));

@@ -16,7 +16,9 @@ struct Inner {
     stop: StopToken,
     mode: Mutex<Mode>,
     status: Mutex<Status>,
+    duyuru: std::sync::OnceLock<Duyuru>,
 }
+type Duyuru = Box<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Ui(Arc<Inner>);
@@ -42,6 +44,7 @@ impl Ui {
             stop: parts.stop,
             mode: Mutex::new(cfg.mode),
             status: Mutex::new(Status::Ready),
+            duyuru: Default::default(),
         })))
     }
 
@@ -88,7 +91,17 @@ impl Ui {
         }
     }
 
+    pub fn duyuru_bagla(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.0.duyuru.set(Box::new(f));
+    }
+
+    pub fn set_izleme(&self, _on: bool, _pencere: Option<isize>) {}
+    pub fn ekrana_bak(&self, _yer: ortak::Rect, _goruntu: bool) {}
+
     pub fn notify(&self, text: &str) {
+        if let Some(d) = self.0.duyuru.get() {
+            d(text);
+        }
         println!("{text}");
         #[cfg(target_os = "macos")]
         {

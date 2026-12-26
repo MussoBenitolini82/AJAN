@@ -32,6 +32,10 @@ pub enum Decision {
 }
 
 const ESC: u8 = 0x1B;
+/// Konusma tusu.
+const SAG_CTRL: u8 = 0xA3;
+/// Konusma tusu birakilinca baska dokunus yoksa bu kadar beklenir.
+const KONUSMA_BOS_MS: u64 = 250;
 /// Son Esc olayindan sonra bu kadar gecince "basili" bilgisi bayattir: birakma olayi
 /// guvenli masaustunde kaybolmus olabilir. En uzun otomatik yineleme gecikmesi 1 sn.
 const ESC_HELD_MS: u64 = 1100;
@@ -76,6 +80,20 @@ impl GuardLogic {
         }
     }
 
+    /// Fiziksel hareketten hemen onceki imlec. Oyunlar imleci olay uretmeden ortaya cekebilir;
+    /// aradaki sicrama kullanicinin sayilmasin.
+    pub(crate) fn imlec(&mut self, x: i32, y: i32) {
+        self.pos = Some((x, y));
+    }
+
+    fn dokundu(&mut self, e: Event, now: u64) {
+        let bas = match e {
+            Event::Down(SAG_CTRL) | Event::Up(SAG_CTRL) => now.saturating_sub(self.cfg.idle_ms.saturating_sub(KONUSMA_BOS_MS)),
+            _ => now,
+        };
+        self.last_user = self.last_user.max(bas);
+    }
+
     /// `ours`: olay EVENT_TAG tasiyor. `active`: ajan su an gercek girdi kullaniyor.
     pub fn observe(&mut self, e: Event, ours: bool, active: bool, now: u64) -> Decision {
         if ours {
@@ -101,7 +119,7 @@ impl GuardLogic {
                     self.esc_held = false;
                 }
                 // Birakma tek basina duraklatmaz, ama bosta kalma suresini yeniden baslatir.
-                self.last_user = now;
+                self.dokundu(e, now);
                 return Decision::Nothing;
             }
             Event::Scroll => {}
@@ -122,7 +140,7 @@ impl GuardLogic {
                 }
             }
         }
-        self.last_user = now;
+        self.dokundu(e, now);
         if !active {
             return Decision::Nothing;
         }
@@ -271,6 +289,39 @@ mod tests {
         s.observe(Move(0, 0), false, true, 900);
         assert_eq!(s.observe(Down(1), false, true, 1000), Pause);
         assert_eq!(s.observe(Move(60, 0), false, true, 1100), Pause);
+    }
+
+    #[test]
+    fn konusma_tusu_birakilinca_kisa_beklenir() {
+        let mut s = g();
+        assert_eq!(s.observe(Down(SAG_CTRL), false, true, 5000), Pause, "Ctrl basiliyken yazilan harf kisayol olur");
+        assert!(!s.tick(9000, |vk| vk == SAG_CTRL), "basili tutulurken surmez");
+        s.observe(Up(SAG_CTRL), false, false, 9000);
+        assert!(!s.tick(9200, |_| false) && s.tick(9250, |_| false));
+        // Baska dokunusun suresini kisaltmaz.
+        s.observe(Down(A), false, true, 20_000);
+        s.observe(Up(A), false, false, 20_010);
+        s.observe(Down(SAG_CTRL), false, false, 20_020);
+        s.observe(Up(SAG_CTRL), false, false, 20_100);
+        assert!(!s.tick(21_200, |_| false) && s.tick(21_210, |_| false));
+    }
+
+    #[test]
+    fn imleci_ortaya_ceken_oyunda_kucuk_titresim_sayilmaz() {
+        let mut s = g();
+        s.observe(Move(900, 500), true, true, 0);
+        s.imlec(400, 300); // oyun cekti, olay gelmedi
+        assert_eq!(s.observe(Move(403, 300), false, true, 10), Nothing);
+        // Oyun her seferinde geri ceker; gercek itis yine toplanir.
+        let mut got = Nothing;
+        for i in 0..20 {
+            s.imlec(400, 300);
+            got = s.observe(Move(406, 300), false, true, 20 + i * 8);
+            if got == Pause {
+                break;
+            }
+        }
+        assert_eq!(got, Pause);
     }
 
     #[test]

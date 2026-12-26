@@ -1,4 +1,4 @@
-//! Modelin basardigi isi hatirlar: ayni soz yeniden gelince adimlar modele sorulmadan yinelenir.
+//! Modelin basardigi isi hatirlar: ayni ya da ayni anlama gelen soz yeniden gelince adimlar modele sorulmadan yinelenir.
 //!
 //! Yalniz hedefi adiyla bulunan, onay istemeyen ve sonucu ekranda gorulen isler saklanir. Ekrandaki yazilar
 //! dosyaya ozet olarak yazilir. Bir hedef bulunmazsa ya da sonuc tutmazsa is modele doner.
@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+mod benzer;
 
 const EN_COK: usize = 200;
 const EN_COK_ADIM: usize = 12;
@@ -82,6 +84,18 @@ fn anahtar(istek: &str) -> String {
     sozcukler(istek).join(" ")
 }
 
+/// "açar mısın?" soru degil ricadir.
+fn ricadan(istek: &str) -> &str {
+    let s = istek.trim_end();
+    s.strip_suffix('?').filter(|k| benzer::rica_mi(&sozcukler(k))).unwrap_or(istek)
+}
+/// "şu haber sayfasını aç": ad acikca soylenmisse "şu" dolgudur. "su faturası" ve "şu sayfayı aç" oldugu gibi kalir.
+fn susuz(istek: &str) -> String {
+    let v: Vec<&str> = istek.split_whitespace().collect();
+    let dolgu = |i: usize| matches!(v[i], "şu" | "Şu" | "ŞU") && v.len() > i + 3 && !["an", "anda", "anki", "andaki"].contains(&fold(v[i + 1]).as_str());
+    (0..v.len()).filter(|&i| !dolgu(i)).map(|i| v[i]).collect::<Vec<_>>().join(" ")
+}
+
 /// Ayni soz her zaman ayni isi mi ister? "bunu aç", "yarını göster" ve "ne yazıyor" istemez.
 fn uygun_istek(istek: &str) -> bool {
     const TAM: &[&str] = &[
@@ -89,11 +103,11 @@ fn uygun_istek(istek: &str) -> bool {
         "alt", "ustteki", "alttaki", "yeni", "eski", "diger", "oteki", "ayni", "yine", "tekrar", "gene", "dun", "dunku", "az", "once", "deminki", "rastgele",
         "ne", "neler", "kac", "nedir", "neden", "niye", "nasil", "kim", "hangi", "hangisi", "nerede", "var", "yok", "mi", "mu", "evet", "hayir", "oku", "say", "yaz", "yazar",
         "yazsana", "yazip", "not", "ode", "sms", "dm", "devam", "bak", "secili", "sol", "sag", "orta", "solda", "sagda", "ortada", "altta", "ustte", "soldan", "sagdan", "alttan", "ustten",
-        "mac", "maci", "macini", "sali", "cuma", "pazar", "gelecek", "gecen",
+        "mac", "maci", "macini", "sali", "cuma", "pazar", "gelecek", "gecen", "baska", "baskasi", "baskasini", "farkli", "obur", "oburu", "oburunu", "gunun", "haftanin",
     ];
     const KOK: &[&str] = &[
         "asagi", "yukari", "soldaki", "sagdaki", "ortadaki", "bastaki", "sondaki", "yandaki", "aradaki", "siradaki", "bura", "sura", "orada", "oraya", "orayi", "bunlar", "sunlar", "onlar",
-        "ayni", "devam", "kaldig", "izledig", "dinledig", "baktig", "actig", "canli", "populer", "aksam", "sabah", "ogle", "gece", "pazartesi", "carsamba", "persembe", "cumartesi",
+        "ayni", "devam", "kaldig", "izledig", "dinledig", "izlemedig", "dinlemedig", "okumadig", "onumuzdeki", "baktig", "actig", "canli", "populer", "aksam", "sabah", "ogle", "gece", "pazartesi", "carsamba", "persembe", "cumartesi",
         "bugun", "yarin", "simdi", "sonraki", "onceki", "guncel", "haftaki", "aydaki", "ikinci", "ucuncu", "birinci", "ozetle", "anlat", "soyle", "listele", "acikla", "karsilastir", "hesapla", "cevir", "mesaj",
         "gonder", "sil", "satin", "siparis", "odeme", "sifre", "parola", "onayla", "mail", "eposta", "posta", "giris", "kaydol", "uye", "paylas", "begen", "yorum", "abone",
         "ekle", "kaldir", "kapat", "ilet", "cevapla", "yanitla", "indir", "yukle", "kur", "banka", "transfer", "havale", "cikis", "degistir", "iptal", "yapistir",
@@ -106,6 +120,8 @@ fn uygun_istek(istek: &str) -> bool {
         // "4. videoyu", "beşinci sonucu": sira degisir.
         && !v.iter().any(|w| w.contains(|c: char| c.is_ascii_digit()) || w.contains("inci") || w.contains("uncu"))
         && !istek.contains(['?', '\n', '"', '“'])
+        // Anahtara yalniz harfler girer: "C++ dersi" ile "C dersi", emojileri ayri iki liste karismasin.
+        && fold(istek).chars().all(|c| c.is_alphanumeric() || c.is_whitespace() || ".,!:;…'’‘()/-–".contains(c))
         && !istek.trim_start().starts_with('/')
         && !crate::gecmis::gizli_mi(istek)
         && !v.iter().enumerate().any(|(i, w)| (TAM.contains(&w.as_str()) && !acan(i)) || KOK.iter().any(|k| w.starts_with(k)))
@@ -126,6 +142,7 @@ fn hedef(l: &[Element], no: u32) -> Option<Hedef> {
 
 /// Motorun kaydini yinelenebilir adimlara cevirir; tek bir adim bile uymazsa is saklanmaz.
 fn cevir(istek: &str, iz: &GorevIzi) -> Option<Is> {
+    let istek = ricadan(istek);
     if !uygun_istek(istek) || crate::gecmis::gizli_mi(&iz.bitince) || iz.partiler.iter().map(|p| p.actions.len()).sum::<usize>() > EN_COK_ADIM {
         return None;
     }
@@ -245,13 +262,18 @@ fn taze(istek: String) {
     *SON_IS.lock().unwrap_or_else(|e| e.into_inner()) = Some((istek, Instant::now()));
 }
 
-/// Bu sozle kayitli isler; baslangic penceresine gore birden cok olabilir.
+/// Bu sozle ya da ayni anlama gelen tek bir sozle kayitli isler; baslangic penceresine gore birden cok olabilir.
 pub fn bul(istek: &str) -> Vec<Is> {
-    if !uygun_istek(istek) {
-        return vec![];
-    }
-    let a = anahtar(istek);
-    yol().map_or(vec![], |y| oku(&y)).into_iter().filter(|x| x.istek == a).collect()
+    aranan(istek).map_or(vec![], |a| sec(&a, yol().map_or(vec![], |y| oku(&y))))
+}
+fn aranan(istek: &str) -> Option<String> {
+    let s = susuz(ricadan(istek));
+    uygun_istek(&s).then(|| anahtar(&s))
+}
+fn sec(a: &str, mut v: Vec<Is>) -> Vec<Is> {
+    let k = if v.iter().any(|x| x.istek == a) { Some(a.to_string()) } else { benzer::tek(a, v.iter().map(|x| x.istek.as_str())).map(String::from) };
+    v.retain(|x| Some(&x.istek) == k.as_ref());
+    v
 }
 
 /// "Yaptığın işleri unut" hepsini siler; "yanlış yaptın" son hatirlanani siler ve sozu isleme birakir.
@@ -318,7 +340,7 @@ fn tuttu(is: &Is, once: &Observation, o: &Observation) -> bool {
         Some(b) => o.window.as_ref().is_some_and(|w| baslik_ozeti(w) == b),
         None => {
             let var = is.yeni.iter().filter(|y| o.elements.iter().any(|x| ozet(&x.name) == **y)).count();
-            var * 2 >= is.yeni.len()
+            var > 0 && var * 2 >= is.yeni.len()
         }
     };
     on_exe(o) == is.exe && gorundu && !motor::sorun_belirdi(&once.elements, once.window.as_ref(), &o.elements, o.window.as_ref())
@@ -373,7 +395,7 @@ fn yap(e: &Engine, stop: &StopToken, adaylar: &[Is], c: &Cancel, dokundu: &mut b
         let Some(simdi) = bekle(o, ARA_BEKLE, &|o| hazirla(p, o).is_some())? else { return Ok(Son::Modele) };
         let Some(eylemler) = hazirla(p, &simdi) else { return Ok(Son::Modele) };
         let r = crate::mesaj::eyle(e, Some(simdi.id), eylemler.clone(), c);
-        let hic = matches!(r, Err(Error::Stale(_) | Error::NotFound(_) | Error::Paused | Error::Stopped)) && eylemler.len() == 1;
+        let hic = matches!(r, Err(Error::Stale(_) | Error::NotFound(_) | Error::Paused | Error::Stopped | Error::Denied | Error::Blocked(_))) && eylemler.len() == 1;
         *dokundu |= !hic;
         o = match r {
             Ok(Some(o)) => o,
@@ -396,3 +418,6 @@ fn yap(e: &Engine, stop: &StopToken, adaylar: &[Is], c: &Cancel, dokundu: &mut b
 #[cfg(test)]
 #[path = "hatirla/testler.rs"]
 mod testler;
+#[cfg(test)]
+#[path = "hatirla/benzer_testler.rs"]
+mod benzer_testler;

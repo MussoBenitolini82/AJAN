@@ -29,6 +29,7 @@ pub enum Ekran {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Karar {
+    /// `?` ile bitmiyorsa soru degil, hazir cevaptir; cagiran cevap beklemez.
     Sor(&'static str),
     Model { seviye: Seviye, ekran: Ekran, neden: &'static str },
 }
@@ -45,6 +46,13 @@ const KOLAY_FIIL: &[&str] = &[
     "ac", "kapat", "kapa", "tikla", "bas", "sec", "kaydir", "git", "gid", "oynat", "durdur", "baslat", "buyut", "kucult",
     "goster", "gec", "don", "ara", "yaz", "cal", "isaretle", "yenile", "duraklat", "atla", "sustur", "gir", "gonder",
     "yolla", "kopyala", "yapistir", "kaydet",
+];
+/// Yalniz "bununla ne yapayim?" sorusunu onler: fiil bellidir, zorlugunu sozcuk sayisi ve `AGIR` belirler.
+const DIGER_FIIL: &[&str] = &[
+    "oyna", "kis", "artir", "arttir", "azalt", "yukselt", "dusur", "indir", "uyut", "uyandir", "kilitle", "temizle", "bosalt", "guncelle",
+    "tara", "kirp", "dondur", "ciz", "boya", "dinle", "izle", "calistir", "sar", "yazdir", "bagla", "birlestir", "bol", "ayir", "onayla",
+    "reddet", "dene", "ogren", "ogret", "hatirla", "hatirlat", "tekrarla", "kes", "say", "yakinlastir",
+    "uzaklastir", "cik", "begen", "hizlandir", "yavaslat", "acilsin", "kapansin", "calsin", "dursun", "formatla", "sifirla", "sonlandir",
 ];
 /// Hep guclu modele giden fiiller. "at" ve "bul" icin `yeri_belli`ye de bakilir.
 const ZOR_FIIL: &[&str] = &[
@@ -66,14 +74,14 @@ const NESNE_ISTER: &[&str] = &[
 ];
 const EK: &[&str] = &[
     "", "in", "iniz", "un", "sana", "sene", "ar", "er", "ir", "ur", "r", "iver", "uver", "iversene", "uversene", "yiver", "abilir", "ebilir", "yabilir",
-    "yebilir", "yin", "ip", "up", "yip", "yup",
+    "yebilir", "alim", "elim", "yalim", "yelim", "san", "sen", "yin", "ip", "up", "yip", "yup",
 ];
 const DOLGU: &[&str] = &[
     "bana", "benim", "icin", "lutfen", "hadi", "haydi", "bi", "bir", "su", "bu", "o", "sunu", "bunu", "onu", "sunlari", "bunlari",
     "onlari", "sey", "seyi", "seyler", "seyleri", "misin", "musun", "misiniz", "musunuz", "mi", "mu", "ya", "da", "de", "artik",
     "hemen", "simdi", "iste", "oradaki", "buradaki", "surdaki", "ordaki", "burdaki", "oraya", "buraya", "suraya", "sana", "ben",
     "sen", "tamam", "e", "abi", "kanka", "ajan", "orayi", "burayi", "surayi", "ondan", "bundan", "sundan", "ona", "buna", "suna",
-    "isi", "islemi", "olani", "digerini", "oburunu", "ayni", "aynisini", "gibi", "oyle", "boyle", "soyle", "biraz", "zahmet", "zahmetse", "olmazsa", "rica", "etsem", "sadece", "musaitsen",
+    "isi", "islemi", "olani", "digerini", "oburunu", "ayni", "aynisini", "gibi", "oyle", "boyle", "soyle", "biraz", "zahmet", "zahmetse", "olmazsa", "rica", "etsem", "bakalim", "sadece", "musaitsen",
 ];
 /// Fiile benzeyen adlar.
 const AD: &[&str] = &["ayarlar", "yazar", "doner", "basin", "kurun", "alir"];
@@ -88,7 +96,7 @@ const ANI: &[&str] = &[
     "baktigimiz", "baktigim", "dedigim", "soyledigim", "bahsettigim", "malum", "bildigin",
 ];
 /// Dugme adi ya da mesajin parcasi bile olsa dikkat ister: "500 lira para gonder".
-const RISK: &[&str] = &["onay", "satin", "siparis", "sepet", "odeme", "havale", "para", "iban", "sifre", "abone"];
+const RISK: &[&str] = &["onay", "satin", "siparis", "sepet", "odeme", "havale", "para", "iban", "sifre", "abone", "lira", "tl", "dolar", "euro", "kredi", "cvv"];
 const YON: &[&str] = &["ust", "alt", "yukari", "asagi", "son", "bas", "sag", "sol"];
 const ISARET: &[&str] = &["bunu", "sunu", "onu", "bu", "su", "bunlari", "sunlari", "buradaki", "burdaki", "oradaki", "ordaki"];
 /// Kosul ya da "hepsini tek tek": bakip karar vermek gerekir.
@@ -110,7 +118,15 @@ const YER: &[&str] = &[
 ];
 const SORU: &[&str] = &[
     "ne", "nedir", "neden", "niye", "nasil", "kim", "kimdir", "kac", "hangi", "hangisi", "nerede", "nerde", "neresi", "kacta",
-    "zaman", "demek", "var", "oldu", "ni",
+    "zaman", "demek", "var", "oldu", "ni", "neler", "neyi", "neyin", "neye", "nereye", "nereden", "nerden", "nereyi", "kimin", "kimi", "kimsin",
+    "kaci", "kaca", "kacinci", "naber", "anlamadim",
+];
+/// Tek basina hicbir sey istemeyen, cogu kez yanlis duyulmus sesler (yinelenen harfleri teklenmis).
+const BOS_SOZ: &[&str] = &["ne", "ha", "hi", "h", "hm", "e", "a", "o", "ah", "oh", "of", "ay", "hah", "efendim", "ajan", "hey", "alo"];
+/// Olumsuzu "yapma" demek olan fiiller; "arama", "alma" gibi ad da olanlar yoktur.
+const YAPMA: &[&str] = &[
+    "ac", "kapat", "kapa", "durdur", "baslat", "sil", "gonder", "yolla", "yaz", "kis", "kilitle", "kaydet", "yenile", "tikla", "bas", "uyut",
+    "oynat", "oyna", "yap", "git", "indir", "kaldir", "degistir", "tasi", "paylas", "buyut", "kucult", "dokun", "elle", "bitir", "birak",
 ];
 const GORSEL: &[&str] = &[
     "resim", "resmi", "resimde", "resimdeki", "foto", "fotograf", "fotografi", "fotografta", "fotograftaki", "gorsel", "gorseli", "gorselde",
@@ -133,6 +149,66 @@ fn baglac_eki(t: &str) -> bool {
                 .contains(&ek)
         })
     })
+}
+const BOS_CEVAP: &str = "Buradayım. Ne yapacağımı söyle, yapayım.";
+
+/// "Ne?", "Hı?": istek de cevap da degildir.
+pub fn bos_soz(metin: &str) -> bool {
+    karar_ver(metin) == Karar::Sor(BOS_CEVAP)
+}
+
+/// Cevabi hep ayni olan soz: anlamsiz ses, selam ya da yalniz "X'i kapatma". Modele gitmez, cevabi soru degildir.
+fn sabit_cevap(t: &[&str], anlamli: &[&str], fiiller: usize, kime: bool) -> Option<&'static str> {
+    let tekli = |w: &str| {
+        let mut o = String::new();
+        w.chars().for_each(|c| if !o.ends_with(c) { o.push(c) });
+        o
+    };
+    if (1..=3).contains(&t.len()) && t.iter().all(|w| BOS_SOZ.contains(&tekli(w).as_str())) {
+        // Yalin "o" ve "e" bir seyi gosteriyor olabilir.
+        if !matches!(t, ["o" | "e" | "a"]) {
+            return Some(BOS_CEVAP);
+        }
+    }
+    // Sessizlikte ses taniminin uydurdugu video kapanislari.
+    let cumle = t.join(" ");
+    if t.len() <= 7 && ["altyazi m k", "altyazi mk", "abone olmayi unutma", "izlediginiz icin tesekkur"].iter().any(|u| cumle.starts_with(u)) {
+        return Some(BOS_CEVAP);
+    }
+    let selam: Vec<&str> = t.iter().copied().filter(|w| !matches!(*w, "ajan" | "kanka" | "abi" | "cok" | "ya" | "sana" | "hey")).collect();
+    match selam[..] {
+        ["merhaba" | "merhabalar" | "selam" | "selamlar"] => return Some("Merhaba, seni dinliyorum."),
+        ["gunaydin"] => return Some("Günaydın, seni dinliyorum."),
+        ["iyi", "aksamlar" | "gunler"] => return Some("Sana da. Seni dinliyorum."),
+        ["iyi", "geceler"] => return Some("İyi geceler."),
+        ["tesekkurler" | "sagol" | "sagolasin" | "eyvallah"] | ["tesekkur", "ederim" | "ettim"] | ["sag", "ol" | "olasin"] => return Some("Rica ederim."),
+        ["supersin" | "harikasin" | "aferin" | "bravo"] => return Some("Teşekkür ederim."),
+        _ => {}
+    }
+    let anlamli = anlamli.strip_suffix(&["sakin"]).unwrap_or(anlamli);
+    let (son, bas) = anlamli.split_last()?;
+    // "youtube'u açmak istemiyorum"
+    if *son == "istemiyorum" && bas.last().is_some_and(|w| ["mak", "mek", "mani", "meni"].iter().any(|e| w.ends_with(e))) {
+        return Some("Tamam, yapmıyorum.");
+    }
+    let olumsuz = ["ma", "me", "mayin", "meyin", "masana", "mesene", "mayiver", "meyiver"]
+        .iter()
+        .any(|e| son.strip_suffix(e).is_some_and(|k| YAPMA.contains(&k)));
+    // Nesnesi belli olmayan "dosya silme" bir isin adi da olabilir.
+    let nesne = kime || bas.iter().any(|w| w.len() > 2 && w.ends_with(['i', 'u'])) || t.iter().any(|w| matches!(*w, "sakin" | "hicbir")) || bas.is_empty();
+    // Zamani soylenmis ya da beklenen bir is varsa "yapmıyorum" demek yaniltir; onu iptal etmek ayri istir.
+    let zamanli = t.iter().any(|w| {
+        w.starts_with(|c: char| c.is_ascii_digit())
+            || ["ince", "inca", "unca", "unce"].iter().any(|e| w.ends_with(e))
+            || matches!(*w, "yarin" | "bugun" | "aksam" | "sabah" | "gece")
+    });
+    if zamanli {
+        return None;
+    }
+    if olumsuz && fiiller == 0 && t.iter().any(|w| w.starts_with("bilgisayar")) {
+        return Some("Şu an yapmıyorum. Kurulmuş bir bekleme ya da zamanlanmış iş varsa /bekle iptal veya /zamanla ile kaldırabilirsin.");
+    }
+    (olumsuz && nesne && fiiller == 0 && bas.len() <= 5 && !var(t, &["ama", "fakat", "ve", "sonra", "yerine", "her"])).then_some("Tamam, yapmıyorum.")
 }
 fn var(t: &[&str], l: &[&str]) -> bool {
     t.iter().any(|x| l.contains(x))
@@ -169,6 +245,11 @@ fn sade(w: &str) -> String {
 /// "Ahmet'e", "Defteri'ne"
 fn ekli(w: &str) -> bool {
     w.replace('’', "'").split_once('\'').is_some_and(|(_, e)| matches!(fold(e).as_str(), "e" | "a" | "ye" | "ya" | "ne" | "na"))
+}
+
+/// "Chrome'u", "Spotify'ı"
+fn belirtme(w: &str) -> bool {
+    w.replace('’', "'").split_once('\'').is_some_and(|(_, e)| matches!(fold(e).as_str(), "i" | "u" | "yi" | "yu" | "ni" | "nu"))
 }
 
 /// Metni aynen verilmis istekte metnin yerine tek sozcuk koyar: "şunu yaz: ...", "yaz ki ...", "... diye yaz".
@@ -230,15 +311,31 @@ pub fn karar_ver(metin: &str) -> Karar {
             !at && *x != "'"
         })
         .collect();
-    // "yazar mısın" -> "yaz"
-    let mut t = t;
+    // "yazar mısın" -> "yaz", "kapatabilir misin" -> "kapat"
+    let mut t: Vec<&str> = t
+        .into_iter()
+        // "açarmısın" bitisik de yazilir.
+        .flat_map(|x| match ["misin", "musun", "misiniz", "musunuz"].iter().find_map(|e| x.strip_suffix(e)).filter(|k| k.ends_with('r')) {
+            Some(k) => vec![k, "misin"],
+            None => vec![x],
+        })
+        .collect();
     for i in 1..t.len() {
         if t[i].starts_with("misin") || t[i].starts_with("musun") {
             let w = t[i - 1];
-            t[i - 1] = ["ar", "er", "ir", "ur", "r"].iter().find_map(|e| w.strip_suffix(e)).filter(|k| k.len() > 1).unwrap_or(w);
+            let kok = || ["yabilir", "yebilir", "abilir", "ebilir", "ar", "er", "ir", "ur", "r"].iter().filter_map(|e| w.strip_suffix(e)).filter(|k| k.len() > 1);
+            // "oynar": "oyn" degil "oyna".
+            let bilinen = |k: &&str| [KOLAY_FIIL, ZOR_FIIL, DIGER_FIIL].iter().any(|l| l.contains(k));
+            t[i - 1] = kok().find(bilinen).or_else(|| kok().next()).unwrap_or(w);
         }
     }
-    let anlamli: Vec<&str> = t.iter().copied().filter(|x| !DOLGU.contains(x)).collect();
+    // "Tamam'a bas": dugmenin adi dolgu degildir.
+    let dugme = |i: usize| t[i] == "tamam" && t.get(i + 1).is_some_and(|x| matches!(*x, "bas" | "tikla"));
+    let mut anlamli: Vec<&str> = t.iter().enumerate().filter(|(i, x)| !DOLGU.contains(x) || dugme(*i)).map(|(_, x)| *x).collect();
+    // Sondaki "soyle" "şöyle" degil, fiildir.
+    if !anlamli.is_empty() && t.last() == Some(&"soyle") {
+        anlamli.push("soyle");
+    }
     // Dugme adi olan sozcuk eylem sayilmaz.
     let eylem: Vec<&str> = anlamli
         .iter()
@@ -247,9 +344,15 @@ pub fn karar_ver(metin: &str) -> Karar {
         .map(|(_, x)| *x)
         .collect();
     let soru = disari.trim_end().ends_with('?') && !t.iter().any(|x| x.starts_with("misin") || x.starts_with("musun"))
-        || var(&t, SORU);
+        || var(&t, SORU)
+        || t.len() > 1 && t.last().is_some_and(|x| matches!(*x, "mi" | "mu" | "midir" | "mudur" | "miydi" | "muydu"));
     let fiiller = eylem.iter().filter(|x| fiil(x, KOLAY_FIIL) || fiil(x, ZOR_FIIL)).count();
 
+    if !yazdirilan {
+        if let Some(c) = sabit_cevap(&t, &anlamli, fiiller, ham.iter().any(|w| ekli(w) || belirtme(w))) {
+            return Karar::Sor(c);
+        }
+    }
     if anlamli.is_empty() {
         return Karar::Sor("Ne yapmamı istediğini biraz açar mısın?");
     }
@@ -261,7 +364,9 @@ pub fn karar_ver(metin: &str) -> Karar {
         if fiiller > 0 && (var(&t, ANI) || bir_yere) {
             return Karar::Sor("Hangisini kastettiğini söyler misin?");
         }
-        if fiiller == 0 && anlamli.len() <= 2 && !anlamli.iter().any(|x| baglac_eki(x)) {
+        // "tetrisi oyna"
+        let taninan = eylem.iter().any(|x| fiil(x, DIGER_FIIL));
+        if fiiller == 0 && anlamli.len() <= 2 && !(taninan && anlamli.len() > 1) && !anlamli.iter().any(|x| baglac_eki(x)) {
             return Karar::Sor("Bununla ne yapmamı istersin?");
         }
     }
@@ -290,7 +395,8 @@ pub fn karar_ver(metin: &str) -> Karar {
     if eylem.iter().any(|x| fiil(x, ZOR_FIIL) && !fiil(x, KOLAY_FIIL) && !yeri_belli(x)) {
         return zor("dikkat isteyen iş");
     }
-    if t.iter().chain(&icerik).any(|x| RISK.iter().any(|r| x.starts_with(r))) || var(&t, &["sil", "ode"]) {
+    let kart = t.windows(2).any(|w| w[0] == "kart" && w[1].starts_with("numara"));
+    if kart || t.iter().chain(&icerik).any(|x| RISK.iter().any(|r| x.starts_with(r))) || var(&t, &["sil", "ode"]) {
         return zor("riskli iş");
     }
     // Sekme ve pencerede "hepsi" tek kisayoldur.

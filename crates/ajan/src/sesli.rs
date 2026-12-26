@@ -1,9 +1,10 @@
 //! Mikrofon dugmesi: dinler, yaziya cevirir ve yazilmis istek gibi cubuga verir.
-//! Ajan sesli konusmaz; kullaniciyla yalniz yazili olarak iletisim kurar. Ses kaydi diske yazilmaz.
+//! Ajan yalniz surekli konusmada sesli cevap verir (`agiz`). Ses kaydi diske yazilmaz.
 use arayuz::Ui;
 use guvenlik::fold;
 use ortak::{GuardState, StopToken};
 use ses::kayit::{dinle_denetimli, Anlik, Ayar, Denetim};
+use ses::konus::Soylenen;
 use ses::yazi::{Cevrilen, Yazici};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -170,11 +171,16 @@ fn uyandirma_sonrasi<'a>(metin: &'a str, uyandirma: Option<&str>) -> Option<&'a 
             i += ch.len_utf8();
         }
     }
-    let uy_parcalari: Vec<&str> = uy.split_whitespace().collect();
+    let uy_parcalari: Vec<&str> = uy.split(|c: char| !c.is_alphanumeric()).filter(|p| !p.is_empty()).collect();
+    if uy_parcalari.is_empty() {
+        return Some(metin.trim());
+    }
     if parcalar.len() < uy_parcalari.len() {
         return None;
     }
-    let baslangic = if matches!(parcalar[0].2.as_str(), "hey" | "alo" | "merhaba") { 1 } else { 0 };
+    // Sozcugun kendisi "hey ajan" olabilir.
+    let selam = matches!(parcalar[0].2.as_str(), "hey" | "alo" | "merhaba") && uy_parcalari[0] != parcalar[0].2;
+    let baslangic = usize::from(selam);
     if parcalar.len() < baslangic + uy_parcalari.len() {
         return None;
     }
@@ -207,6 +213,48 @@ fn yanki_mi(duyulan: &str, soylenen: &str) -> bool {
     !d.is_empty() && ortak * 10 >= d.len() * 6
 }
 
+/// Kulaklik sanilan hoparlor: duyulan soz okunanin icinde ayni sirayla geciyor.
+fn kesin_yanki(duyulan: &str, soylenen: &str) -> bool {
+    let sozcukler = |s: &str| -> Vec<String> {
+        fold(s).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+    };
+    let (d, s) = (sozcukler(duyulan), sozcukler(soylenen));
+    let ardisik = (0..d.len())
+        .flat_map(|i| (0..s.len()).map(move |j| (i, j)))
+        .map(|(i, j)| d[i..].iter().zip(&s[j..]).take_while(|(a, b)| a == b).count())
+        .max()
+        .unwrap_or(0);
+    ardisik >= 3 && ardisik * 10 >= d.len() * 6
+}
+
+/// Is surerken hoparlorden gelen sozle karisan "dur". Okunan metinde gecen sozcuk sayilmaz.
+fn karisik_dur(m: &str, yanki: &str) -> bool {
+    let y = fold(yanki);
+    let y: Vec<&str> = y.split(|c: char| !c.is_alphanumeric()).collect();
+    fold(m).split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "dur" | "durdur" | "iptal" | "stop") && !y.contains(&w))
+}
+
+/// Ajan konusurken soylenen soz yalniz sesini mi kesiyor? `siki`: is de suruyor, "dur" isi durdurur.
+/// `yanki`: hoparlorden gelip kayda karisan metin; "dur" onun icinde gecmiyorsa kullanicinindir.
+fn susturur_mu(m: &str, uy: Option<&str>, siki: bool, yanki: Option<&str>) -> bool {
+    const SUS: &[&str] = &["sus", "sessiz ol", "yeter", "tamam yeter", "tamam sus"];
+    let y = yanki.map(fold);
+    let yankida = |w: &str| y.as_deref().is_some_and(|y| y.split(|c: char| !c.is_alphanumeric()).any(|x| x == w));
+    let s = sade(uyandirma_sonrasi(m, Some(AJAN)).or_else(|| uyandirma_sonrasi(m, uy)).unwrap_or(m));
+    if SUS.contains(&s.as_str()) {
+        // "Tamam" okunan metinde gecse de "sus" kullanicinindir.
+        return !s.split(' ').any(|w| matches!(w, "sus" | "sessiz" | "yeter") && yankida(w));
+    }
+    if siki {
+        return false;
+    }
+    let tek = |w: &str| matches!(w, "dur" | "sus" | "yeter" | "stop");
+    match yanki {
+        None => dur_sozu(&s),
+        Some(_) => s.split(|c: char| !c.is_alphanumeric()).any(|w| tek(w) && !yankida(w)),
+    }
+}
+
 /// Surekli dinlemede duyulan sozden ne yapilacagi.
 #[derive(Debug, PartialEq, Eq)]
 enum Niyet {
@@ -223,7 +271,8 @@ fn niyet_bul(m: &str, uyandirma: Option<&str>, is_surerken: bool, ornek: usize, 
         return Niyet::Yok;
     }
     let denetim = |k: &str| match () {
-        _ if dur_komutu_mu(k) => Some(Niyet::Dur),
+        // Is yokken "kes" secimi keser (Ctrl+X).
+        _ if dur_komutu_mu(k) && (is_surerken || !kes_mi(k)) => Some(Niyet::Dur),
         _ if sohbet_kapat_komutu_mu(k) => Some(Niyet::Kapat),
         _ => None,
     };
@@ -313,8 +362,6 @@ pub fn sozcuk_guvenleri(metin: &str) -> Option<Vec<(String, f32)>> {
     crate::ses_ayar::sozler(metin)
 }
 
-/// Whisper modeli bu kadar sure bosta kalirsa VRAM bosaltilir (~1,8 GB).
-const VRAM_UYKU_SURESI: Duration = Duration::from_secs(900);
 /// Surekli dinleme art arda bu kadar hatadan sonra kapanir.
 const HATA_SINIRI: u32 = 3;
 /// Yarim kalan cumlenin devami icin konusmanin baslamasi bu kadar beklenir.
@@ -333,6 +380,14 @@ const ARKA_EN_UZUN: Duration = Duration::from_secs(20);
 const IS_GECISI: Duration = Duration::from_millis(500);
 /// Ajan'in sesi bittikten sonra bu kadar daha yanki beklenir.
 const YANKI_PAYI: Duration = Duration::from_millis(1500);
+/// Hoparlordeki son hece bitmeden mikrofon yeniden acilmaz.
+const YANKI_SONU: Duration = Duration::from_millis(350);
+/// Hoparlorden okurken kayit kisa tutulur: araya giren "dur" beklemesin.
+const YANKILI_EN_UZUN: Duration = Duration::from_secs(4);
+/// Kulaklikla bu kadar konusulunca (bastaki ~0,3 sn sessizlik dahil) Ajan susar: oksuruk kesmesin.
+const ARAYA_GIRME: Duration = Duration::from_millis(700);
+/// Bitmis gorunen cumlede bu kadar sessizlik yeter (`BIRAKMA_PAYI` ayrica eklenir).
+const CABUK_SESSIZLIK: Duration = Duration::from_millis(450);
 
 /// Surekli dinleme oturumu. Her acilis yeni numara alir; eski is parcacigi yenisinin yerine gecemez
 /// ve yenisini kapatamaz.
@@ -419,8 +474,8 @@ impl Drop for Gosterge<'_> {
 }
 
 type Bayrak<'a> = &'a dyn Fn() -> bool;
-/// Kayittan gelen parcalar, "dur" bayragi, geciciyi gosteren islev.
-type Onizleyici<'a> = &'a (dyn Fn(Receiver<Vec<f32>>, &AtomicBool, &dyn Fn(&str)) + Sync);
+/// Kayittan gelen parcalar, "dur" bayragi, geciciyi gosteren islev (true: verilen sesin tamami cevrildi).
+type Onizleyici<'a> = &'a (dyn Fn(Receiver<Vec<f32>>, &AtomicBool, &dyn Fn(&str, bool)) + Sync);
 
 /// Suren kaydin disaridan yonetimi.
 #[derive(Default)]
@@ -446,6 +501,8 @@ struct Kulak<'a> {
     cevir: &'a dyn Fn(&[f32]) -> Result<String, String>,
     /// Kayit surerken ayri is parcaciginda calisir; `None`: onizleme yok.
     onizle: Option<Onizleyici<'a>>,
+    /// Onizlemesi bitmis cumle (`agiz::bitmis_mi`) uzun sessizlik beklemez.
+    cabuk: bool,
     /// Hatadan sonraki ilk bekleme; art arda hatada uzar.
     hata_molasi: Duration,
 }
@@ -456,7 +513,9 @@ struct Kulaklar<'a> {
     /// Is surerken.
     arka: Kulak<'a>,
     /// Ajan'in su anda ya da az once sesli okudugu metin.
-    soylenen: &'a dyn Fn() -> Option<String>,
+    soylenen: &'a dyn Fn() -> Option<Soylenen>,
+    /// Ajan'in sesini keser.
+    sustur: &'a dyn Fn(),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -503,7 +562,16 @@ impl Mikrofon<'_> {
 }
 impl Drop for Mikrofon<'_> {
     fn drop(&mut self) {
+        self.0.yazici.dokun();
         self.0.sahip.store(BOS, Ordering::SeqCst);
+    }
+}
+
+/// Yasadigi surece surekli dinleme bekler.
+pub struct OlcumSuruyor<'a>(&'a AtomicBool);
+impl Drop for OlcumSuruyor<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -512,27 +580,157 @@ pub struct Ses {
     sohbet: Oturum,
     on: Bayraklar,
     arka: Bayraklar,
-    /// Ilk kullanimda yuklenir (~0,5 sn, ~600 MB bellek).
-    yazici: Mutex<Option<Yazici>>,
-    /// Whisper'in son kullanildigi an (bosta kalinca VRAM bosaltmak icin).
-    son_kullanim: Mutex<Option<Instant>>,
+    yazici: Arc<Depo<Yazici>>,
     /// Suren is var mi? Bilinmiyorsa "kes" durdurma sayilir.
     mesgul: std::sync::OnceLock<Arc<AtomicBool>>,
     /// Kullanici suren sozden sessizce vazgecti.
     vazgecti: AtomicBool,
+    /// Ses ayari olculuyor: surekli dinleme ayni modeli kullanip sureleri bozmasin.
+    olcum: AtomicBool,
+    /// Surekli konusmanin sesli cevabi.
+    pub agiz: Arc<crate::agiz::Agiz>,
+}
+
+/// Oturum nasil biterse bitsin ses de kapanir; bu arada yeni oturum acildiysa onunkine dokunulmaz.
+struct AgizKapanisi<'a>(&'a Ses, u64);
+impl Drop for AgizKapanisi<'_> {
+    fn drop(&mut self) {
+        if self.0.sohbet.acik_mi(self.1) || !self.0.sohbet.var_mi() {
+            self.0.agiz.kapat();
+        }
+    }
+}
+
+/// Konusma modelinin yeri. Kilit yukleme, ceviri ve birakma boyunca tutulur: ceviri surerken birakilmaz,
+/// birakirken gelen istek bekleyip modeli yeniden yukler.
+struct Depo<M> {
+    yer: Mutex<Option<M>>,
+    /// Sesin son kullanildigi an.
+    son: Mutex<Instant>,
+    #[allow(clippy::type_complexity)]
+    yukle: Box<dyn Fn(&mut Option<M>) + Send + Sync>,
+}
+
+/// Kilidi birakinca bosta gecen sure bastan sayilir.
+struct Tutulan<'a, M> {
+    yer: MutexGuard<'a, Option<M>>,
+    son: &'a Mutex<Instant>,
+}
+impl<M> std::ops::Deref for Tutulan<'_, M> {
+    type Target = Option<M>;
+    fn deref(&self) -> &Option<M> {
+        &self.yer
+    }
+}
+impl<M> std::ops::DerefMut for Tutulan<'_, M> {
+    fn deref_mut(&mut self) -> &mut Option<M> {
+        &mut self.yer
+    }
+}
+impl<M> Drop for Tutulan<'_, M> {
+    fn drop(&mut self) {
+        *self.son.lock().unwrap_or_else(|x| x.into_inner()) = Instant::now();
+    }
+}
+
+/// 0 dakika: hic birakilmaz.
+fn bosta_siniri(dk: u32) -> Option<Duration> {
+    (dk > 0).then(|| Duration::from_secs(u64::from(dk) * 60))
+}
+
+fn birakilsin_mi(bosta: Duration, sinir: Option<Duration>, kullanimda: bool) -> bool {
+    !kullanimda && sinir.is_some_and(|s| bosta >= s)
+}
+
+impl<M: Send + 'static> Depo<M> {
+    fn new(yukle: impl Fn(&mut Option<M>) + Send + Sync + 'static) -> Self {
+        Depo { yer: Mutex::new(None), son: Mutex::new(Instant::now()), yukle: Box::new(yukle) }
+    }
+
+    fn dokun(&self) {
+        *self.son.lock().unwrap_or_else(|x| x.into_inner()) = Instant::now();
+    }
+
+    fn dene(&self) -> Option<Tutulan<'_, M>> {
+        let yer = match self.yer.try_lock() {
+            Ok(y) => y,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        Some(Tutulan { yer, son: &self.son })
+    }
+
+    /// Kilit baska bir ceviride ya da yuklemede olabilir; beklerken de iptal gecerlidir.
+    fn al(&self, iptal: &AtomicBool) -> Result<Tutulan<'_, M>, String> {
+        loop {
+            if let Some(y) = self.dene() {
+                return Ok(y);
+            }
+            if iptal.load(Ordering::SeqCst) {
+                return Err("Dinleme bırakıldı.".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Secili modeli yukler; yukluyse ucuzdur.
+    fn hazirla(&self) -> Tutulan<'_, M> {
+        let mut y = Tutulan { yer: self.yer.lock().unwrap_or_else(|x| x.into_inner()), son: &self.son };
+        (self.yukle)(&mut y);
+        y
+    }
+
+    /// Kayit surerken model arkada yuklensin. Hata burada susar: ceviri yeniden dener ve soyler.
+    fn arkada_hazirla(self: &Arc<Self>) {
+        self.dokun();
+        // Kilit doluysa birakiliyor olabilir; o zaman da sirada beklenir.
+        if self.yer.try_lock().is_ok_and(|y| y.is_some()) {
+            return;
+        }
+        let d = self.clone();
+        let _ = std::thread::Builder::new().name("ses-isit".into()).spawn(move || drop(d.hazirla()));
+    }
+
+    /// Bosta kalan modeli birakir. true: birakildi.
+    fn uyut(&self, sinir: Option<Duration>, kullanimda: &dyn Fn() -> bool) -> bool {
+        if kullanimda() {
+            self.dokun();
+            return false;
+        }
+        let mut y = match self.yer.try_lock() {
+            Ok(y) => y,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return false,
+        };
+        let bosta = self.son.lock().unwrap_or_else(|x| x.into_inner()).elapsed();
+        // Kilit alinirken dinleme baslamis olabilir.
+        if y.is_none() || !birakilsin_mi(bosta, sinir, kullanimda()) {
+            return false;
+        }
+        *y = None;
+        true
+    }
 }
 
 impl Ses {
     pub fn new() -> Self {
+        // Birim testi gercek modeli yuklemesin.
+        Self::yukleyiciyle(|y| if !cfg!(test) {
+            let _ = crate::ses_ayar::secili().hazirla(y);
+        })
+    }
+
+    fn yukleyiciyle(yukle: impl Fn(&mut Option<Yazici>) + Send + Sync + 'static) -> Self {
         Ses {
             sahip: AtomicU64::new(BOS),
             sohbet: Oturum::default(),
             on: Bayraklar::default(),
             arka: Bayraklar::default(),
-            yazici: Mutex::new(None),
-            son_kullanim: Mutex::new(None),
+            yazici: Arc::new(Depo::new(yukle)),
             mesgul: std::sync::OnceLock::new(),
             vazgecti: AtomicBool::new(false),
+            olcum: AtomicBool::new(false),
+            agiz: Arc::default(),
         }
     }
 
@@ -543,6 +741,11 @@ impl Ses {
     /// Is yokken soylenen "kes" secimi keser (Ctrl+X), yazilan "kes" gibi.
     fn kesme_mi(&self, metin: &str) -> bool {
         kes_mi(metin) && self.mesgul.get().is_some_and(|m| !m.load(Ordering::SeqCst))
+    }
+
+    pub fn olcum_basladi(&self) -> OlcumSuruyor<'_> {
+        self.olcum.store(true, Ordering::SeqCst);
+        OlcumSuruyor(&self.olcum)
     }
 
     /// Sesli not icin mikrofonu tek basina alir: surekli dinleme bu sirada soylenenleri komut sanmasin.
@@ -589,53 +792,29 @@ impl Ses {
         matches!(self.sahip.load(Ordering::SeqCst), ELLE | SOHBET)
     }
 
-    /// Whisper modelini arka planda onceden yukler (ilk sesli komutta gecikme olmasin).
+    /// Whisper modelini onceden yukler (ilk sesli komutta gecikme olmasin).
     pub fn onceden_yukle(&self) {
-        let yuklu = {
-            let mut y = self.yazici.lock().unwrap_or_else(|x| x.into_inner());
-            crate::ses_ayar::secili().hazirla(&mut y).is_ok()
-        };
-        if yuklu {
-            *self.son_kullanim.lock().unwrap_or_else(|x| x.into_inner()) = Some(Instant::now());
-        }
+        self.yazici.hazirla();
     }
 
-    /// Whisper yukluyse, aktif dinleme/sohbet yoksa ve 15 dakikadir kullanilmadiysa
-    /// modeli bellekten dusurerek ~1,8 GB VRAM bosaltir; sonraki sesli komutta otomatik yuklenir.
+    /// Mikrofon, surekli dinleme ya da baska bir modelle dinlenen ders acik.
+    fn kullanimda(&self) -> bool {
+        self.sahip.load(Ordering::SeqCst) != BOS || self.sohbet.var_mi() || ses::yazi::yuklu_sayisi() > 1
+    }
+
+    /// Ses `ses_bosta_dk` dakikadir kullanilmadiysa modeli birakir (~2 GB); sonraki dinleme onu yeniden yukler.
     pub fn vram_uyut_gerekirse(&self) {
-        if self.dinliyor() || self.sohbet.var_mi() {
-            return;
-        }
-        let bosta_eski = {
-            let son = self.son_kullanim.lock().unwrap_or_else(|x| x.into_inner());
-            matches!(*son, Some(t) if t.elapsed() >= VRAM_UYKU_SURESI)
-        };
-        if !bosta_eski {
-            return;
-        }
-        let mut y = match self.yazici.try_lock() {
-            Ok(g) => g,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
-        };
-        if y.is_none() || self.dinliyor() || self.sohbet.var_mi() {
-            return;
-        }
-        let hala_eski = {
-            let son = self.son_kullanim.lock().unwrap_or_else(|x| x.into_inner());
-            matches!(*son, Some(t) if t.elapsed() >= VRAM_UYKU_SURESI)
-        };
-        if hala_eski {
-            *y = None;
-            drop(y);
-            *self.son_kullanim.lock().unwrap_or_else(|x| x.into_inner()) = None;
-        }
+        self.yazici.uyut(bosta_siniri(crate::ayarlar::Ayarlar::yukle().ses_bosta_dk), &|| self.kullanimda());
     }
 
     pub fn sus(&self) {
         self.on.iptal.store(true, Ordering::SeqCst);
         self.on.bitir.store(false, Ordering::SeqCst);
         self.arka.iptal.store(true, Ordering::SeqCst);
+    }
+
+    pub fn sohbet_acik(&self) -> bool {
+        self.sohbet.var_mi()
     }
 
     pub fn sohbet_ac_kapat(
@@ -666,12 +845,18 @@ impl Ses {
         let (s, u, stop, mesgul, isler) =
             (self.clone(), ui.clone(), stop.clone(), mesgul.clone(), isler.clone());
         let ok = std::thread::Builder::new().name("sohbet".into()).spawn(move || {
+            s.agiz.ac();
+            let _kapanis = AgizKapanisi(&s, no);
+            // Ilk soz modelin yuklenmesini beklemesin.
+            s.yazici.arkada_hazirla();
             let ayar = Ayar { baslama_bekle: Duration::from_secs(60), ..Ayar::default() };
             let arka_ayar = Ayar { kisa_sessizlik: DUR_SESSIZLIGI, en_uzun: ARKA_EN_UZUN, ..ayar.clone() };
             let kayit = |ayar: &Ayar, bekle: Option<Duration>, d: &Denetim| {
-                dinle_denetimli(&Ayar { baslama_bekle: bekle.unwrap_or(ayar.baslama_bekle), ..ayar.clone() }, d)
+                let yankili = ses::konus::soylenen(Duration::ZERO).is_some_and(|s| !s.kulaklik);
+                let en_uzun = if yankili { YANKILI_EN_UZUN } else { ayar.en_uzun };
+                dinle_denetimli(&Ayar { baslama_bekle: bekle.unwrap_or(ayar.baslama_bekle), en_uzun, ..ayar.clone() }, d)
             };
-            let onizle = |p: Receiver<Vec<f32>>, dur: &AtomicBool, goster: &dyn Fn(&str)| s.onizle(p, dur, goster);
+            let onizle = |p: Receiver<Vec<f32>>, dur: &AtomicBool, goster: &dyn Fn(&str, bool)| s.onizle(p, dur, goster);
             // Uyandirma sozcugu varken cevre konusmasi ekrana dokulmez.
             let onizlensin = crate::ayarlar::Ayarlar::yukle().uyandirma.is_none_or(|u| u.trim().is_empty());
             let kulaklar = Kulaklar {
@@ -680,6 +865,7 @@ impl Ses {
                     dinle: &|bekle, d| kayit(&ayar, bekle, d),
                     cevir: &|pcm| s.yaziya_cevir(pcm, &s.on.iptal),
                     onizle: if onizlensin { Some(&onizle) } else { None },
+                    cabuk: true,
                     hata_molasi: Duration::from_secs(2),
                 },
                 arka: Kulak {
@@ -687,9 +873,11 @@ impl Ses {
                     dinle: &|bekle, d| kayit(&arka_ayar, bekle, d),
                     cevir: &|pcm| s.yaziya_cevir(pcm, &s.arka.iptal),
                     onizle: None,
+                    cabuk: false,
                     hata_molasi: Duration::from_secs(2),
                 },
                 soylenen: &|| ses::konus::soylenen(YANKI_PAYI),
+                sustur: &|| s.agiz.sus(),
             };
             s.sohbet_dongusu(no, &u, &stop, &mesgul, &isler, &kulaklar);
         });
@@ -720,10 +908,17 @@ impl Ses {
         while self.sohbet.acik_mi(no) && stop.state() != GuardState::Stopped {
             let arka = is_suruyor();
             // Kullanici fareye dokundugunda (duraklama) yalniz suren is dinlenir.
-            if self.sahip.load(Ordering::SeqCst) != BOS || (!arka && stop.state() != GuardState::Ready) {
+            if self.sahip.load(Ordering::SeqCst) != BOS || self.olcum.load(Ordering::SeqCst) || (!arka && stop.state() != GuardState::Ready) {
                 std::thread::sleep(Duration::from_millis(80));
                 continue;
             }
+            // Hoparlorde calan soz mikrofona gelir; kulaklikta gelmez.
+            let yankili = || (kulaklar.soylenen)().filter(|s| !s.kulaklik);
+            if yankili().is_some_and(|s| s.gecen.is_some_and(|g| g < YANKI_SONU)) {
+                std::thread::sleep(Duration::from_millis(40));
+                continue;
+            }
+            let basta_yankili = yankili().is_some_and(|s| s.gecen.is_none());
             let (kulak, benim) = if arka { (&kulaklar.arka, ARKA + no) } else { (&kulaklar.on, SOHBET) };
             if self.sahip.compare_exchange(BOS, benim, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                 continue;
@@ -732,21 +927,52 @@ impl Ses {
             let uy = crate::ayarlar::Ayarlar::yukle().uyandirma.filter(|u| !u.trim().is_empty());
             let uy = uy.as_deref().or(arka.then_some(AJAN));
             let (konustu, ornek, soylenen) = (Cell::new(false), Cell::new(0), RefCell::new(None));
+            // Kullanici Ajan konusurken konustu.
+            let ustune = Cell::new(false);
+            let kulakta = RefCell::new(None::<String>);
+            self.agiz.dinleniyor(false);
             let sonuc = Kulak {
                 dinle: &|bekle, d| {
                     (kulak.dinle)(
                         bekle,
                         &Denetim {
                             // Kimse konusmadan is basladi ya da bittiyse oteki kulaga gecilir.
-                            iptal: &|| (d.iptal)() || (!konustu.get() && is_suruyor() != arka),
+                            iptal: &|| {
+                                if (d.iptal)() || (!konustu.get() && is_suruyor() != arka) {
+                                    return true;
+                                }
+                                if arka && soylenen.borrow().is_some() {
+                                    return false;
+                                }
+                                // Ajan sustu ya da konusmaya basladi: kendi sesiyle karisan kayit birakilir, temizi alinir.
+                                let simdi = yankili().is_some_and(|s| s.gecen.is_none());
+                                if soylenen.borrow().is_some() { !simdi } else { !konustu.get() && simdi != basta_yankili }
+                            },
+                            // Is surerken kayit atilmaz: icinde "dur" olabilir.
+                            bitir: &|| (d.bitir)() || (arka && soylenen.borrow().is_some() && !yankili().is_some_and(|s| s.gecen.is_none())),
                             izle: &|a| {
                                 if !a.sure.is_zero() {
+                                    if !arka && !konustu.replace(true) && !yankili().is_some_and(|s| s.gecen.is_none()) {
+                                        self.agiz.dinleniyor(true);
+                                    }
                                     konustu.set(true);
-                                    if let Some(s) = (kulaklar.soylenen)() {
-                                        soylenen.replace(Some(s));
+                                    if let Some(s) = (kulaklar.soylenen)().filter(|s| s.gecen.is_none()) {
+                                        ustune.set(true);
+                                        if !s.kulaklik {
+                                            soylenen.replace(Some(s.metin));
+                                        } else {
+                                            kulakta.replace(Some(s.metin));
+                                            // Sondaki sessizlik konusma degildir.
+                                            if !arka && a.sure.saturating_sub(a.sessiz) >= ARAYA_GIRME {
+                                                (kulaklar.sustur)();
+                                            }
+                                        }
                                     }
                                 }
-                                (d.izle)(a);
+                                // Kendi sesi kullanicinin sozu gibi gosterilmez.
+                                if soylenen.borrow().is_none() {
+                                    (d.izle)(a);
+                                }
                             },
                             ..*d
                         },
@@ -764,12 +990,14 @@ impl Ses {
                 &|| self.sohbet.acik_mi(no) && self.sahip.load(Ordering::SeqCst) == benim,
                 &|m| match uyandirma_sonrasi(m, uy) {
                     // "Ajan…" deyip duraksadi: istegi simdi gelecek.
-                    Some("") => arka,
+                    Some("") => uy.is_some(),
                     Some(k) => devam_bekler(k),
                     None => false,
                 },
                 &|m| matches!(niyet_bul(m, uy, false, 0, None), Niyet::Dur | Niyet::Kapat),
             );
+            // Bekleyen duyurular bir sonraki dinlemeyi beklemesin; o hic gelmeyebilir.
+            self.agiz.dinleniyor(false);
             let bende = self.sahip.compare_exchange(benim, BOS, Ordering::SeqCst, Ordering::SeqCst).is_ok();
             if !self.sohbet.acik_mi(no) || stop.state() == GuardState::Stopped {
                 break;
@@ -806,8 +1034,21 @@ impl Ses {
             };
             // Is soz surerken basladiysa da ayni sikilik gecerli: cevre sesi yeni isi kesmesin.
             let siki = arka || is_suruyor();
+            if kulakta.borrow().as_deref().is_some_and(|k| kesin_yanki(&m, k)) {
+                ses::konus::yanki_duyuldu();
+                continue;
+            }
+            // Yalniz cevap okunuyorken "dur" sesi keser; konusma ve is surer.
+            if ustune.get() && susturur_mu(&m, uy, siki, soylenen.borrow().as_deref()) {
+                (kulaklar.sustur)();
+                continue;
+            }
             let uy = uy.or(siki.then_some(AJAN));
-            let komut = match niyet_bul(&m, uy, siki, ornek.get(), soylenen.borrow().as_deref()) {
+            let niyet = match soylenen.borrow().as_deref() {
+                Some(y) if siki && karisik_dur(&m, y) => Niyet::Dur,
+                y => niyet_bul(&m, uy, siki, ornek.get(), y),
+            };
+            let komut = match niyet {
                 Niyet::Dur => {
                     stop.stop();
                     self.sohbet_bitir(no, u);
@@ -821,6 +1062,7 @@ impl Ses {
                 Niyet::Yok => continue,
                 Niyet::Is(k) => k,
             };
+            self.agiz.yeni_tur();
             u.say(&format!("Duydum: {komut}"));
             if isler.send((komut, true)).is_err() {
                 break;
@@ -886,25 +1128,38 @@ impl Kulak<'_> {
         let birakildi =
             || self.bayrak.iptal.load(Ordering::SeqCst) || !gecerli() || stop.state() == GuardState::Stopped;
         let onizleme_dursun = AtomicBool::new(false);
+        // Soylenenin tamami bitmis bir cumle gibi gorunuyor.
+        let bitmis = AtomicBool::new(false);
+        let sessiz = Cell::new(Duration::ZERO);
         // Kapsam bitince onizleme de bitmis, yazicinin kilidi bosalmistir.
         let pcm = std::thread::scope(|s| {
             let gosterge = Gosterge(u);
             let (tx, rx) = channel::<Vec<f32>>();
             if let Some(onizle) = self.onizle {
-                let dur = &onizleme_dursun;
+                let (dur, bitmis, cabuk) = (&onizleme_dursun, &bitmis, self.cabuk);
                 let _ = std::thread::Builder::new()
                     .name("onizleme".into())
-                    .spawn_scoped(s, move || onizle(rx, dur, &|m| u.onizleme(m)));
+                    .spawn_scoped(s, move || {
+                        onizle(rx, dur, &|m, tamam| {
+                            bitmis.store(cabuk && tamam && crate::agiz::bitmis_mi(m), Ordering::SeqCst);
+                            u.onizleme(m);
+                        })
+                    });
             }
             let pcm = (self.dinle)(
                 bekle,
                 &Denetim {
-                    bitir: &|| self.bayrak.bitir.load(Ordering::SeqCst),
+                    bitir: &|| {
+                        self.bayrak.bitir.load(Ordering::SeqCst)
+                            || (bitmis.load(Ordering::SeqCst) && sessiz.get() >= CABUK_SESSIZLIK)
+                    },
                     iptal: &birakildi,
                     basili: &|| self.bayrak.basili.load(Ordering::SeqCst),
                     izle: &|a| {
                         u.dinleme_goster(a.sure, a.seviye);
+                        sessiz.set(a.sessiz);
                         if let Some(p) = a.parca {
+                            bitmis.store(false, Ordering::SeqCst);
                             let _ = tx.send(p.to_vec());
                         }
                     },
@@ -933,6 +1188,7 @@ impl Kulak<'_> {
 impl Ses {
     pub fn sohbet_kapat(&self, ui: &Ui) {
         let acikti = self.sohbet.kapat();
+        self.agiz.kapat();
         self.on.iptal.store(true, Ordering::SeqCst);
         self.arka.iptal.store(true, Ordering::SeqCst);
         ui.set_chat_mode(false);
@@ -973,6 +1229,8 @@ impl Ses {
         self.arka.iptal.store(true, Ordering::SeqCst);
         self.vazgecti.store(false, Ordering::SeqCst);
         self.on.sifirla(basili);
+        // Bosta birakilan model kullanici konusurken yuklensin.
+        self.yazici.arkada_hazirla();
         true
     }
 
@@ -1027,7 +1285,8 @@ impl Ses {
 
     /// Basili tutma birakilinca kaydi sessizlik beklemeden bitirip yaziya cevirir.
     pub fn basili_bitir(&self) {
-        if self.dinliyor() {
+        // Tus baska bir kayit surerken basildiysa birakilmasi onu bitirmez.
+        if self.sahip.load(Ordering::SeqCst) == ELLE && self.on.basili.load(Ordering::SeqCst) {
             self.on.bitir.store(true, Ordering::SeqCst);
         }
     }
@@ -1042,6 +1301,7 @@ impl Ses {
             },
             cevir: &|pcm| self.yaziya_cevir(pcm, &self.on.iptal),
             onizle: Some(&|p, dur, goster| self.onizle(p, dur, goster)),
+            cabuk: false,
             hata_molasi: Duration::ZERO,
         };
         self.elle_duyulan(kulak.dinle_tam(ui, stop, &|| true, &devam_bekler, &dur_komutu_mu)?)
@@ -1060,28 +1320,14 @@ impl Ses {
 
     /// Kayit surerken duraksamalardaki parcalari gecici olarak yaziya cevirir. Kesin metin bundan
     /// uretilmez: kaydin tamami bitince yeniden cevrilir. Sozluk ve komutlar gecici metne uygulanmaz.
-    fn onizle(&self, parcalar: Receiver<Vec<f32>>, dur: &AtomicBool, goster: &dyn Fn(&str)) {
+    fn onizle(&self, parcalar: Receiver<Vec<f32>>, dur: &AtomicBool, goster: &dyn Fn(&str, bool)) {
         let ayar = crate::ses_ayar::secili();
         onizle_dongusu(parcalar, dur, goster, &|pcm| {
             // Model yuklu degilse ya da yazici doluysa beklenmez, model bunun icin yuklenmez.
-            let mut y = self.yazici.try_lock().ok()?;
+            let mut y = self.yazici.dene()?;
             let y = y.as_mut().filter(|y| y.yarida_kesilir())?;
             ayar.cevir(y, pcm, dur).ok().map(|c| c.metin)
         });
-    }
-
-    /// Kilit baska bir ceviride olabilir; beklerken de iptal gecerlidir.
-    fn yazici_al(&self, iptal: &AtomicBool) -> Result<MutexGuard<'_, Option<Yazici>>, String> {
-        loop {
-            match self.yazici.try_lock() {
-                Ok(y) => return Ok(y),
-                Err(TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
-                Err(TryLockError::WouldBlock) if iptal.load(Ordering::SeqCst) => {
-                    return Err("Dinleme bırakıldı.".into())
-                }
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
-            }
-        }
     }
 
     fn yaziya_cevir(&self, pcm: &[f32], iptal: &AtomicBool) -> Result<String, String> {
@@ -1090,17 +1336,13 @@ impl Ses {
 
     /// Verilen ayarla cevirir; gerekirse once modelini yukler. Sozluk uygulanmaz.
     pub fn ayarla_cevir(&self, pcm: &[f32], ayar: &crate::ses_ayar::SesAyari, iptal: &AtomicBool) -> Result<Cevrilen, String> {
-        *self.son_kullanim.lock().unwrap_or_else(|x| x.into_inner()) = Some(Instant::now());
-        let mut y = self.yazici_al(iptal)?;
-        let sonuc = ayar.hazirla(&mut y).and_then(|y| ayar.cevir(y, pcm, iptal));
-        drop(y);
-        *self.son_kullanim.lock().unwrap_or_else(|x| x.into_inner()) = Some(Instant::now());
-        sonuc
+        let mut y = self.yazici.al(iptal)?;
+        ayar.hazirla(&mut y).and_then(|y| ayar.cevir(y, pcm, iptal))
     }
 
-    /// Yuklu DLL isin sayisini secebiliyor ve guven veriyor mu?
+    /// DLL isin sayisini secebiliyor ve guven veriyor mu?
     pub fn olculur(&self) -> bool {
-        self.yazici.lock().unwrap_or_else(|x| x.into_inner()).as_ref().is_some_and(Yazici::olculur)
+        self.yazici.hazirla().as_ref().is_some_and(Yazici::olculur)
     }
 }
 
@@ -1108,11 +1350,12 @@ impl Ses {
 fn onizle_dongusu(
     parcalar: Receiver<Vec<f32>>,
     dur: &AtomicBool,
-    goster: &dyn Fn(&str),
+    goster: &dyn Fn(&str, bool),
     cevir: &dyn Fn(&[f32]) -> Option<String>,
 ) {
     let (mut bekleyen, mut metin) = (Vec::new(), String::new());
-    while let Ok(p) = parcalar.recv() {
+    let mut sirada = None;
+    while let Some(p) = sirada.take().or_else(|| parcalar.recv().ok()) {
         bekleyen.extend(p);
         parcalar.try_iter().for_each(|p| bekleyen.extend(p));
         if dur.load(Ordering::SeqCst) {
@@ -1129,7 +1372,8 @@ fn onizle_dongusu(
                 metin.push(' ');
             }
             metin.push_str(&m);
-            goster(&metin);
+            sirada = parcalar.try_recv().ok();
+            goster(&metin, sirada.is_none());
         }
         if bas.elapsed() > YAVAS_ONIZLEME {
             return;
@@ -1188,7 +1432,7 @@ mod tests {
             bayrak: &ses.on,
             dinle: &|bekle, d| {
                 assert_eq!(bekle, (sira.get() > 0).then_some(DEVAM_BEKLE));
-                (d.izle)(Anlik { sure: Duration::from_secs(1), seviye: 0.5, parca: None });
+                (d.izle)(Anlik { sure: Duration::from_secs(1), seviye: 0.5, sessiz: Duration::ZERO, parca: None });
                 sira.set(sira.get() + 1);
                 Ok(sozler.get(sira.get() - 1).filter(|s| !s.is_empty()).map(|_| vec![0.0; 8]))
             },
@@ -1203,7 +1447,7 @@ mod tests {
                 Ok(m.into())
             },
             onizle: None,
-            hata_molasi: Duration::ZERO,
+            cabuk: false, hata_molasi: Duration::ZERO,
         };
         ses.on.iptal.store(false, Ordering::SeqCst);
         let r = kulak.dinle_tam(u, stop, &|| true, &devam_bekler, &dur_komutu_mu);
@@ -1246,7 +1490,7 @@ mod tests {
             dinle: &|_, d| {
                 let bas = Instant::now();
                 for i in 0..4 {
-                    (d.izle)(Anlik { sure: Duration::ZERO, seviye: 0.0, parca: Some(&[i as f32; 4]) });
+                    (d.izle)(Anlik { sure: Duration::ZERO, seviye: 0.0, sessiz: Duration::ZERO, parca: Some(&[i as f32; 4]) });
                 }
                 assert!(bas.elapsed() < Duration::from_millis(100), "kayit onizlemeyi bekledi");
                 while !suren.load(Ordering::SeqCst) {
@@ -1268,7 +1512,7 @@ mod tests {
                     Some("dur".into())
                 })
             }),
-            hata_molasi: Duration::ZERO,
+            cabuk: false, hata_molasi: Duration::ZERO,
         };
         let r = kulak.dinle_tam(&u, &stop, &|| true, &devam_bekler, &dur_komutu_mu);
         assert_eq!(r, Ok(Duyulan::Metin("kesin".into())));
@@ -1294,7 +1538,7 @@ mod tests {
                 tx.send(vec![7.0; 3]).unwrap();
                 drop(tx);
             });
-            onizle_dongusu(rx, &dur, &|m| gosterilen.lock().unwrap().push(m.to_string()), &|p| {
+            onizle_dongusu(rx, &dur, &|m, _| gosterilen.lock().unwrap().push(m.to_string()), &|p| {
                 deneme.set(deneme.get() + 1);
                 // Ilk denemede yazici mesgul: ses atilmaz.
                 (deneme.get() > 1).then(|| {
@@ -1373,6 +1617,40 @@ mod tests {
     }
 
     #[test]
+    fn bosta_kes_dinlemeyi_kapatmaz() {
+        assert_eq!(niyet_bul("Kes", None, false, 8000, None), Niyet::Is("Kes".into()));
+        assert_eq!(niyet_bul("Kes", None, true, 8000, None), Niyet::Dur);
+        assert_eq!(niyet_bul("Dur", None, false, 8000, None), Niyet::Dur);
+    }
+
+    #[test]
+    fn selamla_baslayan_uyandirma_sozcugu() {
+        for uy in ["Hey Ajan", "hey-ajan"] {
+            assert_eq!(uyandirma_ayikla("Hey Ajan, Chrome'u aç", Some(uy)).as_deref(), Some("Chrome'u aç"));
+            assert_eq!(uyandirma_ayikla("Hey Ali, Chrome'u aç", Some(uy)), None);
+        }
+        assert_eq!(uyandirma_ayikla("Hey Jarvis, dur", Some("jarvis")).as_deref(), Some("dur"));
+    }
+
+    #[test]
+    fn ozel_sozcukle_ve_yankida_susturulur() {
+        assert!(susturur_mu("Jarvis, dur", Some("jarvis"), false, None));
+        assert!(susturur_mu("Tamam sus", None, true, Some("Tamam, açıyorum")));
+        assert!(!susturur_mu("Tamam sus", None, true, Some("Susmam için sus de")));
+    }
+
+    #[test]
+    fn birakilan_tus_baska_kaydi_bitirmez() {
+        let s = Ses::new();
+        s.sahip.store(ELLE, Ordering::SeqCst);
+        s.basili_bitir();
+        assert!(!s.on.bitir.load(Ordering::SeqCst));
+        s.on.basili.store(true, Ordering::SeqCst);
+        s.basili_bitir();
+        assert!(s.on.bitir.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn kendi_sesi_komut_sanilmaz() {
         let s = Some("Dosya hazır. Durdurmak için dur de, Chrome'u açtım.");
         for is_var in [true, false] {
@@ -1401,13 +1679,13 @@ mod tests {
                 },
                 cevir: &|_| unreachable!(),
                 onizle: None,
-                hata_molasi: Duration::ZERO,
+                cabuk: false, hata_molasi: Duration::ZERO,
             },
             arka: Kulak {
                 bayrak: &ses.arka,
                 dinle: &|_, d| {
                     assert!(!ses.dinliyor(), "is surerken gosterge dinliyor olmaz");
-                    (d.izle)(Anlik { sure: Duration::from_secs(1), seviye: 0.5, parca: None });
+                    (d.izle)(Anlik { sure: Duration::from_secs(1), seviye: 0.5, sessiz: Duration::ZERO, parca: None });
                     sira.set(sira.get() + 1);
                     match sozler.get(sira.get() - 1) {
                         Some(_) => Ok(Some(vec![0.0; if uzun { KISA_SOZ + 1 } else { 8000 }])),
@@ -1426,9 +1704,10 @@ mod tests {
                     s => Ok(s.into()),
                 },
                 onizle: None,
-                hata_molasi: Duration::ZERO,
+                cabuk: false, hata_molasi: Duration::ZERO,
             },
-            soylenen: &|| soylenen.map(str::to_string),
+            soylenen: &|| soylenen.map(|m| Soylenen { metin: m.into(), gecen: None, kulaklik: false }),
+            sustur: &|| {},
         };
         let no = ses.sohbet.ac().unwrap();
         ses.sohbet_dongusu(no, &u, &stop, &AtomicBool::new(true), &tx, &kulaklar);
@@ -1437,6 +1716,108 @@ mod tests {
         drop(tx);
         let k = u.0.lock().unwrap().clone();
         (k, rx.iter().map(|(m, sesli)| { assert!(sesli); m }).collect(), stop.state(), on.get())
+    }
+
+    /// Is yokken Ajan cevabini okurken duyulan soz. (giden istekler, susturma sayisi, oturum acik kaldi mi)
+    fn okurken_duy(soz: &'static str, kulaklik: bool, sure_ms: u64) -> (Vec<String>, usize, bool) {
+        let (ses, u, stop) = (Ses::new(), SahteYuzey::default(), StopToken::new());
+        let (tx, rx) = channel();
+        let (tur, sustu, acikti) = (Cell::new(0), Cell::new(0), Cell::new(false));
+        let dinle = |_: Option<Duration>, d: &Denetim| {
+                tur.set(tur.get() + 1);
+                if tur.get() > 1 {
+                    acikti.set(ses.sohbet.var_mi());
+                    ses.sohbet.kapat();
+                    return Ok(None);
+                }
+                (d.izle)(Anlik { sure: Duration::from_millis(sure_ms), seviye: 0.5, sessiz: Duration::ZERO, parca: None });
+                Ok(Some(vec![0.0; 8000]))
+        };
+        let cevir = |_: &[f32]| Ok(soz.into());
+        let kulak = |b| Kulak {
+            bayrak: b,
+            dinle: &dinle,
+            cevir: &cevir,
+            onizle: None,
+            cabuk: true,
+            hata_molasi: Duration::ZERO,
+        };
+        let k = Kulaklar {
+            on: kulak(&ses.on),
+            arka: kulak(&ses.arka),
+            soylenen: &|| (tur.get() < 2 && sustu.get() == 0).then(|| Soylenen { metin: "Yarın hava yağmurlu olacak.".into(), gecen: None, kulaklik }),
+            sustur: &|| sustu.set(sustu.get() + 1),
+        };
+        let no = ses.sohbet.ac().unwrap();
+        ses.sohbet_dongusu(no, &u, &stop, &AtomicBool::new(false), &tx, &k);
+        drop(tx);
+        assert_eq!(stop.state(), GuardState::Ready, "{soz}: yalniz ses kesilir");
+        (rx.iter().map(|(m, _)| m).collect(), sustu.get(), acikti.get())
+    }
+
+    #[test]
+    fn cevap_okunurken_araya_girilir() {
+        // Kulaklikla: konusunca susar, istek gider.
+        assert_eq!(okurken_duy("Sesi kıs", true, 700), (vec!["Sesi kıs".into()], 1, true));
+        assert_eq!(okurken_duy("Hava yağmurlu mu yarın", true, 700).0.len(), 1, "kulaklikta yanki olmaz");
+        // Kisa ses susturmaz.
+        assert_eq!(okurken_duy("", true, 400), (vec![], 0, true));
+        for m in ["Dur.", "Ajan, dur", "sus", "yeter"] {
+            assert_eq!(okurken_duy(m, true, 700).0.len(), 0, "{m}");
+            assert_eq!(okurken_duy(m, false, 700), (vec![], 1, true), "{m}");
+        }
+        // Hoparlorden: karisik kayitta "dur" anlasilir, baska soz istek sayilmaz.
+        assert_eq!(okurken_duy("Yarın hava dur yağmurlu", false, 700), (vec![], 1, true));
+        for m in ["Yarın hava yağmurlu", "Chrome'u aç", "Dosyaları sil"] {
+            assert_eq!(okurken_duy(m, false, 700), (vec![], 0, true), "{m}");
+        }
+    }
+
+    #[test]
+    fn hoparlorde_kendi_sozu_ve_dur_ayrilir() {
+        let s = "Dosyayı açıyorum, biraz sürebilir.";
+        assert!(kesin_yanki("Dosyayı açıyorum biraz", s) && kesin_yanki("dosyayı açıyorum biraz sürer", s));
+        for m in ["Dosyayı aç", "Sesi kıs", "biraz açıyorum dosyayı", ""] {
+            assert!(!kesin_yanki(m, s), "{m}");
+        }
+        assert!(karisik_dur("dosyayı dur açıyorum", s) && !karisik_dur("dosyayı açıyorum", s));
+        assert!(!karisik_dur("durdurmak için dur de", "Durdurmak için dur de"));
+        // Is surerken, hoparlorden okurken: uzun kayitta bile isi durdurur.
+        let (_, istek, durum, _) = iste_dinle(&["dosyayı açıyorum dur"], Some(s), true);
+        assert!(istek.is_empty() && durum == GuardState::Stopped);
+        assert_eq!(iste_dinle(&["dosyayı açıyorum biraz"], Some(s), true).2, GuardState::Ready);
+    }
+
+    /// Bitmis cumlede kayit kisa sessizlikte biter; yarim cumlede bitmez.
+    #[test]
+    fn bitmis_cumle_uzun_sessizlik_beklemez() {
+        for (soz, cabuk, biter) in [("Müziği durdur.", true, true), ("Müziği durdur.", false, false), ("YouTube'da", true, false)] {
+            let (ses, u) = (Ses::new(), SahteYuzey::default());
+            let bitti = Cell::new(false);
+            let kulak = Kulak {
+                bayrak: &ses.on,
+                dinle: &|_, d| {
+                    let anlik = |ms, parca| Anlik { sure: Duration::from_secs(1), seviye: 0.0, sessiz: Duration::from_millis(ms), parca };
+                    (d.izle)(anlik(400, Some(&[0.0; 4])));
+                    assert!(!(d.bitir)());
+                    std::thread::sleep(Duration::from_millis(80));
+                    (d.izle)(anlik(420, None));
+                    assert!(!(d.bitir)(), "sessizlik daha dolmadi");
+                    (d.izle)(anlik(500, None));
+                    bitti.set((d.bitir)());
+                    // Yeniden konusmaya basladi.
+                    (d.izle)(anlik(0, None));
+                    assert!(!(d.bitir)());
+                    Ok(Some(vec![0.0; 4]))
+                },
+                cevir: &|_| Ok(soz.into()),
+                onizle: Some(&|p, dur, goster| onizle_dongusu(p, dur, goster, &|_| Some(soz.into()))),
+                cabuk,
+                hata_molasi: Duration::ZERO,
+            };
+            assert_eq!(kulak.dinle_ve_cevir(&u, &StopToken::new(), &|| true, None), Ok(Duyulan::Metin(soz.into())));
+            assert_eq!(bitti.get(), biter, "{soz} {cabuk}");
+        }
     }
 
     #[test]
@@ -1507,9 +1888,9 @@ mod tests {
             Ok(None)
         };
         let k = Kulaklar {
-            on: Kulak { bayrak: &ses.on, dinle: &|_, d| bekle("on", d, true), cevir: &|_| unreachable!(), onizle: None, hata_molasi: Duration::ZERO },
-            arka: Kulak { bayrak: &ses.arka, dinle: &|_, d| bekle("arka", d, false), cevir: &|_| unreachable!(), onizle: None, hata_molasi: Duration::ZERO },
-            soylenen: &|| None,
+            on: Kulak { bayrak: &ses.on, dinle: &|_, d| bekle("on", d, true), cevir: &|_| unreachable!(), onizle: None, cabuk: false, hata_molasi: Duration::ZERO },
+            arka: Kulak { bayrak: &ses.arka, dinle: &|_, d| bekle("arka", d, false), cevir: &|_| unreachable!(), onizle: None, cabuk: false, hata_molasi: Duration::ZERO },
+            soylenen: &|| None, sustur: &|| {},
         };
         let no = ses.sohbet.ac().unwrap();
         ses.sohbet_dongusu(no, &u, &stop, &mesgul, &tx, &k);
@@ -1529,7 +1910,7 @@ mod tests {
                     return Ok(None);
                 }
                 mesgul.store(false, Ordering::SeqCst);
-                (d.izle)(Anlik { sure: Duration::from_secs(1), seviye: 0.5, parca: None });
+                (d.izle)(Anlik { sure: Duration::from_secs(1), seviye: 0.5, sessiz: Duration::ZERO, parca: None });
                 mesgul.store(true, Ordering::SeqCst);
                 assert!(!(d.iptal)(), "baslayan soz kesilmez");
                 Ok(Some(vec![0.0; 8000]))
@@ -1540,9 +1921,9 @@ mod tests {
                 dinle: &dinle,
                 cevir: &cevir,
                 onizle: None,
-                hata_molasi: Duration::ZERO,
+                cabuk: false, hata_molasi: Duration::ZERO,
             };
-            let k = Kulaklar { on: kulak(&ses.on), arka: kulak(&ses.arka), soylenen: &|| None };
+            let k = Kulaklar { on: kulak(&ses.on), arka: kulak(&ses.arka), soylenen: &|| None, sustur: &|| {} };
             let no = ses.sohbet.ac().unwrap();
             ses.sohbet_dongusu(no, &u, &stop, &mesgul, &tx, &k);
             assert_eq!(rx.try_iter().count(), giden, "{soz}");
@@ -1557,7 +1938,7 @@ mod tests {
         let tur = Cell::new(0);
         let dinle = |_: Option<Duration>, d: &Denetim| {
             tur.set(tur.get() + 1);
-            (d.izle)(Anlik { sure: Duration::from_secs(1), seviye: 0.5, parca: None });
+            (d.izle)(Anlik { sure: Duration::from_secs(1), seviye: 0.5, sessiz: Duration::ZERO, parca: None });
             assert!(ses.elle_al(true));
             assert!((d.iptal)() && ses.dinliyor(), "arka kulak birakmali");
             assert!(!ses.elle_al(false), "ikinci basis yok sayilir");
@@ -1571,9 +1952,9 @@ mod tests {
             dinle: &dinle,
             cevir: &|_| unreachable!("birakilan kayit cevrilmez"),
             onizle: None,
-            hata_molasi: Duration::ZERO,
+            cabuk: false, hata_molasi: Duration::ZERO,
         };
-        let k = Kulaklar { on: kulak(&ses.on), arka: kulak(&ses.arka), soylenen: &|| None };
+        let k = Kulaklar { on: kulak(&ses.on), arka: kulak(&ses.arka), soylenen: &|| None, sustur: &|| {} };
         let no = ses.sohbet.ac().unwrap();
         ses.sohbet_dongusu(no, &u, &StopToken::new(), &AtomicBool::new(true), &tx, &k);
         assert_eq!((tur.get(), ses.sahip.load(Ordering::SeqCst)), (1, ELLE), "eski dongu dugmenin mikrofonunu birakmamali");
@@ -1596,7 +1977,7 @@ mod tests {
                 },
                 cevir: &|_| Ok(metin.into()),
                 onizle: None,
-                hata_molasi: Duration::ZERO,
+                cabuk: false, hata_molasi: Duration::ZERO,
             };
             let d = kulak.dinle_tam(&u, &stop, &|| true, &devam_bekler, &dur_komutu_mu).unwrap();
             let r = ses.elle_duyulan(d);
@@ -1617,7 +1998,7 @@ mod tests {
     #[test]
     fn yazici_mesgulken_iptal_beklemez() {
         let ses = Ses::new();
-        let tutan = ses.yazici.lock().unwrap();
+        let tutan = ses.yazici.yer.lock().unwrap();
         let bas = Instant::now();
         std::thread::scope(|s| {
             let t = s.spawn(|| ses.yaziya_cevir(&[0.0; 8000], &ses.arka.iptal));
@@ -1685,7 +2066,7 @@ mod tests {
         let u = SahteYuzey::default();
         let duy = |cevir: &dyn Fn(&[f32]) -> Result<String, String>| {
             ses.on.iptal.store(false, Ordering::SeqCst);
-            let kulak = Kulak { bayrak: &ses.on, dinle: &|_, _| Ok(Some(vec![0.0; 8])), cevir, onizle: None, hata_molasi: Duration::ZERO };
+            let kulak = Kulak { bayrak: &ses.on, dinle: &|_, _| Ok(Some(vec![0.0; 8])), cevir, onizle: None, cabuk: false, hata_molasi: Duration::ZERO };
             kulak.dinle_ve_cevir(&u, &stop, &|| true, None)
         };
         assert_eq!(duy(&|_| Ok("aç".into())), Ok(Duyulan::Metin("aç".into())));
@@ -1721,10 +2102,10 @@ mod tests {
             dinle: &dinle,
             cevir: &|_| unreachable!(),
             onizle: None,
-            hata_molasi: Duration::ZERO,
+            cabuk: false, hata_molasi: Duration::ZERO,
         };
         let no = ses.sohbet.ac().unwrap();
-        let k = Kulaklar { on: kulak(), arka: kulak(), soylenen: &|| None };
+        let k = Kulaklar { on: kulak(), arka: kulak(), soylenen: &|| None, sustur: &|| {} };
         ses.sohbet_dongusu(no, &u, &StopToken::new(), &AtomicBool::new(false), &tx, &k);
         assert_eq!(deneme.get(), HATA_SINIRI);
         assert!(!ses.sohbet.var_mi() && !ses.dinliyor());
@@ -1753,9 +2134,9 @@ mod tests {
             dinle: &|_, _| Ok(Some(vec![0.0; 8])),
             cevir: &cevir,
             onizle: None,
-            hata_molasi: Duration::ZERO,
+            cabuk: false, hata_molasi: Duration::ZERO,
         };
-        let k = Kulaklar { on: kulak(), arka: kulak(), soylenen: &|| None };
+        let k = Kulaklar { on: kulak(), arka: kulak(), soylenen: &|| None, sustur: &|| {} };
         ses.sohbet_dongusu(eski, &u, &StopToken::new(), &AtomicBool::new(false), &tx, &k);
         assert!(ses.sohbet.acik_mi(yeni.get()), "yeni oturum acik kalmali");
         assert!(rx.try_recv().is_err(), "kapatilan oturumun komutu gitmemeli");
@@ -1763,12 +2144,151 @@ mod tests {
     }
 
     #[test]
-    fn vram_uyut_yuklu_degilken_guvenli() {
+    fn model_ancak_suresi_dolunca_ve_kullanilmiyorken_birakilir() {
+        let dk = |n: u64| Duration::from_secs(n * 60);
+        assert_eq!(bosta_siniri(0), None);
+        assert_eq!(bosta_siniri(10), Some(dk(10)));
+        assert!(birakilsin_mi(dk(10), bosta_siniri(10), false));
+        assert!(!birakilsin_mi(dk(10) - Duration::from_millis(1), bosta_siniri(10), false));
+        assert!(!birakilsin_mi(dk(600), bosta_siniri(10), true), "kullanimda");
+        assert!(!birakilsin_mi(dk(600), bosta_siniri(0), false), "0: hic");
+        assert!(!birakilsin_mi(dk(600), bosta_siniri(u32::MAX), false));
+    }
+
+    #[test]
+    fn dinleme_acikken_model_kullanimda_sayilir() {
         let ses = Ses::new();
-        ses.vram_uyut_gerekirse();
-        *ses.son_kullanim.lock().unwrap() = Some(Instant::now() - Duration::from_secs(1000));
-        ses.vram_uyut_gerekirse();
-        assert!(ses.yazici.lock().unwrap().is_none());
+        assert!(!ses.kullanimda());
+        let m = ses.mikrofon(&|| false).unwrap().unwrap();
+        assert!(ses.kullanimda(), "dikte, not, ses ayari");
+        drop(m);
+        assert!(!ses.kullanimda());
+        let no = ses.sohbet.ac().unwrap();
+        assert!(ses.kullanimda(), "surekli dinleme");
+        assert!(ses.sohbet.bitir(no) && !ses.kullanimda());
+        ses.sahip.store(ARKA + 5, Ordering::SeqCst);
+        assert!(ses.kullanimda(), "is surerken dinleme");
+    }
+
+    /// Her birakilista sayaci artiran sahte model.
+    struct Sahte(Arc<AtomicU64>, Arc<AtomicBool>);
+    impl Drop for Sahte {
+        fn drop(&mut self) {
+            assert!(!self.1.load(Ordering::SeqCst), "ceviri surerken birakildi");
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    type SahteDepo = (Arc<Depo<Sahte>>, Arc<AtomicU64>, Arc<AtomicBool>);
+    fn sahte_depo(yukleme: Duration) -> SahteDepo {
+        let (birakilan, ceviride) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        let (b, c) = (birakilan.clone(), ceviride.clone());
+        let depo = Depo::new(move |y| if y.is_none() {
+            std::thread::sleep(yukleme);
+            *y = Some(Sahte(b.clone(), c.clone()));
+        });
+        (Arc::new(depo), birakilan, ceviride)
+    }
+
+    #[test]
+    fn bosta_model_birakilir_ve_yeniden_yuklenir() {
+        let (d, birakilan, _) = sahte_depo(Duration::ZERO);
+        let hemen = Some(Duration::ZERO);
+        assert!(!d.uyut(hemen, &|| false), "yuklu degil");
+        drop(d.hazirla());
+        assert!(!d.uyut(None, &|| false) && !d.uyut(bosta_siniri(10), &|| false) && !d.uyut(hemen, &|| true));
+        assert_eq!(birakilan.load(Ordering::SeqCst), 0);
+        // Kilit alinirken tusa basildi.
+        let sorulan = Cell::new(0);
+        assert!(!d.uyut(hemen, &|| sorulan.replace(sorulan.get() + 1) > 0));
+        {
+            let _ceviri = d.al(&AtomicBool::new(false)).unwrap();
+            assert!(!d.uyut(hemen, &|| false), "ceviri suruyor");
+        }
+        assert!(d.uyut(hemen, &|| false) && !d.uyut(hemen, &|| false));
+        assert_eq!(birakilan.load(Ordering::SeqCst), 1);
+        assert!(d.hazirla().is_some());
+    }
+
+    #[test]
+    fn kullanim_bitince_sure_bastan_sayilir() {
+        let (d, ..) = sahte_depo(Duration::ZERO);
+        let sinir = Duration::from_millis(300);
+        drop(d.hazirla());
+        std::thread::sleep(sinir);
+        assert!(!d.uyut(Some(sinir), &|| true));
+        assert!(!d.uyut(Some(sinir), &|| false), "dinleme az once kapandi");
+        std::thread::sleep(sinir);
+        drop(d.al(&AtomicBool::new(false)).unwrap());
+        assert!(!d.uyut(Some(sinir), &|| false), "ceviri az once bitti");
+        std::thread::sleep(sinir);
+        assert!(d.uyut(Some(sinir), &|| false));
+    }
+
+    #[test]
+    fn mikrofon_alininca_model_arkada_yuklenir() {
+        let (tx, rx) = channel();
+        let ses = Ses::yukleyiciyle(move |_| {
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = tx.send(());
+        });
+        let bas = Instant::now();
+        assert!(ses.elle_al(true));
+        assert!(bas.elapsed() < Duration::from_millis(250), "kayit yuklemeyi beklemez");
+        rx.recv_timeout(Duration::from_secs(5)).expect("tusla yuklenmeli");
+        ses.sahip.store(BOS, Ordering::SeqCst);
+        let _m = ses.mikrofon(&|| false).unwrap().unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).expect("dikte ve notla yuklenmeli");
+    }
+
+    #[test]
+    fn yuklenirken_soylenen_cevrilir_iptal_beklemez() {
+        let (d, ..) = sahte_depo(Duration::from_millis(400));
+        d.arkada_hazirla();
+        while d.dene().is_some() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let bas = Instant::now();
+        assert!(d.al(&AtomicBool::new(true)).is_err());
+        assert!(bas.elapsed() < Duration::from_millis(200));
+        assert!(d.al(&AtomicBool::new(false)).unwrap().is_some());
+    }
+
+    #[test]
+    fn birakma_ve_ceviri_yarisinda_istek_kaybolmaz() {
+        let (d, birakilan, ceviride) = sahte_depo(Duration::ZERO);
+        let (bitti, iptal) = (AtomicBool::new(false), AtomicBool::new(false));
+        let cevrilen = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !bitti.load(Ordering::SeqCst) {
+                    d.uyut(Some(Duration::ZERO), &|| false);
+                    std::thread::yield_now();
+                }
+            });
+            let isler: Vec<_> = (0..3)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut n = 0;
+                        for _ in 0..100 {
+                            d.arkada_hazirla();
+                            let mut y = d.al(&iptal).unwrap();
+                            (d.yukle)(&mut y);
+                            ceviride.store(true, Ordering::SeqCst);
+                            std::thread::yield_now();
+                            n += u32::from(y.is_some());
+                            ceviride.store(false, Ordering::SeqCst);
+                        }
+                        n
+                    })
+                })
+                .collect();
+            let n: u32 = isler.into_iter().map(|i| i.join().unwrap()).sum();
+            while birakilan.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            bitti.store(true, Ordering::SeqCst);
+            n
+        });
+        assert_eq!(cevrilen, 300);
     }
 
     #[test]

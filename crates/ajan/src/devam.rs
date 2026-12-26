@@ -78,10 +78,23 @@ fn sade(metin: &str) -> String {
     v.join(" ")
 }
 
+/// "İzin sorma, devam et" onay kapisini acmaz; yalniz yarim isi surdurur.
+fn sorma_sozunu_at(mut s: &str) -> &str {
+    const SOZLER: [&str; 22] = [
+        "bana izin sorma", "benden izin isteme", "izin sorma", "izin sormadan", "izin isteme", "izin istemeden", "onay sorma", "onay sormadan",
+        "onay isteme", "onay istemeden", "soru sorma", "soru sormadan", "bir sey sorma", "bir sey sormadan", "bana sorma", "bana sormadan",
+        "sorma", "sormadan", "durma", "durmadan", "bekleme", "beklemeden",
+    ];
+    while let Some(k) = SOZLER.iter().find_map(|k| s.strip_prefix(k).and_then(|r| r.strip_prefix(' ')).or_else(|| s.strip_suffix(k)?.strip_suffix(' '))) {
+        s = k;
+    }
+    s
+}
+
 /// Butun cumle yarida kalan isi surdurmek mi? "Müziğe devam et" ve "videoyu devam ettir" degildir.
 pub fn komut_mu(metin: &str) -> bool {
     matches!(
-        sade(metin).as_str(),
+        sorma_sozunu_at(&sade(metin)),
         "devam" | "devam et" | "devam etsene" | "devam eder misin" | "devam edebilirsin" | "devam edebilir misin" | "devam edelim" | "kaldigin yerden"
             | "kaldigin yerden devam" | "kaldigin yerden devam et" | "kaldigin yerden devam eder misin" | "kaldigin yerden surdur"
             | "kaldigimiz yerden devam" | "kaldigimiz yerden devam et" | "kaldigimiz yerden devam edelim" | "surdur" | "isi surdur" | "ise devam et"
@@ -110,6 +123,24 @@ pub fn hazir_bekle(stop: &StopToken, sure: Duration) {
     }
 }
 
+/// Dokunulunca is en cok bu kadar kez kendiliginden surer; sonra kullaniciya kalir.
+pub const EN_COK_SURDUR: u32 = 5;
+/// Kullanici bundan uzun sure ara vermeden calisirsa is birakilir.
+pub const EL_SINIRI: Duration = Duration::from_secs(60);
+
+/// Modelsiz isi, araya giren kullanici elini cekince yeniden yapar. `yap` `(sonuc, surer mi)` dondurur;
+/// `surer mi` dokunus yuzunden yarida kalan ve yinelenmesi zararsiz is icin `true`dur.
+pub fn surdurerek<T>(stop: &StopToken, mut yap: impl FnMut() -> (T, bool)) -> T {
+    for _ in 0..EN_COK_SURDUR {
+        let esc = stop.esc_sayisi();
+        let (r, surer) = yap();
+        if !surer || !stop.el_bekle(esc, EL_SINIRI, || false) {
+            return r;
+        }
+    }
+    yap().0
+}
+
 /// Onceki izin ardina yenisini ekler; sigmazsa en eski adimlar duser.
 pub fn iz_birlestir(once: &str, yeni: &str) -> String {
     let t = format!("{once}{yeni}");
@@ -129,6 +160,7 @@ pub const SORULDU: &str = "- (araçlar kullanıldı, sonunda soru soruldu)\n";
 
 /// Modele verilen aciklama; `iz` guvenilmez ad icerebilir.
 pub fn istem_notu(iz: &str) -> String {
+    let iz = &iz.replace('<', "‹");
     if iz.ends_with(SORULDU) {
         return format!(
             "Bu istekte araçları zaten kullandın ve cevabının sonunda kullanıcıya soru sordun:\n<yapilan>\n{iz}</yapilan>\n\
@@ -175,6 +207,15 @@ mod tests {
             "işe devam et lütfen", "devam", "devam eder misin?", "kaldığımız yerden devam edelim", "hadi devam et",
         ] {
             assert!(komut_mu(m), "{m}");
+        }
+        for m in [
+            "izin sorma devam et", "İzin sorma, devam et.", "sorma devam et", "sormadan devam et", "devam et izin sorma", "onay isteme devam et",
+            "izin istemeden devam et", "durma devam et", "bana sorma, sen devam et", "Ajan izin sorma soru sorma devam et lütfen", "beklemeden kaldığın yerden devam et",
+        ] {
+            assert!(komut_mu(m), "{m}");
+        }
+        for m in ["izin sorma", "sorma", "durma", "izin sorma mesajı gönder", "sorma müziğe devam et", "devam etme sorma", "ona sorma devam et yaz"] {
+            assert!(!komut_mu(m), "{m}");
         }
         for m in [
             "videoyu devam ettir", "müziği devam ettir", "müziğe devam et", "müzik devam etsin", "şarkıya devam et", "devam ettir", "diziye kaldığı yerden devam et",
@@ -231,6 +272,35 @@ mod tests {
         assert!(araya_girdi(&g, e), "eli cekince de is yarida kalmistir");
         g.stop();
         assert!(!araya_girdi(&g, e), "yeni istek ya da durdurma");
+    }
+
+    #[test]
+    fn modelsiz_is_el_cekilince_surer_esc_ve_durdurma_bitirir() {
+        let dene = |dokun: fn(&StopToken), kac: u32| {
+            let s = StopToken::new();
+            let mut n = 0;
+            surdurerek(&s, || {
+                n += 1;
+                let bas = s.epoch();
+                if n <= kac {
+                    dokun(&s);
+                }
+                ((), araya_girdi(&s, bas))
+            });
+            n
+        };
+        let kisa: fn(&StopToken) = |s| {
+            s.pause();
+            let t = s.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                t.clear_pause();
+            });
+        };
+        assert_eq!((dene(kisa, 0), dene(kisa, 1), dene(kisa, 2)), (1, 2, 3));
+        assert_eq!(dene(kisa, 99), EN_COK_SURDUR + 1, "sonsuza dek denenmez");
+        assert_eq!(dene(|s| s.stop(), 1), 1);
+        assert_eq!(dene(|s| { s.esc_basildi(); s.pause(); s.clear_pause() }, 1), 1, "Esc'ye basan surmesini istemez");
     }
 
     #[test]

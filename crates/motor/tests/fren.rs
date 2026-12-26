@@ -278,6 +278,19 @@ fn yarida_kalan_iste_gonderilen_yeniden_gitmez() {
     assert_eq!(m.sorulan(), 1);
 }
 
+/// Bilinen sohbet uygulamasi olmayan sitedeki mesaj alaninda da ses kuskusu soruyu geri getirir.
+#[test]
+fn kotu_duyulan_mesaj_baska_sitede_de_sorulur() {
+    for (kuskulu, siradan) in [(false, true), (true, false)] {
+        let m = M::whatsapp();
+        m.0.fake.with(|w| (w.win(1).exe, w.win(1).title) = ("chrome.exe".into(), "Instagram".into()));
+        m.0.engine.gonderimi_sor(kuskulu);
+        assert!(!m.mesaj("selam").1);
+        let r = m.0.fake.with(|w| w.asked.clone());
+        assert!(r.len() == 1 && r[0].siradan == siradan, "{r:?}");
+    }
+}
+
 #[test]
 fn emin_olunmayan_istekte_gonderim_siradan_sayilmaz() {
     let m = M::whatsapp();
@@ -387,7 +400,7 @@ fn reddedilen_onay_ve_engel_frenle_acilmaz() {
     m.0.fake.with(|w| w.approve = false);
     let r: Vec<_> = (0..3).map(|_| m.tus("enter")).collect();
     assert!(r.iter().all(|x| x.1) && ret(&r[2]), "{r:?}");
-    assert_eq!((m.giden(), m.sorulan()), (0, 2));
+    assert_eq!((m.giden(), m.sorulan()), (0, 1), "hayır denen soru yinelenmez");
 }
 
 #[test]

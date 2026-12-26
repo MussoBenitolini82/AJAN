@@ -47,10 +47,20 @@ fn kisayol_yolu() -> Result<PathBuf, String> {
     }
 }
 
+/// Kisayol dursa da Gorev Yoneticisi'nden kapatildiysa Windows onu baslatmaz.
+#[cfg(windows)]
+fn gorev_yoneticisinde_kapali() -> bool {
+    crate::bakim::olcum::kapali(windows::Win32::System::Registry::HKEY_CURRENT_USER, "StartupFolder", KISAYOL_ADI)
+}
+#[cfg(not(windows))]
+fn gorev_yoneticisinde_kapali() -> bool {
+    false
+}
+
 /// Otomatik baslatmanin acik olup olmadigini doner.
 #[allow(dead_code)]
 pub fn acik_mi() -> bool {
-    kisayol_yolu().map(|p| p.is_file()).unwrap_or(false)
+    kisayol_yolu().map(|p| p.is_file()).unwrap_or(false) && !gorev_yoneticisinde_kapali()
 }
 
 /// Otomatik baslatmayi acar (Windows: Startup `.lnk`, macOS: LaunchAgent `.plist`).
@@ -71,6 +81,20 @@ pub fn ac() -> Result<String, String> {
 
         crate::kisayol::olustur(&kisayol, &exe, calisma_dizini, Some("Ajan - Windows baslangic kisayolu"))
             .map_err(|e| format!("Başlangıç kısayolu oluşturulamadı: {e}"))?;
+        if gorev_yoneticisinde_kapali() {
+            use windows::core::w;
+            use windows::Win32::System::Registry::{RegDeleteKeyValueW, HKEY_CURRENT_USER};
+            let r = unsafe {
+                RegDeleteKeyValueW(
+                    HKEY_CURRENT_USER,
+                    w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder"),
+                    w!("Ajan.lnk"),
+                )
+            };
+            if r.is_err() {
+                return Err("Kısayol kondu ama Ajan, Görev Yöneticisi > Başlangıç uygulamaları'nda kapalı; oradan etkinleştir.".into());
+            }
+        }
 
         Ok(format!(
             "Windows başlangıçta otomatik başlatma açıldı.\nKısayol: `{}`",
@@ -176,7 +200,7 @@ pub fn komut_isle(arg: &str) -> String {
     match komut_coz(arg) {
         Komut::Durum => {
             let yol = kisayol_yolu().ok();
-            let acik = yol.as_deref().map(Path::is_file).unwrap_or(false);
+            let acik = yol.as_deref().map(Path::is_file).unwrap_or(false) && !gorev_yoneticisinde_kapali();
             durum_metni(acik, yol.as_deref())
         }
         Komut::Ac => match ac() {

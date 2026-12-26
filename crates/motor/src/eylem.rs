@@ -309,6 +309,12 @@ impl Ready {
             && self.seen.iter().map(key).eq(o.seen.iter().map(key))
             && self.semantic == o.semantic
     }
+
+    /// `o`, ayni ogenin fareyle basilacak hali mi? Ustune baska pencere acildiysa degildir.
+    fn ayni_dugme(&self, o: &Ready) -> bool {
+        let duz = |r: &Ready| Ready { window: r.window.clone(), live: r.live.clone(), focused: r.focused.clone(), ..Default::default() };
+        o.live.is_some() && o.hits.iter().all(|h| h.popup.is_none()) && duz(self).same(&duz(o))
+    }
 }
 
 fn needs_snapshot(a: &Action) -> bool {
@@ -659,6 +665,8 @@ impl Engine {
         }
         let mut pointer = false;
         let mut shown = None;
+        // Izin verildi ama dugmenin kendi eylemi yokmus: fareye donerken ayni soru yinelenmez.
+        let mut onayli: Option<(String, Ready)> = None;
         loop {
             // Onaydan once, girdi gonderilmeden: degisen hedef burada bir kez yenilenebilir.
             let mut p = match self.prepare(run, a, pointer) {
@@ -714,9 +722,13 @@ impl Engine {
                     continue;
                 }
             }
+            let mut izinli = None;
             if let Risk::Confirm(why) = risk {
                 self.iz_birak();
-                p = self.confirmed(run, a, p, (&why, siradan), yine, pointer)?;
+                if !onayli.as_ref().is_some_and(|(n, o)| *n == why && o.ayni_dugme(&p)) {
+                    p = self.confirmed(run, a, p, (&why, siradan), yine, pointer)?;
+                }
+                izinli = Some(why);
             }
             self.guard(run)?;
             if shown.is_none() {
@@ -730,6 +742,7 @@ impl Engine {
                         && self.mode() == Mode::Drive =>
                 {
                     pointer = true;
+                    onayli = izinli.map(|n| (n, p));
                     self.guard(run)?;
                 }
                 r => {
@@ -1004,7 +1017,7 @@ impl Engine {
             }
         };
         let before = pixels(&p)?;
-        let detail = format!("{}.\nNeden soruluyor: {}", describe(a, &p), escape(why, 1000));
+        let detail = format!("{}.\nNeden soruluyor: {}", describe(a, &p), kisa_neden(why));
         // Soru acikken girdi gondermiyoruz: nobet kapali, onaylayan fare duraklatma sayilmaz.
         // Cevaptan sonra her dokunus duraklatir; taban yenilenmedigi icin duraklama onayi yener.
         (self.parts.active)(false);
@@ -1051,9 +1064,17 @@ impl Engine {
                 self.0.store(true, Ordering::SeqCst);
             }
         }
+        // "Hayır" denen soru ayni gorevde hemen yeniden sorulmaz; model israr etse de cevap aynidir.
+        // Gorevi bildirmeyen (0) dis istemcide yeni istek ayirt edilemez, orada hep sorulur.
+        let gorev = lock(&self.fren).gorev();
+        let soru = format!("{}\n{}", req.title, req.detail);
+        if lock(&self.ret).as_ref().is_some_and(|(g, s, t)| gorev != 0 && *g == gorev && *s == soru && t.elapsed() < RET_SURESI) {
+            return Err(Error::Denied);
+        }
         let child = StopToken::new();
         let done = AtomicBool::new(false);
         let turn = self.mode_turn();
+        let basla = Instant::now();
         let mode_moved = || self.mode_changing() || self.mode_turn() != turn;
         let parent = &self.parts.stop;
         let yes = std::thread::scope(|s| {
@@ -1081,7 +1102,13 @@ impl Engine {
         }
         match yes {
             true => Ok(()),
-            false => Err(Error::Denied),
+            false => {
+                // Suresi dolan soru "hayir" degildir.
+                if basla.elapsed() < self.cfg.confirm_timeout {
+                    *lock(&self.ret) = Some((gorev, soru, Instant::now()));
+                }
+                Err(Error::Denied)
+            }
         }
     }
 
@@ -1263,6 +1290,14 @@ impl Engine {
                     let same = r.focused.as_ref().map(key) == focus_of(snap).map(key) && w.title == seen.title;
                     if run.older && !run.sent && !same {
                         return Err(Error::Stale(format!("{} gecerli son ekran degil", snap.id)));
+                    }
+                    // Model dusunurken kullanici baska bir alana gectiyse onun yazdigi yere yazilmaz.
+                    // Ayni yerde yeniden cizilen kutu ayni kutudur.
+                    let baska = |(f, g): (&Element, &Element)| {
+                        editable(f) && editable(g) && f.runtime_id != g.runtime_id && (&f.name, f.rect) != (&g.name, g.rect)
+                    };
+                    if matches!(a, Action::Type { .. }) && !run.sent && r.focused.as_ref().zip(focus_of(snap)).is_some_and(baska) {
+                        return Err(Error::Stale("odak baska bir ogede".into()));
                     }
                 }
             }
@@ -1539,6 +1574,13 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+const RET_SURESI: Duration = Duration::from_secs(60);
+
+/// Kartta gorunen neden: "onay gerektirir" zaten sorunun kendisidir.
+pub(crate) fn kisa_neden(n: &str) -> String {
+    escape(&n.replace(", onay gerektirir", "").replace(" onay gerektirir", ""), 1000)
 }
 
 /// Basilan ogenin kendisi.

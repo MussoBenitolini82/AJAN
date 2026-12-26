@@ -1,4 +1,4 @@
-//! Türkçe metin seslendirme modülü (Windows SAPI 5 / Piper, macOS `say`).
+//! Türkçe metin seslendirme modülü (Windows EMA / Piper / SAPI 5, macOS `say`).
 //! Dosya: `crates/ses/src/konus.rs`
 
 #[cfg(windows)]
@@ -25,6 +25,7 @@ use windows::Win32::Foundation::FALSE;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT, SND_PURGE};
 #[cfg(windows)]
 use windows::Win32::Media::Speech::{
+    SPRS_DONE, SPVOICESTATUS,
     IEnumSpObjectTokens, ISpObjectToken, ISpObjectTokenCategory, ISpVoice, SpObjectTokenCategory,
     SpVoice, SPCAT_VOICES, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK,
 };
@@ -41,10 +42,36 @@ static WAV_SAYAC: AtomicU64 = AtomicU64::new(1);
 /// Son seslendirilen metin ve bittigi (tahmini) an; None: suruyor.
 static SOYLENEN: Mutex<Option<(String, Option<Instant>)>> = Mutex::new(None);
 
+/// Varsayilan cikis kulaklik mi: oyleyse mikrofon Ajan'in sesini duymaz.
+static KULAKLIK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Kulaklik sayilan cikistan ses mikrofona geliyor (jaka takili hoparlor).
+static YANKILI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Mikrofonda Ajan'in kendi sozu duyuldu: cikis bundan sonra hoparlor sayilir.
+pub fn yanki_duyuldu() {
+    YANKILI.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Ajan'in sesli okudugu metin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Soylenen {
+    pub metin: String,
+    /// Bittiginden beri gecen sure; None: hala okunuyor.
+    pub gecen: Option<Duration>,
+    pub kulaklik: bool,
+}
+
 /// Su anda ya da en cok `pay` once seslendirilen metin: mikrofon onu kullanicinin sozu sanmasin.
-pub fn soylenen(pay: Duration) -> Option<String> {
+pub fn soylenen(pay: Duration) -> Option<Soylenen> {
     let s = SOYLENEN.lock().unwrap_or_else(|e| e.into_inner());
-    s.as_ref().filter(|(_, bitis)| bitis.is_none_or(|b| Instant::now() < b + pay)).map(|(m, _)| m.clone())
+    let (m, bitis) = s.as_ref()?;
+    let gecen = bitis.map(|b| b.elapsed());
+    gecen.is_none_or(|g| g < pay).then(|| Soylenen {
+        metin: m.clone(),
+        gecen,
+        kulaklik: KULAKLIK.load(std::sync::atomic::Ordering::SeqCst) && !YANKILI.load(std::sync::atomic::Ordering::SeqCst),
+    })
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
@@ -129,6 +156,10 @@ const TURKCE_DIL_OZNITELIKLERI: [PCWSTR; 3] = [w!("Language=041f"), w!("Language
 const KONUSMA_BAYRAKLARI: u32 =
     (SPF_ASYNC.0 as u32) | (SPF_PURGEBEFORESPEAK.0 as u32) | (SPF_IS_NOT_XML.0 as u32);
 
+/// `SOYLENEN`e yazan testler birbirini bozmasin.
+#[cfg(test)]
+static SIRA: Mutex<()> = Mutex::new(());
+
 /// Mevcut konuşmayı anında kesme bayrakları.
 #[cfg(windows)]
 const SUSMA_BAYRAKLARI: u32 = (SPF_ASYNC.0 as u32) | (SPF_PURGEBEFORESPEAK.0 as u32);
@@ -136,9 +167,20 @@ const SUSMA_BAYRAKLARI: u32 = (SPF_ASYNC.0 as u32) | (SPF_PURGEBEFORESPEAK.0 as 
 #[cfg(windows)]
 mod win_impl {
     use super::*;
+    use crate::dalga::{Cikis, Dalga};
+    use crate::ema::{self, Durum, Ema};
+    use std::collections::VecDeque;
+    use windows::Win32::Media::Audio::{
+        eConsole, eRender, Headphones, Headset, IMMDeviceEnumerator, MMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor,
+    };
+    use windows::Win32::System::Com::STGM_READ;
 enum Komut {
     Soyle(String),
+    /// Suren sozu kesmeden ardina ekler.
+    Ekle(String),
     Sus,
+    /// EMA'dan haber var.
+    Uyan,
     Kapat,
 }
 
@@ -174,26 +216,29 @@ pub struct Konusmaci {
 }
 
 impl Konusmaci {
-    /// Kendi iş parçacığını başlatır; varsa yerel sinir ağı Türkçe ses (Piper), yoksa SAPI 5 kullanır.
+    /// Kendi iş parçacığını başlatır; varsa yerel sinir ağı Türkçe ses (EMA, sonra Piper), yoksa SAPI 5 kullanır.
     pub fn yeni() -> Result<Self, String> {
         Self::yeni_secenekli(None, None, true)
     }
 
-    /// İsteğe bağlı Piper yolu/modeli ile konuşmacıyı başlatır. `piper_kullan: false` SAPI 5'e zorlar.
+    /// İsteğe bağlı Piper yolu/modeli ile konuşmacıyı başlatır. Elle seçilen Piper EMA'nın önüne geçer.
+    /// `piper_kullan: false` SAPI 5'e zorlar.
     pub fn yeni_secenekli(
         piper_exe: Option<&Path>,
         piper_model: Option<&Path>,
         piper_kullan: bool,
     ) -> Result<Self, String> {
         let piper = if piper_kullan { piper_bul(piper_exe, piper_model) } else { None };
+        let ema = if piper_kullan && piper_exe.is_none() && piper_model.is_none() { ema::bul() } else { None };
         let (komut_tx, komut_rx) = mpsc::channel::<Komut>();
         let (hazir_tx, hazir_rx) = mpsc::sync_channel::<Result<String, String>>(1);
         let konusuyor = Arc::new(AtomicBool::new(false));
         let k_bayrak = konusuyor.clone();
+        let uyandir = komut_tx.clone();
 
         let is_parcacigi = thread::Builder::new()
             .name("ses-konusmaci".to_string())
-            .spawn(move || is_parcacigi_dongusu(piper, k_bayrak, komut_rx, hazir_tx))
+            .spawn(move || is_parcacigi_dongusu(ema, piper, k_bayrak, komut_rx, uyandir, hazir_tx))
             .map_err(|e| format!("Ses iş parçacığı başlatılamadı: {e}"))?;
 
         match hazir_rx.recv() {
@@ -229,7 +274,15 @@ impl Konusmaci {
         }
     }
 
-    /// O an okunmakta olan konuşmayı keser.
+    /// Metni, okunmakta olanın ardından seslendirir.
+    pub fn ekle(&self, metin: &str) {
+        let temiz = metni_temizle(metin);
+        if !temiz.is_empty() {
+            self.komut_gonder(Komut::Ekle(temiz));
+        }
+    }
+
+    /// Okunanı da sırada bekleyenleri de keser.
     pub fn sus(&self) {
         self.komut_gonder(Komut::Sus);
     }
@@ -262,11 +315,13 @@ impl Drop for Konusmaci {
     }
 }
 
-/// Arka plan iş parçacığı: Piper varsa sinir ağı Türkçe sesi kullanır, yoksa SAPI 5'e düşer.
+/// Arka plan iş parçacığı: EMA ya da Piper varsa sinir ağı Türkçe sesi kullanır, yoksa SAPI 5'e düşer.
 fn is_parcacigi_dongusu(
+    ema: Option<PathBuf>,
     piper: Option<PiperAyar>,
     konusuyor: Arc<AtomicBool>,
     komut_rx: mpsc::Receiver<Komut>,
+    uyandir: mpsc::Sender<Komut>,
     hazir_tx: mpsc::SyncSender<Result<String, String>>,
 ) {
     let _com = match ComKoruyucu::baslat() {
@@ -282,7 +337,17 @@ fn is_parcacigi_dongusu(
         turkce_ses_sec(s);
     }
 
-    let ad = if let Some(ref p) = piper {
+    // Model arkada yuklenir; ilk soz gerekirse onu bekler.
+    let baslat = || {
+        let uyandir = uyandir.clone();
+        Ema::baslat(ema.as_deref()?, move || {
+            let _ = uyandir.send(Komut::Uyan);
+        })
+    };
+    let ema = baslat();
+    let ad = if ema.is_some() {
+        "EMA".to_string()
+    } else if let Some(ref p) = piper {
         let model_adi = p.model.file_stem().and_then(|s| s.to_str()).unwrap_or("tr");
         format!("Piper ({model_adi})")
     } else if let Some(ref s) = ses {
@@ -297,79 +362,302 @@ fn is_parcacigi_dongusu(
         return;
     }
 
-    let mut aktif_wav: Option<Vec<u8>> = None;
-    let mut bitis: Option<Instant> = None;
+    let mut yedek = YedekSes { piper, ses, aktif_wav: None, suren: None };
+    dongu(ema, baslat, || Dalga::ac().map(|d| Box::new(d) as Box<dyn Cikis>), &mut yedek, &konusuyor, &komut_rx);
+}
 
-    loop {
-        let ilk_komut = if let Some(son) = bitis {
-            let kalan = son.saturating_duration_since(Instant::now());
-            if kalan.is_zero() {
-                bitis = None;
-                sustu(&konusuyor);
-                continue;
-            }
-            match komut_rx.recv_timeout(kalan.min(Duration::from_millis(50))) {
-                Ok(k) => k,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
+/// EMA okuyamayinca konusan ses.
+trait Yedek {
+    /// false: hicbir ses yok.
+    fn seslendir(&mut self, metin: &str) -> bool;
+    fn bitti(&mut self) -> bool;
+    fn sustur(&mut self);
+}
+
+/// Piper, o da yoksa SAPI 5.
+struct YedekSes {
+    piper: Option<PiperAyar>,
+    ses: Option<ISpVoice>,
+    aktif_wav: Option<Vec<u8>>,
+    /// Okunan cumlenin basladigi ve en gec bitecegi an.
+    suren: Option<(Instant, Instant)>,
+}
+
+impl Yedek for YedekSes {
+    fn seslendir(&mut self, metin: &str) -> bool {
+        let bas = Instant::now();
+        if let Some(sure) = self.piper.as_ref().and_then(|p| piper_seslendir(p, metin, &mut self.aktif_wav)) {
+            self.suren = Some((bas, Instant::now() + sure));
+        } else if let Some(ref s) = self.ses {
+            // Biten WAV birakilir: yoksa SAPI'nin sustugu gorulmez.
+            piper_sustur(&mut self.aktif_wav);
+            seslendir(s, metin);
+            // Bitisi SAPI bildirir; bu yalniz ses motoru takilirsa gecerli ust sinirdir.
+            self.suren = Some((bas, bas + Duration::from_millis(metin.chars().count() as u64 * 200 + 3000)));
         } else {
+            return false;
+        }
+        true
+    }
+
+    fn bitti(&mut self) -> bool {
+        let Some((bas, son)) = self.suren else { return true };
+        let sapi_bitti = || self.aktif_wav.is_none() && bas.elapsed() > SAPI_BASLAMA && self.ses.as_ref().is_some_and(sapi_sustu);
+        let bitti = Instant::now() >= son || sapi_bitti();
+        if bitti {
+            self.suren = None;
+        }
+        bitti
+    }
+
+    fn sustur(&mut self) {
+        self.suren = None;
+        piper_sustur(&mut self.aktif_wav);
+        if let Some(ref s) = self.ses {
+            sustur(s);
+        }
+    }
+}
+
+/// EMA'nin okudugu cumle: sesi parca parca gelir.
+struct Cumle {
+    metin: String,
+    parcalar: Vec<Vec<u8>>,
+    uretildi: bool,
+    /// Sesi eksik kaldi: yedek sesle bastan okunur.
+    olmadi: bool,
+}
+
+enum Calan {
+    Ema(Cumle),
+    Yedek,
+}
+
+/// EMA'nin cumleleri arasindaki nefes.
+const NEFES: Duration = Duration::from_millis(200);
+/// Soz bitince cikis bu kadar acik kalir: aygittaki son ses kesilmez, ardindan gelen soz beklemez.
+const ACIK_KALMA: Duration = Duration::from_secs(1);
+
+/// Olen ya da takilan EMA en erken bu kadar sonra yeniden baslatilir.
+const YENIDEN: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(60) };
+
+fn vazgec(ema: &mut Option<Ema>) {
+    if ema.as_mut().is_some_and(|e| !e.vazgec()) {
+        *ema = None;
+    }
+}
+
+fn dongu(
+    mut ema: Option<Ema>,
+    baslat: impl Fn() -> Option<Ema>,
+    ac: impl Fn() -> Option<Box<dyn Cikis>>,
+    yedek: &mut dyn Yedek,
+    konusuyor: &AtomicBool,
+    komut_rx: &mpsc::Receiver<Komut>,
+) {
+    let mut kuyruk: VecDeque<String> = VecDeque::new();
+    // Ayni anda tek cumle uretilir: sesi bitene dek calan, sonra siradaki.
+    let mut siradaki: Option<Cumle> = None;
+    let mut calan: Option<Calan> = None;
+    let mut cikis: Option<Box<dyn Cikis>> = None;
+    // Ara vermeden okunan cumlelerin tamami: yanki buna bakilarak ayiklanir.
+    let mut okunan = String::new();
+    let mut son_ses = Instant::now();
+    let mut nefes = Instant::now();
+    // EMA'nin yoklugunun goruldugu ya da yeniden baslatildigi son an.
+    let mut oldu: Option<Instant> = None;
+
+    'dis: loop {
+        while let Some(e) = ema.as_mut() {
+            let d = e.durum();
+            if d == Durum::Bekle {
+                break;
+            }
+            if d == Durum::Olu {
+                ema = None;
+            }
+            let c = match calan.as_mut() {
+                Some(Calan::Ema(c)) if !c.uretildi => Some(c),
+                _ => siradaki.as_mut().filter(|c| !c.uretildi),
+            };
+            if let Some(c) = c {
+                match d {
+                    Durum::Parca(p) => c.parcalar.push(p),
+                    Durum::Bitti(tamam) => (c.uretildi, c.olmadi) = (true, !tamam),
+                    _ => (c.uretildi, c.olmadi) = (true, true),
+                }
+            }
+        }
+
+        let mut yedege = None;
+        let bitti = match calan.as_mut() {
+            Some(Calan::Ema(c)) => {
+                let kalan = cikis.as_mut().and_then(|d| {
+                    let caldi = c.parcalar.drain(..).all(|p| d.ekle(p));
+                    if caldi && !c.olmadi { d.kalan() } else { None }
+                });
+                if kalan.is_none() {
+                    yedege = Some(c.metin.clone());
+                    if !c.uretildi {
+                        vazgec(&mut ema);
+                    }
+                }
+                // Parca gecikmisse kuyruk bosalsa da cumle surer.
+                let bitti = c.uretildi && kalan == Some(Duration::ZERO);
+                if bitti {
+                    son_ses = Instant::now();
+                    nefes = son_ses + NEFES;
+                }
+                bitti
+            }
+            Some(Calan::Yedek) => yedek.bitti(),
+            None => false,
+        };
+        if bitti {
+            calan = None;
+            if kuyruk.is_empty() && siradaki.is_none() {
+                okunan.clear();
+                sustu(konusuyor);
+            }
+        }
+
+        // Siradaki cumlenin sesi, onceki okunurken hazirlanir.
+        let uretiliyor = matches!(&calan, Some(Calan::Ema(c)) if !c.uretildi);
+        if siradaki.is_none() && !uretiliyor && yedege.is_none() {
+            if let Some(metin) = kuyruk.pop_front() {
+                // Acilista bir kez gec kalan ses butun oturum boyunca yitirilmesin.
+                if ema.is_none() && oldu.get_or_insert_with(Instant::now).elapsed() >= YENIDEN {
+                    ema = baslat();
+                    oldu = Some(Instant::now());
+                }
+                // Yeniden yuklenirken soz bekletilmez, yedek ses okur.
+                let hazir = oldu.is_none() || ema.as_ref().is_some_and(Ema::hazir);
+                if hazir && ema.as_mut().is_some_and(|e| !e.iste(&metin)) {
+                    ema = None;
+                }
+                // Aygit, ses uretilirken acilir.
+                if hazir && ema.is_some() && cikis.is_none() {
+                    cikis = ac();
+                }
+                if hazir && cikis.is_none() {
+                    vazgec(&mut ema);
+                }
+                let olmadi = !hazir || ema.is_none() || cikis.is_none();
+                siradaki = Some(Cumle { metin, parcalar: Vec::new(), uretildi: olmadi, olmadi });
+                if okunan.is_empty() {
+                    KULAKLIK.store(kulaklik_mi(), Ordering::SeqCst);
+                }
+            }
+        }
+
+        if calan.is_none() && Instant::now() >= nefes {
+            if let Some(c) = siradaki.take_if(|c| c.uretildi || !c.parcalar.is_empty()) {
+                if !okunan.is_empty() {
+                    okunan.push(' ');
+                }
+                okunan.push_str(&c.metin);
+                soylenen_yaz(&okunan, None);
+                konusuyor.store(true, Ordering::SeqCst);
+                if c.olmadi || c.parcalar.is_empty() {
+                    yedege = Some(c.metin);
+                } else {
+                    // Onceki cumlede kopan aygit yeniden denenir.
+                    if cikis.is_none() {
+                        cikis = ac();
+                    }
+                    calan = Some(Calan::Ema(c));
+                    continue;
+                }
+            }
+        }
+        if let Some(metin) = yedege {
+            cikis = None;
+            if yedek.seslendir(&metin) {
+                calan = Some(Calan::Yedek);
+            } else {
+                calan = None;
+                if siradaki.take().is_some_and(|c| !c.uretildi) {
+                    vazgec(&mut ema);
+                }
+                kuyruk.clear();
+                okunan.clear();
+                sustu(konusuyor);
+            }
+            continue;
+        }
+
+        let bosta = calan.is_none() && siradaki.is_none();
+        if bosta && cikis.is_some() && son_ses.elapsed() >= ACIK_KALMA {
+            cikis = None;
+        }
+        let ilk = if bosta && cikis.is_none() {
             match komut_rx.recv() {
                 Ok(k) => k,
                 Err(_) => break,
             }
+        } else {
+            match komut_rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(k) => k,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         };
-
-        // Hızlı ardışık çağrılarda kuyruğu erit: Kapat önceliklidir,
-        // aksi halde yalnızca en son Soyle/Sus isteği uygulanır.
-        let mut son_komut = ilk_komut;
-        if !matches!(son_komut, Komut::Kapat) {
-            while let Ok(siradaki) = komut_rx.try_recv() {
-                son_komut = siradaki;
-                if matches!(son_komut, Komut::Kapat) {
-                    break;
+        let bol = |m: String| if ema.is_some() { ema::cumleler(&m) } else { vec![m] };
+        // Birikmis komutlar birlikte uygulanir: yeni soz ve susma, bekleyenleri de siler.
+        let mut kes = false;
+        for k in std::iter::once(ilk).chain(std::iter::from_fn(|| komut_rx.try_recv().ok())) {
+            match k {
+                Komut::Kapat => break 'dis,
+                Komut::Uyan => {}
+                Komut::Ekle(m) => kuyruk.extend(bol(m)),
+                Komut::Sus | Komut::Soyle(_) => {
+                    kes = true;
+                    kuyruk.clear();
+                    if let Komut::Soyle(m) = k {
+                        kuyruk.extend(bol(m));
+                    }
                 }
             }
         }
-
-        match son_komut {
-            Komut::Soyle(metin) => {
-                piper_sustur(&mut aktif_wav);
-                if let Some(ref s) = ses {
-                    sustur(s);
-                }
-                soylenen_yaz(&metin, None);
-                konusuyor.store(true, Ordering::SeqCst);
-                if let Some(sure) = piper.as_ref().and_then(|p| piper_seslendir(p, &metin, &mut aktif_wav)) {
-                    bitis = Some(Instant::now() + sure);
-                } else if let Some(ref s) = ses {
-                    seslendir(s, &metin);
-                    // SAPI icin yaklasik sure (saniyede ~14 karakter + 400 ms pay).
-                    let ms = (metin.chars().count() as u64 * 75).clamp(400, 20_000) + 400;
-                    bitis = Some(Instant::now() + Duration::from_millis(ms));
-                } else {
-                    sustu(&konusuyor);
-                    bitis = None;
-                }
+        if kes {
+            if let Some(d) = cikis.as_mut() {
+                d.kes();
             }
-            Komut::Sus => {
-                piper_sustur(&mut aktif_wav);
-                if let Some(ref s) = ses {
-                    sustur(s);
-                }
-                sustu(&konusuyor);
-                bitis = None;
+            yedek.sustur();
+            let suren = siradaki.take().is_some_and(|c| !c.uretildi) | matches!(calan.take(), Some(Calan::Ema(c)) if !c.uretildi);
+            if suren {
+                vazgec(&mut ema);
             }
-            Komut::Kapat => break,
+            son_ses = Instant::now();
+            nefes = son_ses;
+            okunan.clear();
+            sustu(konusuyor);
         }
     }
 
-    sustu(&konusuyor);
-    piper_sustur(&mut aktif_wav);
-    if let Some(ref s) = ses {
-        sustur(s);
-    }
-    drop(ses);
+    drop(cikis);
+    sustu(konusuyor);
+    yedek.sustur();
+}
+
+/// Yeni verilen metin hemen baslamaz; bu sureden once "bitti" sayilmaz.
+const SAPI_BASLAMA: Duration = Duration::from_millis(120);
+
+fn sapi_sustu(ses: &ISpVoice) -> bool {
+    let mut d = SPVOICESTATUS::default();
+    unsafe { ses.GetStatus(&mut d, std::ptr::null_mut()) }.is_ok() && d.dwRunningState == SPRS_DONE.0 as u32
+}
+
+/// Varsayilan cikis aygiti kulaklik mi? Bilinemezse hoparlor sayilir.
+fn kulaklik_mi() -> bool {
+    let bicim = || -> windows::core::Result<u32> {
+        unsafe {
+            let s: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let o = s.GetDefaultAudioEndpoint(eRender, eConsole)?.OpenPropertyStore(STGM_READ)?;
+            u32::try_from(&o.GetValue(&PKEY_AudioEndpoint_FormFactor)?)
+        }
+    };
+    bicim().is_ok_and(|b| b == Headphones.0 as u32 || b == Headset.0 as u32)
 }
 
 fn sustu(konusuyor: &AtomicBool) {
@@ -418,14 +706,17 @@ fn piper_seslendir(p: &PiperAyar, metin: &str, aktif_wav: &mut Option<Vec<u8>>) 
     let wav = if ok { std::fs::read(&yol).ok() } else { None };
     let _ = std::fs::remove_file(&yol);
     let wav = wav.filter(|b| b.len() > 44)?;
+    wav_cal(wav, aktif_wav)
+}
+
+fn wav_cal(wav: Vec<u8>, aktif_wav: &mut Option<Vec<u8>>) -> Option<Duration> {
+    // Onceki ses birakilmadan once calmayi kesmeli: tampon onun.
+    piper_sustur(aktif_wav);
     let sure = wav_suresi(&wav);
-    *aktif_wav = Some(wav);
-    if let Some(ref buf) = *aktif_wav {
-        let ptr = PCWSTR(buf.as_ptr() as *const u16);
-        let bayrak = SND_MEMORY | SND_ASYNC | SND_NODEFAULT;
-        if unsafe { PlaySoundW(ptr, None, bayrak) }.as_bool() {
-            return Some(sure);
-        }
+    let buf = aktif_wav.insert(wav);
+    let ptr = PCWSTR(buf.as_ptr() as *const u16);
+    if unsafe { PlaySoundW(ptr, None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) }.as_bool() {
+        return Some(sure);
     }
     *aktif_wav = None;
     None
@@ -507,6 +798,282 @@ fn sustur(ses: &ISpVoice) {
     // NULL metin + SPF_PURGEBEFORESPEAK aktif konuşmayı anında keser; SPF_ASYNC bloklamaz.
     let _ = unsafe { ses.Speak(PCWSTR::null(), SUSMA_BAYRAKLARI, None) };
 }
+
+#[cfg(test)]
+mod testler {
+    use super::*;
+    use crate::ema::testler::{parca, sahte};
+    use std::sync::MutexGuard;
+
+    #[derive(Default)]
+    struct Kayit {
+        /// Aygita verilen parcalarin ilk baytlari ve verildikleri an.
+        calinan: Vec<(u8, Instant)>,
+        bitis: Option<Instant>,
+        kesildi: Option<Instant>,
+        yedek: Vec<String>,
+        acilan: usize,
+        aygit_yok: bool,
+        /// Bu kadar parcadan sonra aygit kopar.
+        kopar: Option<usize>,
+    }
+
+    type Ortak = Arc<Mutex<Kayit>>;
+
+    struct SahteCikis(Ortak);
+
+    impl Cikis for SahteCikis {
+        fn ekle(&mut self, ses: Vec<u8>) -> bool {
+            let mut k = self.0.lock().unwrap();
+            let simdi = Instant::now();
+            k.calinan.push((ses[0], simdi));
+            let bas = k.bitis.map_or(simdi, |b| b.max(simdi));
+            k.bitis = Some(bas + Duration::from_micros(ses.len() as u64 * 1_000_000 / ema::BAYT_SN as u64));
+            true
+        }
+        fn kalan(&mut self) -> Option<Duration> {
+            let k = self.0.lock().unwrap();
+            if k.kopar.is_some_and(|n| k.calinan.len() >= n) {
+                return None;
+            }
+            Some(k.bitis.map_or(Duration::ZERO, |b| b.saturating_duration_since(Instant::now())))
+        }
+        fn kes(&mut self) {
+            let mut k = self.0.lock().unwrap();
+            (k.bitis, k.kesildi) = (None, Some(Instant::now()));
+        }
+    }
+
+    struct SahteYedek(Ortak, Instant);
+
+    impl Yedek for SahteYedek {
+        fn seslendir(&mut self, metin: &str) -> bool {
+            self.0.lock().unwrap().yedek.push(metin.into());
+            self.1 = Instant::now() + Duration::from_millis(80);
+            true
+        }
+        fn bitti(&mut self) -> bool {
+            Instant::now() >= self.1
+        }
+        fn sustur(&mut self) {
+            self.1 = Instant::now();
+        }
+    }
+
+    struct Duzen {
+        k: Konusmaci,
+        kayit: Ortak,
+        /// `SOYLENEN` ortak: bu testler sirayla kosar.
+        _sira: MutexGuard<'static, ()>,
+    }
+
+    /// Her cumle, bas harfiyle dolu `n` adet 100 ms'lik parca olarak, aralarinda 30 ms ile "uretilir".
+    /// 'x' ile baslayan cumlede surec ilk parcadan sonra olur, 'o' ile baslayan okunamaz.
+    fn kur(n: usize, kayit: Kayit) -> Duzen {
+        let _sira = SIRA.lock().unwrap_or_else(|e| e.into_inner());
+        let kayit = Arc::new(Mutex::new(kayit));
+        let (tx, rx) = mpsc::channel();
+        let konusuyor = Arc::new(AtomicBool::new(false));
+        let (ortak, bayrak, uyandir) = (kayit.clone(), konusuyor.clone(), tx.clone());
+        let is_parcacigi = thread::spawn(move || {
+            let uretim = move |no, m: &str, cik: &mut dyn Write| {
+                let harf = m.bytes().next().unwrap_or(0);
+                for i in 0..if harf == 0 || harf == b'o' { 0 } else { n } {
+                    if i > 0 {
+                        thread::sleep(Duration::from_millis(30));
+                    }
+                    let _ = cik.write_all(&parca(no, &[harf; ema::BAYT_SN as usize / 10]));
+                    assert_ne!(harf, b'x', "sahte surec oldu");
+                }
+                let _ = cik.write_all(&parca(no, b""));
+            };
+            let baslat = || {
+                let uyandir = uyandir.clone();
+                Some(sahte(uretim, move || {
+                    let _ = uyandir.send(Komut::Uyan);
+                }))
+            };
+            let o = ortak.clone();
+            let ac = move || {
+                o.lock().unwrap().acilan += 1;
+                (!o.lock().unwrap().aygit_yok).then(|| Box::new(SahteCikis(o.clone())) as Box<dyn Cikis>)
+            };
+            dongu(baslat(), baslat, ac, &mut SahteYedek(ortak, Instant::now()), &bayrak, &rx);
+        });
+        let k = Konusmaci { ad: "sahte".into(), konusuyor, gonderici: Mutex::new(Some(tx)), is_parcacigi: Some(is_parcacigi) };
+        Duzen { k, kayit, _sira }
+    }
+
+    impl Duzen {
+        fn bekle(&self, kosul: impl Fn(&Self) -> bool) -> Duration {
+            let b = Instant::now();
+            while !kosul(self) {
+                assert!(b.elapsed() < Duration::from_secs(5), "beklenen olmadi: {:?}", self.harfler());
+                thread::sleep(Duration::from_millis(1));
+            }
+            b.elapsed()
+        }
+        fn harfler(&self) -> String {
+            self.kayit.lock().unwrap().calinan.iter().map(|(h, _)| *h as char).collect()
+        }
+        fn yedek(&self) -> Vec<String> {
+            self.kayit.lock().unwrap().yedek.clone()
+        }
+        fn konus_ve_bekle(&self) {
+            self.bekle(|d| d.k.konusuyor());
+            self.bekle(|d| !d.k.konusuyor());
+        }
+    }
+
+    #[test]
+    fn ilk_parca_uretim_bitmeden_calinir() {
+        let d = kur(4, Kayit::default());
+        d.k.ekle("abc");
+        d.bekle(|d| d.k.konusuyor());
+        assert!(d.harfler().len() < 4);
+        assert_eq!(soylenen(Duration::ZERO).unwrap().metin, "abc");
+        d.bekle(|d| !d.k.konusuyor());
+        assert_eq!(d.harfler(), "aaaa");
+        let k = d.kayit.lock().unwrap();
+        // Dort parca aralik vermeden 400 ms surer; soz ondan once bitmis sayilmaz.
+        assert!(k.calinan[0].1.elapsed() >= Duration::from_millis(400));
+        assert!(k.bitis.unwrap() - k.calinan[0].1 < Duration::from_millis(480));
+        assert!(k.yedek.is_empty());
+    }
+
+    #[test]
+    fn sus_aninda_keser_ve_eski_ses_geri_gelmez() {
+        let d = kur(20, Kayit::default());
+        d.k.ekle("abc");
+        d.bekle(|d| d.harfler().len() >= 2);
+        let t = Instant::now();
+        d.k.sus();
+        d.bekle(|d| !d.k.konusuyor());
+        let kesildi = d.kayit.lock().unwrap().kesildi.unwrap();
+        assert!(kesildi - t <= Duration::from_millis(50), "{:?}", kesildi - t);
+        let n = d.harfler().len();
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(d.harfler().len(), n);
+        assert!(!d.k.konusuyor());
+        assert_eq!(soylenen(Duration::ZERO), None);
+        d.k.soyle("yeni");
+        d.konus_ve_bekle();
+        assert!(d.harfler()[n..].bytes().all(|h| h == b'y'));
+        assert_eq!(d.harfler().len(), n + 20);
+    }
+
+    #[test]
+    fn yeni_soz_oncekini_ve_sirayi_siler() {
+        let d = kur(3, Kayit::default());
+        d.k.ekle("abc");
+        d.k.ekle("bcd");
+        d.bekle(|d| d.k.konusuyor());
+        d.k.soyle("yeni");
+        d.bekle(|d| d.harfler().ends_with("yyy"));
+        d.bekle(|d| !d.k.konusuyor());
+        assert!(!d.harfler().contains('b'));
+        assert_eq!(soylenen(Duration::from_secs(5)).unwrap().metin, "yeni");
+    }
+
+    #[test]
+    fn sonraki_cumle_sirasi_gelince_soylenen_sayilir() {
+        let d = kur(2, Kayit::default());
+        d.k.ekle("abc");
+        d.k.ekle("bcd");
+        d.bekle(|d| d.k.konusuyor());
+        thread::sleep(Duration::from_millis(120));
+        assert_eq!(soylenen(Duration::ZERO).unwrap().metin, "abc");
+        d.bekle(|d| d.harfler() == "aabb");
+        assert!(d.k.konusuyor());
+        assert_eq!(soylenen(Duration::ZERO).unwrap().metin, "abc bcd");
+        d.bekle(|d| !d.k.konusuyor());
+        let k = d.kayit.lock().unwrap();
+        // Ikinci cumle hazirdi; arada yalniz nefes payi var. Aygit bir kez acildi.
+        let ara = k.calinan[2].1 - k.calinan[0].1 - Duration::from_millis(200);
+        assert!(ara >= NEFES && ara < NEFES + Duration::from_millis(100), "{ara:?}");
+        assert_eq!(k.acilan, 1);
+    }
+
+    #[test]
+    fn aygit_acilamazsa_yedek_ses_okur() {
+        let d = kur(2, Kayit { aygit_yok: true, ..Default::default() });
+        d.k.ekle("abc");
+        d.konus_ve_bekle();
+        assert_eq!((d.harfler(), d.yedek()), (String::new(), vec!["abc".to_string()]));
+        // Aygit geri gelince EMA yine konusur.
+        d.kayit.lock().unwrap().aygit_yok = false;
+        d.k.ekle("bcd");
+        d.konus_ve_bekle();
+        assert_eq!((d.harfler().as_str(), d.yedek().len()), ("bb", 1));
+    }
+
+    #[test]
+    fn cikarilan_aygitta_cumle_yedek_sesle_okunur() {
+        let d = kur(5, Kayit { kopar: Some(2), ..Default::default() });
+        d.k.ekle("abc");
+        d.bekle(|d| !d.yedek().is_empty());
+        assert!(d.k.konusuyor());
+        d.kayit.lock().unwrap().kopar = None;
+        d.k.ekle("bcd");
+        d.bekle(|d| d.harfler().ends_with("bbbbb"));
+        d.bekle(|d| !d.k.konusuyor());
+        assert_eq!((d.harfler().as_str(), d.yedek()), ("aabbbbb", vec!["abc".to_string()]));
+    }
+
+    #[test]
+    fn olen_ya_da_okuyamayan_emada_yedege_gecilir() {
+        let d = kur(3, Kayit::default());
+        d.k.ekle("okunamaz");
+        d.k.ekle("abc");
+        d.bekle(|d| d.harfler() == "aaa");
+        d.bekle(|d| !d.k.konusuyor());
+        assert_eq!(d.yedek(), ["okunamaz"]);
+        d.k.ekle("xyz");
+        d.k.ekle("son");
+        d.bekle(|d| d.yedek().len() == 3);
+        d.bekle(|d| !d.k.konusuyor());
+        assert_eq!(d.yedek(), ["okunamaz", "xyz", "son"]);
+        // Olmeden once gelen parca calinmis olabilir.
+        assert_eq!(d.harfler().trim_end_matches('x'), "aaa");
+    }
+
+    #[test]
+    fn olen_ema_sonra_yeniden_baslar_yuklenirken_yedek_okur() {
+        let d = kur(1, Kayit::default());
+        d.k.ekle("xyz");
+        d.konus_ve_bekle();
+        // Hemen yeniden denenmez.
+        d.k.ekle("abc");
+        d.konus_ve_bekle();
+        thread::sleep(YENIDEN);
+        // Bu soz yeni sureci baslatir ama onu beklemez.
+        d.k.ekle("bcd");
+        d.konus_ve_bekle();
+        assert_eq!(d.yedek(), ["xyz", "abc", "bcd"]);
+        d.k.ekle("cde");
+        d.konus_ve_bekle();
+        assert_eq!((d.yedek().len(), d.harfler().ends_with('c')), (3, true));
+    }
+
+    #[test]
+    fn soz_bitince_aygit_birakilir_kapanis_beklemez() {
+        let d = kur(1, Kayit::default());
+        d.k.ekle("abc");
+        d.konus_ve_bekle();
+        // Hemen gelen soz ayni hatti kullanir; bosta birakilan hat yeniden acilir.
+        d.k.ekle("bcd");
+        d.konus_ve_bekle();
+        assert_eq!(d.kayit.lock().unwrap().acilan, 1);
+        thread::sleep(ACIK_KALMA + Duration::from_millis(100));
+        assert_eq!(Arc::strong_count(&d.kayit), 3);
+        d.k.ekle("cde");
+        d.bekle(|d| d.k.konusuyor());
+        assert_eq!(d.kayit.lock().unwrap().acilan, 2);
+        let t = Instant::now();
+        drop(d.k);
+        assert!(t.elapsed() < Duration::from_millis(100));
+    }
+}
 }
 #[cfg(windows)]
 pub use win_impl::Konusmaci;
@@ -552,6 +1119,10 @@ impl Konusmaci {
         }
     }
 
+    pub fn ekle(&self, metin: &str) {
+        self.soyle(metin);
+    }
+
     pub fn sus(&self) {}
 }
 
@@ -576,10 +1147,12 @@ mod tests {
 
     #[test]
     fn soylenen_metin_bitince_kisa_sure_hatirlanir() {
+        let _sira = SIRA.lock().unwrap_or_else(|e| e.into_inner());
+        let m = |pay| soylenen(pay).map(|s| (s.metin, s.gecen.is_some()));
         soylenen_yaz("Bitti efendim", None);
-        assert_eq!(soylenen(Duration::ZERO).as_deref(), Some("Bitti efendim"));
+        assert_eq!(m(Duration::ZERO), Some(("Bitti efendim".into(), false)));
         soylenen_bitti();
-        assert_eq!(soylenen(Duration::from_secs(60)).as_deref(), Some("Bitti efendim"));
+        assert_eq!(m(Duration::from_secs(60)), Some(("Bitti efendim".into(), true)));
         assert_eq!(soylenen(Duration::ZERO), None);
     }
 
@@ -633,7 +1206,9 @@ mod ad_testi {
     fn turkce_ses_secilir() {
         let k = super::Konusmaci::yeni().unwrap();
         println!("SECILEN SES: {}", k.ad);
-        if super::piper_bul(None, None).is_some() {
+        if k.ad == "EMA" {
+            assert!(crate::ema::bul().is_some());
+        } else if super::piper_bul(None, None).is_some() {
             assert!(k.ad.starts_with("Piper"), "{}", k.ad);
         } else {
             let kurulu = std::process::Command::new("reg")
@@ -644,6 +1219,51 @@ mod ad_testi {
                 assert!(k.ad.contains("Tolga"), "{}", k.ad);
             }
         }
+    }
+
+    /// Gercek ses cikarir: ilk soz, araya girme ve EMA olunce yedek sese donus.
+    #[test]
+    #[ignore = "EMA kurulumu ister ve ses cikarir; elle calistirin"]
+    fn canli_ema_konusmaci() {
+        use std::time::{Duration, Instant};
+        let bekle = |k: &super::Konusmaci, on: bool| {
+            let b = Instant::now();
+            while k.konusuyor() != on && b.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            b.elapsed().as_millis()
+        };
+        let k = super::Konusmaci::yeni().unwrap();
+        assert_eq!(k.ad, "EMA");
+        k.ekle("Merhaba, ben Ajan.");
+        println!("yukleme dahil ilk ses: {} ms", bekle(&k, true));
+        println!("okuma: {} ms", bekle(&k, false));
+        k.ekle("YouTube'da Taylor Swift'in son klibini açtım, iyi seyirler.");
+        k.ekle("İstersen sesini de kısarım.");
+        println!("sicak ilk ses: {} ms", bekle(&k, true));
+        println!("iki cumle: {} ms", bekle(&k, false));
+        k.ekle("Bu cümle yarıda kesilecek, çünkü kullanıcı araya girdi ve konuşmaya başladı.");
+        bekle(&k, true);
+        std::thread::sleep(Duration::from_millis(700));
+        k.sus();
+        let ms = bekle(&k, false);
+        println!("susma: {ms} ms");
+        assert!(ms < 300);
+        // Uretilirken kesilen soz sonradan okunmaz.
+        k.ekle("Bu hiç duyulmamalı, çünkü hemen vazgeçildi.");
+        std::thread::sleep(Duration::from_millis(60));
+        k.sus();
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!k.konusuyor());
+        k.soyle("Tamam.");
+        println!("vazgecme sonrasi: {} ms", bekle(&k, true));
+        bekle(&k, false);
+        // EMA'nin okuyamadigi metin yedek sesle okunur ve bitisi gorulur.
+        k.ekle("Привет, как дела сегодня, друзья мои?");
+        bekle(&k, true);
+        let ms = bekle(&k, false);
+        println!("yedek ses: {ms} ms");
+        assert!(ms < 7000, "{ms}");
     }
 
     #[test]

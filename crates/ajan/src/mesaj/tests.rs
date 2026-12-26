@@ -289,10 +289,14 @@ fn kendine_ve_numaraya_yalniz_dogru_sohbette_yazilir() {
     let k = kur(kisiler(&["Aile (Siz)"]));
     assert!(!matches!(k.yap("WhatsApp'ta kendime yarın geliyorum yaz"), Sonuc::Bitti(m) if m.contains("gönderdim")));
     k.dokunulmadi();
+    for m in ["Ahmet'e değil Mehmet'e selam yaz", "anneme değil, Ahmet'e selam yaz", "Ahmet'e veya Mehmet'e selam yaz", "Ahmet'e ya da Mehmet'e selam yaz"] {
+        assert!(coz(&format!("WhatsApp'ta {m}")).is_none(), "{m}");
+    }
+    assert!(coz("WhatsApp'ta Ahmet'e yarın değil öbür gün gelirim yaz").is_some());
     assert!(eslesir("+90 555 111 22 33", "0555 111 22 33") && eslesir("+90 555 111 22 33 (siz)", "05551112233"));
     assert!(!eslesir("+90 555 111 22 34", "05551112233") && !eslesir("ahmet 05551112233", "05551112233"));
     assert!(!eslesir("ahmet", KENDIM));
-    assert_eq!(kutudaki_ad("+90 555 111 22 33 sohbetine bir mesaj yazın").as_deref(), Some("90 555 111 22 33"));
+    assert_eq!(kutudaki_ad("+90 555 111 22 33 sohbetine bir mesaj yazın").as_deref(), Some("+90 555 111 22 33"));
 }
 
 #[test]
@@ -329,6 +333,22 @@ fn onayda_ekran_degisirse_yeniden_dogrulanip_bir_kez_gider() {
             k.dokunulmadi();
         }
     }
+}
+
+#[test]
+fn ret_sirasinda_dokunulsa_da_onay_yeniden_sorulmaz() {
+    let k = kur(kisiler(&["Ahmet"]));
+    let s = k.stop.clone();
+    k.fake.with(|w| {
+        w.approve = false;
+        w.on_confirm = Some(Box::new(move |_| {
+            s.pause();
+            s.clear_pause();
+        }));
+    });
+    let son = surdurerek_yap(&k.e, &k.stop, &coz(M).unwrap(), Asama::Once, sure(), &|_| {});
+    assert!(matches!(&son, Sonuc::Bitti(m) if m.starts_with("Onay vermedin.")), "{son:?}");
+    assert!(k.giden().is_empty());
 }
 
 #[test]
@@ -532,6 +552,31 @@ fn dokununca_kesilir_devam_edince_bir_kez_gider() {
         assert!(matches!(&r, Sonuc::Bitti(m) if m.contains("gönderdim")), "{n}: {r:?}");
         assert_eq!(k.giden(), [("Ahmet".to_string(), "yarın geliyorum".to_string())], "{n}");
         assert_eq!(k.say("yaz yarın geliyorum"), 1, "metin ikinci kez yazilmaz: {:?}", k.fake.sent());
+    }
+}
+
+/// Hangi adimda dokunulursa dokunulsun, el cekilince mesaj kendiliginden ve tam bir kez gider.
+#[test]
+fn el_cekilince_kendiliginden_surer_bir_kez_gider() {
+    let tam = kur(kisiler(&["Ahmet"]));
+    tam.yap(M);
+    for n in 1..=tam.fake.sent().len() {
+        let k = kur(kisiler(&["Ahmet"]));
+        k.dokun(n, None);
+        let (s, bitti) = (k.stop.clone(), std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                while !bitti.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(30));
+                    s.clear_pause();
+                }
+            });
+            let son = surdurerek_yap(&k.e, &k.stop, &coz(M).unwrap(), Asama::Once, sure(), &|_| {});
+            bitti.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(matches!(&son, Sonuc::Bitti(_)), "{n}: {son:?}");
+        });
+        assert_eq!(k.giden(), [("Ahmet".to_string(), "yarın geliyorum".to_string())], "{n}");
+        assert_eq!(k.say("yaz yarın geliyorum"), 1, "{n}: metin ikinci kez yazilmaz");
     }
 }
 

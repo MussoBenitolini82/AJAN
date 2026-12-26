@@ -2,6 +2,8 @@
 //! Sozcuk listesi degildir: duyulan soz, bilinen ve kurulu butun uygulama adlariyla sesce karsilastirilir.
 
 use guvenlik::fold;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 /// Ses taniminin karistirdigi sesler ayni sinifa iner: b/p, d/t, g/k, z/s, v/f, c/ç/j, e/a, i/ı, o/ö/u/ü.
 pub(crate) fn sesler(s: &str) -> Vec<char> {
@@ -32,6 +34,21 @@ pub(crate) fn sesler(s: &str) -> Vec<char> {
     o
 }
 
+/// Uygulama adlari her sozde aynidir; sesleri bir kez cikarilir.
+fn ad_sesleri(ad: &str) -> Arc<Vec<char>> {
+    static BILINEN: Mutex<BTreeMap<String, Arc<Vec<char>>>> = Mutex::new(BTreeMap::new());
+    let mut b = BILINEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = b.get(ad) {
+        return s.clone();
+    }
+    if b.len() > 5000 {
+        b.clear();
+    }
+    let s = Arc::new(sesler(ad));
+    b.insert(ad.to_string(), s.clone());
+    s
+}
+
 /// 1: ayni okunus, 0: ilgisiz. Unlu karismasi yarim hata sayilir.
 fn benzerlik(a: &[char], b: &[char]) -> f32 {
     let unlu = |c: char| matches!(c, 'a' | 'i' | 'o');
@@ -40,22 +57,47 @@ fn benzerlik(a: &[char], b: &[char]) -> f32 {
         return 0.0;
     }
     let bedel = |c: char| if unlu(c) { 0.7 } else { 1.0 };
+    // Yalniz boy farki bile bu kadar tutuyorsa sonuc hicbir esige yetmez.
+    if 1.0 - 0.7 * n.abs_diff(m) as f32 / n.max(m) as f32 <= 0.45 {
+        return 0.0;
+    }
     let mut on: Vec<f32> = std::iter::once(0.0).chain(b.iter().scan(0.0, |t, c| { *t += bedel(*c); Some(*t) })).collect();
+    let mut s: Vec<f32> = Vec::with_capacity(m + 1);
     for x in a {
-        let mut s = vec![on[0] + bedel(*x)];
+        s.clear();
+        s.push(on[0] + bedel(*x));
         for (j, y) in b.iter().enumerate() {
             let d = if x == y { 0.0 } else if unlu(*x) && unlu(*y) { 0.5 } else { 1.0 };
             s.push((on[j] + d).min(on[j + 1] + bedel(*x)).min(s[j] + bedel(*y)));
         }
-        on = s;
+        std::mem::swap(&mut on, &mut s);
+        // Satirin en kucugu bile esigi astiysa sonuc ancak buyur.
+        if on.iter().fold(f32::MAX, |a, b| a.min(*b)) > 0.55 * n.max(m) as f32 {
+            return 0.0;
+        }
     }
     1.0 - on[m] / n.max(m) as f32
+}
+
+/// "8:30'da spotify'ı aç", "chrome'u değil opera'yı aç", "not al: chrome'u aç": simdi yalniz bir uygulama acmak istenmiyor.
+fn baska_istek(f: &str) -> bool {
+    f.split_whitespace().any(|w| {
+        let saat = w.split_once([':', '.']).is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.starts_with(|c: char| c.is_ascii_digit()));
+        // "youtube.com'u aç" adrestir.
+        let adres = w.contains('/') || w.split_once('.').is_some_and(|(a, b)| a.len() > 1 && b.starts_with(char::is_alphabetic));
+        saat || adres || matches!(w, "degil" | "yerine" | "acma" | "otuzda" | "bucukta" | "kirkta" | "ellide" | "yirmide" | "yarin" | "bugun" | "aksam" | "sabah" | "gece" | "oglen" | "haftaya" | "her" | "sonra" | "bitince" | "kapaninca" | "acilinca")
+    }) || f.contains(": ")
+        || f.starts_with("not al")
+        || crate::zamanla::cumle(f).is_some()
 }
 
 /// Cumlenin denenecek parcalari: tamami ve virgulden sonraki sonu.
 fn parcalar(metin: &str) -> Vec<&str> {
     let tam = metin.trim().trim_end_matches(['.', '!', '?', ',', ' ']);
-    let son = tam.rsplit([',', '.', ':']).next().unwrap_or(tam).trim();
+    if metin.len() > 200 || baska_istek(&fold(tam)) {
+        return vec![];
+    }
+    let son = tam.rsplit([',', '.']).next().unwrap_or(tam).trim();
     let mut v = vec![tam];
     if son != tam {
         v.push(son);
@@ -63,7 +105,7 @@ fn parcalar(metin: &str) -> Vec<&str> {
     v.retain(|m| {
         let f = fold(m);
         // "saat kaç", "bunu geç" acma istegi degildir.
-        let baska = f.split_whitespace().last().is_some_and(|w| ["kac", "hic", "gec", "uc", "ic", "sonuc", "arac"].contains(&w));
+        let baska = f.split_whitespace().last().is_some_and(|w| ["kac", "hic", "gec", "uc", "ic", "sonuc", "arac", "sec", "olc"].contains(&w));
         let s = sesler(m);
         // Acma istegi "ç" ile biter: "vat sabıç" = "WhatsApp aç".
         !baska && (1..=5).contains(&m.split_whitespace().count()) && s.len() >= 6 && s.last() == Some(&'c') && !baska_nesne(m)
@@ -91,30 +133,47 @@ const FARK: f32 = 0.05;
 
 /// `bilinen`: (gorunen ad, okunuslari); `kurulu`: bilgisayardaki diger uygulamalar (daha siki olcut).
 pub fn uygulama(metin: &str, bilinen: &[(&str, &[&str])], kurulu: &[String]) -> Option<Tahmin> {
-    let mut en: Vec<(f32, String)> = vec![];
-    let mut koy = |p: f32, ad: &str| match en.iter_mut().find(|(_, a)| fold(a) == fold(ad)) {
-        Some(e) => e.0 = e.0.max(p),
-        None => en.push((p, ad.to_string())),
+    // (puan, ad, katlanmis ad)
+    let mut en: Vec<(f32, String, String)> = vec![];
+    let mut koy = |p: f32, ad: &str| {
+        let f = fold(ad);
+        match en.iter_mut().find(|e| e.2 == f) {
+            Some(e) => e.0 = e.0.max(p),
+            None => en.push((p, ad.to_string(), f)),
+        }
     };
     for m in parcalar(metin) {
         let s = sesler(m);
-        let puan = |ad: &str| {
-            let k = fold(ad);
-            [format!("{k} ac"), format!("{k}i ac"), format!("{k} uygulamasini ac")]
+        let puan = |ad: &[char]| {
+            // sesler("ac"), sesler("i ac"), sesler("uygulamasini ac")
+            ["ac", "iac", "oikolamasiniac"]
                 .iter()
-                .map(|t| benzerlik(&s, &sesler(t)))
+                .map(|ek| {
+                    let mut t = ad.to_vec();
+                    for c in ek.chars() {
+                        if t.last() != Some(&c) {
+                            t.push(c);
+                        }
+                    }
+                    benzerlik(&s, &t)
+                })
                 .fold(0.0, f32::max)
         };
         for (ad, okunus) in bilinen {
-            let p = okunus.iter().filter(|o| sesler(o).len() >= 4).map(|o| puan(o)).fold(0.0, f32::max);
+            let p = okunus.iter().map(|o| ad_sesleri(o)).filter(|o| o.len() >= 4).map(|o| puan(&o)).fold(0.0, f32::max);
             koy(p, ad);
         }
-        for ad in kurulu.iter().filter(|a| sesler(a).len() >= 5) {
-            koy(puan(ad) - 0.06, ad);
+        for ad in kurulu {
+            let k = ad_sesleri(ad);
+            // Ilgisiz ad listeye girmez: 400 kurulu uygulama birbiriyle tek tek karsilastirilmasin.
+            let p = if k.len() >= 5 { puan(&k) - 0.06 } else { 0.0 };
+            if p >= SORULUR - FARK {
+                koy(p, ad);
+            }
         }
     }
     en.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (p, ad) = en.first()?.clone();
+    let (p, ad, _) = en.first()?.clone();
     let ikinci = en.get(1).map_or(0.0, |x| x.0);
     if p < SORULUR || p - ikinci < FARK {
         return None;
@@ -124,10 +183,12 @@ pub fn uygulama(metin: &str, bilinen: &[(&str, &[&str])], kurulu: &[String]) -> 
 
 /// "ışığı aç", "sesi aç": uygulama olmayan, sik acilan seyler.
 fn baska_nesne(m: &str) -> bool {
-    const NESNE: [&str; 34] = [
+    const NESNE: [&str; 48] = [
         "ses", "isik", "isig", "kapi", "pencere", "sekme", "dosya", "klasor", "video", "sarki", "muzik", "muzig", "film", "dizi", "bolum",
         "sayfa", "site", "ekran", "wifi", "internet", "bluetooth", "ayar", "menu", "sohbet", "mesaj", "resim", "foto", "belge", "pdf",
-        "tablo", "liste", "sunu", "not ", "kamera",
+        "tablo", "liste", "sunu", "not ", "kamera", "oyun", "haber",
+        // Baska bilinen adlar en yakin uygulamaya cekilmesin.
+        "netflix", "twitter", "tiktok", "facebook", "telegram", "chatgpt", "regedit", "usb", "proje", "mail", "link", "baglanti",
     ];
     let f = format!("{} ", fold(m));
     NESNE.iter().any(|n| f.starts_with(n) || f.contains(&format!(" {n}")))
@@ -150,6 +211,15 @@ pub fn duzeltme(metin: &str) -> Option<String> {
         ["oyle", "degil", ..] => 2,
         _ => return None,
     };
+    // "hayır ben sana", "hayır, öyle değil": dolgu birden cok olabilir.
+    let mut bas = bas;
+    loop {
+        match s.get(bas..).unwrap_or_default() {
+            [a, ..] if a == "ben" || a == "sana" => bas += 1,
+            [a, b, ..] if a == "oyle" && b == "degil" => bas += 2,
+            _ => break,
+        }
+    }
     let son = match s.last()?.as_str() {
         "dedim" | "diyorum" | "diyecektim" => 1,
         "istedim" | "istiyorum" if s.len() >= 2 && s[s.len() - 2] == "demek" => 2,
@@ -233,6 +303,7 @@ mod testler {
             "ışığı aç", "sesi aç", "müziği aç", "dosyayı aç", "yeni sekme aç", "ilk videoyu aç", "Ahmet'in attığı fotoğrafı aç", "bana bir kahve söyle",
             "son maçın özetini aç", "kaç", "saat kaç", "yarın hava kaç derece", "12 çarpı 8 kaç", "dolar kaç", "hiç", "geç", "bu sayfayı kapat",
             "dizinin yeni bölümünü aç", "Ahmet'in sohbetini aç", "kapıyı aç", "tarifi aç", "telefonu aç", "haritayı aç", "uygulamayı aç", "onu aç",
+            "Obsidian'ı seç", "WhatsApp'ı seç", "Spotify'ı seç",
         ] {
             assert_eq!(uygulama(m, B, &[]), None, "{m}");
         }
@@ -244,7 +315,9 @@ mod testler {
         assert_eq!(d("Hayır, WhatsApp aç dedim.").as_deref(), Some("WhatsApp aç"));
         assert_eq!(d("yanlış anladın Ablama yaz demek istedim").as_deref(), Some("Ablama yaz"));
         assert_eq!(d("öyle değil kalınlığını 15 yap dedim").as_deref(), Some("kalınlığını 15 yap"));
-        for m in ["hayır", "hayır istemiyorum dedim", "WhatsApp aç dedim", "Ahmet'e hayır dedim yaz", "yok dedim"] {
+        assert_eq!(d("Hayır ben sana WhatsApp aç dedim").as_deref(), Some("WhatsApp aç"));
+        assert_eq!(d("Hayır, öyle değil, Chrome aç dedim").as_deref(), Some("Chrome aç"));
+        for m in ["hayır", "hayır ben sana dedim", "hayır istemiyorum dedim", "WhatsApp aç dedim", "Ahmet'e hayır dedim yaz", "yok dedim"] {
             assert_eq!(d(m), None, "{m}");
         }
         assert_eq!(kural("Tarkın videosunu aç", "Tarkan videosunu aç"), Some(("Tarkın".into(), "Tarkan".into())));

@@ -300,6 +300,47 @@ fn invoke_belirsizse_tekrar_tiklanmaz() {
 }
 
 #[test]
+fn fareye_donus_ayni_soruyu_yinelemez() {
+    let k = confirm_kit();
+    k.fake.with(|w| w.act_error = Some(Error::Unsupported("x".into())));
+    assert!(k.go(vec![click(1)]).ok());
+    assert_eq!(k.fake.sent(), ["denendi Invoke", "tik 60,20 Left 1"]);
+    assert_eq!(k.fake.with(|w| w.asked.len()), 1);
+    // Izin o tiklamaya aitti: yeni istek yine sorulur.
+    assert!(k.go(vec![click(1)]).ok());
+    assert_eq!(k.fake.with(|w| w.asked.len()), 2);
+}
+
+#[test]
+fn hayir_denen_soru_ayni_gorevde_yinelenmez() {
+    let k = confirm_kit();
+    k.fake.with(|w| w.approve = false);
+    // Gorevi bildirmeyen dis istemcide her istek sorulur.
+    for n in 1..=2 {
+        assert_eq!(err(&k.go(vec![click(1)]), 0), &Error::Denied);
+        assert_eq!(k.fake.with(|w| w.asked.len()), n);
+    }
+    k.fake.with(|w| w.asked.clear());
+    k.engine.yeni_gorev(Tekrar::default());
+    for _ in 0..2 {
+        assert_eq!(err(&k.go(vec![click(1)]), 0), &Error::Denied);
+    }
+    assert_eq!(k.fake.with(|w| w.asked.len()), 1);
+    // Kullanici ayni seyi yeniden isterse sorulur; modelsiz is gorev numarasini artirmaz.
+    k.engine.yeni_istek();
+    assert_eq!(err(&k.go(vec![click(1)]), 0), &Error::Denied);
+    assert_eq!(k.fake.with(|w| w.asked.len()), 2);
+    k.fake.with(|w| w.asked.truncate(1));
+    // Baska is sorulur; yeni gorevde ayni is de yeniden sorulur.
+    assert_eq!(err(&k.go(vec![Action::Key { combo: "alt+f4".into() }]), 0), &Error::Denied);
+    assert_eq!(k.fake.with(|w| w.asked.len()), 2);
+    k.engine.yeni_gorev(Tekrar::default());
+    k.fake.with(|w| w.approve = true);
+    assert!(k.go(vec![click(1)]).ok());
+    assert_eq!(k.fake.with(|w| w.asked.len()), 3);
+}
+
+#[test]
 fn yonetici_penceresi() {
     for mode in [Mode::Drive, Mode::Guide, Mode::DryRun] {
         let k = kit(mode);
@@ -644,6 +685,24 @@ fn odak_baska_penceredeyse_yazilmaz() {
         assert!(stale(&k.go(vec![a]), 0));
     }
     assert!(k.fake.sent().is_empty());
+}
+
+/// Model dusunurken kullanici ayni pencerede baska alana gecerse metin oraya gitmez.
+#[test]
+fn bakistan_sonra_odak_baska_alana_gectiyse_yazilmaz() {
+    for (gecti, adim) in [(true, vec![typed("x")]), (false, vec![typed("x")]), (true, vec![click(3), typed("x")])] {
+        let k = kit(Mode::Drive);
+        k.fake.with(|w| w.elements[2].focused = true);
+        let id = k.look().id;
+        if gecti {
+            k.fake.with(|w| w.focused = Some(w.elements[3].clone()));
+        }
+        // Once kendi alanina tiklayan parti odagi kendisi belirler.
+        let olur = !gecti || adim.len() == 2;
+        let o = k.engine.act(Some(id), adim);
+        assert_eq!(o.ok(), olur, "{o:?}");
+        assert_eq!(k.fake.sent().iter().any(|s| s == "yaz x"), olur);
+    }
 }
 
 #[test]

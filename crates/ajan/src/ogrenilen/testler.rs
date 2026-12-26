@@ -205,7 +205,7 @@ fn gizli_soz_saklanmaz() {
     let (y, mut h) = (yer("gizli"), bos());
     for m in [
         "wifi parolam mavi kedi 12, bunu öğren", "bilgisayarın şifresi mavi kedi, bunu öğren", "kartım 4543 1234 5678 9012 bunu öğren",
-        "annemin numarası 0500 000 00 00, bunu öğren",
+        "annemin numarası 0500 000 00 00, bunu öğren", "annemin telefonu (0532) 123 45 67, bunu öğren", "kartımın pini 1234, bunu öğren",
         "okul numaram 20231234567 olarak geçer bunu öğren",
     ] {
         assert_eq!(soz_isle(m, &mut h, &y, SA).as_deref(), Some(GIZLI), "{m}");

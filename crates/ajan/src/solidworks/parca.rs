@@ -145,7 +145,9 @@ fn boslari_topla(v: &Value, cikti: &mut Vec<String>) {
         Value::Object(m) => {
             let delik = m.contains_key("yer");
             for (k, v) in m {
-                if v.is_null() && !BOS_OLABILIR.contains(&k.as_str()) {
+                // `et` yalniz boruda istege bagli.
+                let l_eti = k == "et" && m.get("tip").and_then(Value::as_str) == Some("l_profil");
+                if v.is_null() && (l_eti || !BOS_OLABILIR.contains(&k.as_str())) {
                     let ad = alan_adi(k);
                     cikti.push(if delik { format!("delik {ad}") } else { ad.to_string() });
                 } else {

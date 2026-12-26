@@ -279,7 +279,7 @@ impl<'a> Oynatici<'a> {
             if !acildi && !hepsi.iter().any(|w| w.exe == k.exe) {
                 (self.durum)(&format!("{} açılıyor", k.program()));
                 self.yap(None, vec![Action::OpenApp { name: acilis_adi(&k.exe).into() }]).map_err(|d| match d {
-                    Durak::Kes(s) => Durak::Bekle(format!("{} programını açamadım: {s}. Kendin aç", k.program())),
+                    Durak::Kes(s) if self.denetle().is_ok() => Durak::Bekle(format!("{} programını açamadım: {s}. Kendin aç", k.program())),
                     d => d,
                 })?;
                 acildi = true;
@@ -385,6 +385,10 @@ impl<'a> Oynatici<'a> {
                     let e = ayni_boy.then(|| self.elements.at_point(nokta.0, nokta.1).ok().flatten()).flatten();
                     if let Some(e) = e.filter(|e| e.hwnd != w.hwnd && e.enabled && Oge::yeni(e) == *oge) {
                         let (x, y) = e.rect.center();
+                        // Motor yalniz pencerenin icine tiklar.
+                        if !w.rect.contains(x, y) {
+                            return Err(Durak::Elle(format!("{} pencerenin dışına taşıyor. Onu kendin tıkla", oge.anlat())));
+                        }
                         return self.yap(Some(o.id), vec![Action::ClickPoint { x, y, button, count }]);
                     }
                     neden = format!("{} bulunamadı", oge.anlat());
@@ -440,6 +444,11 @@ impl<'a> Oynatici<'a> {
         Ok(())
     }
 
+    /// Baslik parola sorulurken ya da yazilirken degismis olabilir: her seferinde yeniden bakilir.
+    fn yasak(&self, w: &WindowInfo, e: &Element, site: Option<&str>) -> std::result::Result<bool, Error> {
+        Ok(parola::yasak_parola_yeri(&self.desktop.refresh(w)?, e, site))
+    }
+
     fn parola_yerini_dogrula(
         &self,
         w: &WindowInfo,
@@ -475,7 +484,7 @@ impl<'a> Oynatici<'a> {
             self.bekle()?;
         };
         self.site_dogrula(w, beklenen_site).map_err(|x| Durak::Bekle(hata_metni(&x)))?;
-        if parola::yasak_parola_yeri(w, &e, beklenen_site) {
+        if self.yasak(w, &e, beklenen_site).map_err(|x| Durak::Bekle(hata_metni(&x)))? {
             return Err(Durak::Elle(
                 "Banka, kart, CVV veya tek kullanımlık kod alanına parola yazmam. Onu kendin yaz".into(),
             ));
@@ -522,7 +531,7 @@ impl<'a> Oynatici<'a> {
         let r = gizli.ile_str(|s| {
             self.engine.type_verified_password(w, &hedef, s, &Cancel::default(), &|| {
                 self.site_dogrula(w, site)?;
-                if parola::yasak_parola_yeri(w, &hedef, site) {
+                if self.yasak(w, &hedef, site)? {
                     return Err(Error::Blocked("yasak parola alani".into()));
                 }
                 Ok(())

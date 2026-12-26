@@ -396,7 +396,8 @@ pub(crate) fn gpu_sorgula() -> Option<GpuBilgi> {
 fn parse_gpu_csv(csv: &str) -> Option<GpuBilgi> {
     let line = csv.lines().find(|l| !l.trim().is_empty())?;
     let p: Vec<&str> = line.split(',').map(str::trim).collect();
-    if p.len() < 5 {
+    // Surucu uyurken "[N/A]" gelir; sifir gibi gosterilmez.
+    if p.len() < 5 || p[4].parse::<u64>().is_err() {
         return None;
     }
     Some(GpuBilgi {

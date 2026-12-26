@@ -1,5 +1,5 @@
 //! Duz cumleyi calisma istegine cevirir ("beni lineerden çalıştır") ve ders dosyasini bulur.
-use super::{EN_COK_ADET, VARSAYILAN_ADET};
+use super::{DERS_NO, EN_COK_ADET, VARSAYILAN_ADET};
 use crate::dosya_birak::EN_BUYUK_DOSYA;
 use guvenlik::fold;
 use std::path::{Path, PathBuf};
@@ -18,8 +18,11 @@ const DOLGU: [&str; 20] = [
     "konusunda", "konusundan", "icin", "birlikte", "dosyasindan", "pdf",
 ];
 /// Ekrana, secime ya da dosya disi bir ise donuk istek modele kalir.
-const BASKA_IS: [&str; 15] = [
+const BASKA_IS: [&str; 31] = [
     "bu", "su", "bunu", "bundan", "ekran", "sayfa", "video", "secili", "metin", "site", "web", "pano", "uzerinde", "uzerine", "proje",
+    // Ders degil yer, zaman ya da arac.
+    "evde", "evden", "ofis", "ofiste", "ofisten", "yarin", "yeniden", "zaten", "bastan", "kod", "kodu", "koddan", "chatgpt", "google",
+    "internet", "vscode",
 ];
 /// Ozel adlara gelen ekler; uzun olan once denenmez, hepsi adaydir.
 const EKLER: [&str; 42] = [
@@ -55,14 +58,15 @@ pub fn niyet(metin: &str) -> Option<String> {
     }
     let son = t.pop()?;
     let onceki = t.last().cloned().unwrap_or_default();
+    if t.iter().any(|s| BASKA_IS.iter().any(|b| s == b || b.len() > 4 && s.starts_with(b))) {
+        return None;
+    }
     if t.iter().any(|s| s.starts_with("yanlislar")) && t.len() <= 3
         && matches!(son.as_str(), "sor" | "sorsana" | "sorar" | "tekrar" | "tekrarla" | "calisalim" | "calistir")
     {
         return Some("/calis tekrar".into());
     }
-    if t.iter().any(|s| BASKA_IS.iter().any(|b| s == b || b.len() > 4 && s.starts_with(b))) {
-        return None;
-    }
+    let konu_var = |t: &[String]| t.iter().any(|s| !DOLGU.contains(&s.as_str()));
     let beni = t.iter().any(|s| s == "beni");
     let ek_var = |s: &String| ["den", "dan", "ten", "tan", "hakkinda", "konusunda"].iter().any(|e| s.ends_with(e));
     let uygun = match son.as_str() {
@@ -73,10 +77,10 @@ pub fn niyet(metin: &str) -> Option<String> {
         }
         "sor" | "sorsana" | "sorar" | "hazirla" | "cikar" if onceki == "soru" => t.iter().any(ek_var),
         "hazirla" => beni && t.iter().any(|s| genel_mi(s)),
-        "calisalim" => true,
+        "calisalim" => konu_var(&t),
         "istiyorum" if onceki == "calismak" => {
             t.pop();
-            true
+            konu_var(&t)
         }
         _ => false,
     };
@@ -95,7 +99,9 @@ pub fn niyet(metin: &str) -> Option<String> {
     if t.len() > 5 {
         return None;
     }
-    Some(if t.is_empty() { "/calis ders".into() } else { format!("/calis {} {adet}", t.join(" ")) })
+    // Kucuk yalin sayi ders adina sayilir ("matematik 1").
+    let soru = if adet <= DERS_NO { " soru" } else { "" };
+    Some(if t.is_empty() { "/calis ders".into() } else { format!("/calis {} {adet}{soru}", t.join(" ")) })
 }
 
 fn sayi(s: &str) -> Option<usize> {
@@ -122,8 +128,9 @@ pub fn ara(kokler: &[PathBuf], konu: &str) -> Vec<PathBuf> {
         return Vec::new();
     }
     let mut adaylar = Vec::new();
-    let mut kalan = EN_COK_GIRDI;
     for k in kokler {
+        // Dev bir klasor oteki koklerin payini yemesin.
+        let mut kalan = EN_COK_GIRDI / kokler.len();
         gez(k, &mut Vec::new(), 0, &mut kalan, &mut |yol, klasorler, meta| {
             if let Some(puan) = puanla(yol, klasorler, &ozel, &genel) {
                 let zaman = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);

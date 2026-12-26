@@ -29,6 +29,7 @@ const UZUN: usize = 330;
 const MAVI: Color = 0x38BDF8;
 const YESIL: Color = 0x34D399;
 const MOR: Color = 0xC084FC;
+const TURKUAZ: Color = 0x22D3EE;
 const KIRMIZI: Color = 0xFB7185;
 const YAZI: Color = 0xF5F6FA;
 const SOLUK: Color = 0xA1A6B4;
@@ -39,7 +40,7 @@ const SOLUK_CAM: Color = 0xD3D7E2;
 pub(crate) enum Yuz {
     #[default]
     Gizli,
-    /// Surekli dinleme acik: ust kenarda ince cizgi.
+    /// Surekli dinleme (mor) ya da ekran izleme (turkuaz) acik: ust kenarda ince cizgi.
     Cizgi,
     Hap,
     /// Sag Ctrl tutuluyor.
@@ -373,7 +374,7 @@ impl Ada {
         let dinle = hazirlaniyor || (suren.is_some() && (!app.chat_mode.get() || app.konustu.get()));
         let ortulu = app.card.borrow().is_some() || sohbette;
         // Is gorunur degilken ekran sorgulanmaz.
-        let olasi = dinle || app.calisiyor() || h.ileti.is_some() || app.ada_hap.get() || app.chat_mode.get();
+        let olasi = dinle || app.calisiyor() || h.ileti.is_some() || app.ada_hap.get() || app.chat_mode.get() || app.izleme.get();
         let tam = acik && olasi && !ortulu && !app.cfg.offscreen && self.konum().is_some_and(|(s, _)| tam_ekran(&s));
         let bekle = app.sag.borrow().dolum(app.ms());
         let g = Girdi {
@@ -382,7 +383,7 @@ impl Ada {
             bekle: bekle.is_some(),
             calis: app.calisiyor(),
             ileti: h.ileti.as_ref().map(|i| i.tur),
-            sohbet: app.chat_mode.get(),
+            sohbet: app.chat_mode.get() || app.izleme.get(),
             tam_ekran: tam,
             cagrildi: self.cagrildi.get().is_some(),
             hap: app.ada_hap.get(),
@@ -657,7 +658,11 @@ fn ciz(app: &App, p: &Pen, h: &Hal, t: f32, dolum: f32, suren: Option<(u32, f32)
     let (x, y) = ((px(EN, h.dpi) as f32 - en) / 2.0, h.ust.x * u);
     let r = (boy / 2.0).min(if h.genis { 26.0 } else { 23.0 } * u);
     if h.yuz == Yuz::Cizgi {
-        p.fill_f((x, y, en, boy), r, MOR, 0.95);
+        let (dinler, izler) = (app.chat_mode.get(), app.izleme.get());
+        p.fill_f((x, y, en, boy), r, if dinler { MOR } else { TURKUAZ }, 0.95);
+        if dinler && izler {
+            p.fill_f((x + en / 2.0, y, en / 2.0, boy), r, TURKUAZ, 1.0);
+        }
         return;
     }
     for i in 1..=5 {
@@ -807,7 +812,10 @@ mod tests {
         app.handle(Cmd::Dinleme(Some((0, 0.0)), false));
         assert_eq!(yuz(), Yuz::Cizgi, "surekli dinlemede sessizken acilmaz");
         app.handle(Cmd::Dinleme(None, false));
+        app.handle(Cmd::Izleme(true, None));
         app.handle(Cmd::ChatMode(false));
+        assert_eq!(yuz(), Yuz::Cizgi, "ekran izlenirken isaret durur");
+        app.handle(Cmd::Izleme(false, None));
         assert!(bekle(&|| !pencere()));
         app.ada.set(false);
         app.handle(Cmd::Is(true));

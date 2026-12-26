@@ -231,6 +231,73 @@ fn kesinlesmeyen_kisayol_adiyla_soylenir_parolada_soylenmez() {
     assert_eq!(oz(&is).len(), 2, "{is:?}");
 }
 
+#[cfg(windows)]
+#[test]
+fn parola_alanindan_gecmek_parola_adimi_degil() {
+    for (vk, basili, ad) in [(TAB, Basili { shift: true, ..YOK }, "Shift+Tab"), (0x1B, YOK, "Esc")] {
+        let mut k = Kayitta::yeni();
+        k.odakla(parola());
+        k.bak();
+        k.tus(vk, basili);
+        let v = oz(&k.bitir());
+        assert!(v.len() == 1 && v[0].starts_with(&format!("tuş: {ad}")), "{v:?}");
+    }
+    // Yapistirilan parola yine parola adimidir.
+    let mut k = Kayitta::yeni();
+    k.odakla(parola());
+    k.bak();
+    k.tus(b'V' as u16, CTRL);
+    assert!(matches!(&k.bitir().adimlar.last().unwrap().adim, Adim::Parola { .. }));
+}
+
+#[cfg(windows)]
+#[test]
+fn kesinlesmeyen_bosluktan_sonra_yazilan_saklanir() {
+    let mut k = Kayitta::yeni();
+    k.odakla(element(2, "button", "Tamam", 60, &[]));
+    k.bak();
+    k.tus(0x27, YOK);
+    k.tus(0x20, YOK);
+    bekle(40);
+    k.odakla(alan(4, "Soyad"));
+    k.bak();
+    k.yaz("ab");
+    assert_eq!(oz(&k.bitir()).last().map(String::as_str), Some("yaz: “ab”"));
+}
+
+#[cfg(windows)]
+#[test]
+fn one_gecen_pencerenin_parolasi_oncekine_yazilmaz() {
+    let mut k = Kayitta::yeni();
+    k.bak();
+    k.tus(b'A' as u16, YOK);
+    k.fake.with(|w| w.front = Some(2));
+    k.odakla(Element { hwnd: 2, ..parola() });
+    k.bak();
+    let is = k.bitir();
+    assert!(!is.adimlar.iter().any(|a| matches!(a.adim, Adim::Parola { .. })), "{is:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn banka_sitesinde_ve_kod_alaninda_yazi_saklanmaz() {
+    let dene = |url: &str, ad: &str| {
+        let mut k = Kayitta::yeni();
+        k.fake.with(|w| {
+            w.windows[0].exe = "chrome.exe".into();
+            w.windows[0].title = "Bireysel Giriş".into();
+            w.doc_url = Some((1, url.into()));
+        });
+        k.odakla(alan(4, ad));
+        k.bak();
+        k.yaz("123456");
+        k.bitir().adimlar.last().unwrap().adim.clone()
+    };
+    assert_eq!(dene("https://online.ziraat.com.tr/giris", "Müşteri Numarası"), Adim::Elle { neden: Neden::Parola });
+    assert_eq!(dene("https://example.com/giris", "Doğrulama Kodu"), Adim::Elle { neden: Neden::Parola });
+    assert!(matches!(dene("https://example.com/giris", "Müşteri Numarası"), Adim::Yaz { .. }));
+}
+
 #[test]
 fn gec_islenen_tikta_oge_yazilmaz() {
     let mut k = Kayitta::yeni();
@@ -583,6 +650,14 @@ fn acilir_menu_ogesi_adiyla_dogrulanir() {
     s.k.fake.with(|w| w.over = Some(menu("Tümünü sil")));
     assert!(s.oynat().is_err());
     assert_eq!(s.giden().len(), 1);
+    // Pencereden tasan menuye motor tiklamaz: is kesilmez, kullaniciya birakilir.
+    s.k.fake.with(|w| {
+        let mut m = menu("Yazdır");
+        m.1.rect.x = 2_000;
+        w.over = Some(m);
+    });
+    assert!(s.oynat().unwrap().contains("kendin tıkla"));
+    assert_eq!(s.giden().len(), 1);
 }
 
 #[test]
@@ -795,6 +870,7 @@ fn cumleler() {
         ("öğretme bitti adı Haftalık Rapor olsun", "/ogret bitir Haftalık Rapor"),
         ("bunu fatura adıyla öğren", "/ogret bitir fatura"),
         ("öğrettiklerimi göster", "/ogret liste"),
+        ("Sana neler öğrettim?", "/ogret liste"),
         ("öğretmekten vazgeçtim", "/ogret iptal"),
     ] {
         assert_eq!(cumle(c).as_deref(), Some(k), "{c}");
@@ -805,6 +881,9 @@ fn cumleler() {
         "öğretmenim bitti dedi",
         "öğretme bitti adı ne olsun",
         "öğretme bitti adı ne?",
+        "öğretme bitti mi?",
+        "öğretme bitti?",
+        "sana bir iş öğreteceğim?",
         "bunu öğren",
         "beni izle",
         "fatura işini yap",
@@ -823,6 +902,9 @@ fn is_cumlesi_yalniz_var_olan_ad() {
         ("fatura işini yap", Some("/ogret yap Fatura")),
         ("Haftalık rapor işini tekrarla", Some("/ogret yap haftalık rapor")),
         ("öğrettiğim fatura işini yapar mısın", Some("/ogret yap Fatura")),
+        ("Fatura işini yapar mısın?", Some("/ogret yap Fatura")),
+        ("fatura işini yap?", None),
+        ("öğrettiğim fatura işini sil?", None),
         ("öğrettiğim fatura işini unut", Some("/ogret sil Fatura")),
         ("sana öğrettiğim fatura işini yap", Some("/ogret yap Fatura")),
         ("sana öğrettiğim haftalık rapor işini sil", Some("/ogret sil haftalık rapor")),
@@ -989,6 +1071,43 @@ fn parola_ilk_seferde_sorulur_ikincide_kasadan_yazilir_ve_silince_temizlenir() {
     o.sil("GitHub").unwrap();
     assert_eq!(*kilit(&sahte.silinen), vec!["Ajan:ogret:test1".to_string()]);
     let _ = std::fs::remove_file(&yol);
+}
+
+/// Parola sorulurken pencere basligi degisir.
+struct BaslikDegistiren(Fake, &'static str);
+impl kasa::ParolaKasasi for BaslikDegistiren {
+    fn oku(&self, _: &str) -> std::result::Result<Option<kasa::Gizli>, String> {
+        Ok(None)
+    }
+    fn sor_ve_yaz(&self, _: &str, _: &str, _: &str) -> std::result::Result<Option<kasa::Gizli>, String> {
+        self.0.with(|w| w.windows[0].title = self.1.into());
+        Ok(Some(kasa::Gizli::metinden("GizliSifre!99")))
+    }
+    fn sil(&self, _: &str) -> std::result::Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn parola_sorulurken_yasak_ekrana_donen_pencereye_yazilmaz() {
+    for (baslik, yazilir) in [("3D Secure Onay", false), ("Giriş - 2", true)] {
+        let k = kit(Mode::Drive);
+        let yol = std::env::temp_dir().join(format!("ajan-parola-baslik-{yazilir}-{}.json", std::process::id()));
+        let s = Duration::from_millis(200);
+        let sure = Sureler { oge: s, odak: s, pencere: s, acilis: s };
+        let o = Ogret::kur_kasa(cevre(&k.fake), Some(yol.clone()), Arc::new(BaslikDegistiren(k.fake.clone(), baslik)), sure);
+        k.fake.with(|w| w.focused = Some(parola()));
+        let alan = Oge { rol: "field".into(), ad: "Kod".into() };
+        let is = Is {
+            ad: "Giris".into(),
+            pencereler: vec![Pencere { exe: "notepad.exe".into(), baslik: "Not".into() }],
+            adimlar: vec![Kayitli { p: Some(0), adim: Adim::Parola { alan, site: None, kimlik: "Ajan:ogret:b".into() } }],
+        };
+        assert!(depo::kaydet(&yol, &is, true).unwrap());
+        let r = o.oynat(&k.engine, &k.stop, "Giris", &|_| {});
+        assert_eq!(!k.fake.sent().is_empty(), yazilir, "{baslik}: {r:?}");
+        let _ = std::fs::remove_file(&yol);
+    }
 }
 
 #[test]

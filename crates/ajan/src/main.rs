@@ -2,12 +2,14 @@
 //! ajan: masaustu ajani. Cift tiklayinca konsol acmadan dogrudan komut cubugu ile baslar.
 //! `ajan mcp` Antigravity ve Claude Code gibi istemciler icindir.
 mod acilir;
+mod agiz;
 mod akis;
 mod aninda;
 mod api;
 mod araclar;
 mod ayarlar;
 mod bakim;
+mod bakis;
 mod baslangic;
 mod beceri;
 mod bekle;
@@ -21,6 +23,7 @@ mod dosya;
 mod dosya_birak;
 mod gecmis;
 mod gorsel;
+mod gozcu;
 mod goruntu;
 mod gpu;
 mod hafiza;

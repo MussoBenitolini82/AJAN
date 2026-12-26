@@ -214,6 +214,11 @@ fn tarihler(metin: &str, bugun: i64, yilsiz_olur: bool) -> Vec<Bulgu> {
         if bitisik || fold(&metin[..bas]).ends_with("saat") {
             continue;
         }
+        // "28.12 15.05": tarihin hemen ardindaki GG.AA saattir.
+        let ardinda = v.last().is_some_and(|b: &Bulgu| metin[b.yer.end..bas].trim().is_empty());
+        if ardinda && saat_bul(kalan).is_some_and(|(_, y)| y.start == 0) {
+            continue;
+        }
         let (ilk, mut boy) = match yazili_tarih(kalan) {
             Some(x) => x,
             None => {
@@ -437,9 +442,10 @@ fn gunluk_kaydi(parca: &str, b: &Bulgu) -> bool {
     let iso = parca[b.yer.clone()].contains('-');
     let once = parca[..b.yer.start].trim();
     let parantezde = once.rfind('(') > once.rfind(')');
-    let gecmis = kelimelere(parca).iter().any(|w| {
-        w.len() >= 5 && ["di", "du", "ti", "tu"].iter().any(|e| w.ends_with(e)) && w != "simdi" && w != "kendi"
-    });
+    // Yalniz -di eki yetmez: "saati", "toplantı", "görüntü" fiil degildir.
+    const FIIL: &[&str] = &["ildi", "uldu", "indi", "undu", "endi", "andi", "yazdi", "yapti", "soyledi", "konustu", "bitti", "oldu"];
+    let gecmis = b.bas == b.son
+        && kelimelere(parca).iter().any(|w| FIIL.iter().any(|e| w.ends_with(e)) && !matches!(w.as_str(), "simdi" | "kendi" | "ikindi" | "efendi"));
     gecmis || (iso && parantezde)
 }
 
@@ -585,12 +591,16 @@ fn tur_uyar(a: Option<&str>, b: Option<&str>) -> bool {
 }
 
 fn ayni_olay(a: &Olay, b: &Olay) -> bool {
+    // Ders ya da kisi ayirt etmeyen sozler; baska sozu olmayanlar yine bunlarla eslesir.
+    const TUR_SOZU: &[&str] = &["odev", "odevi", "proje", "projesi", "rapor", "raporu", "sunum", "sunumu", "doktor", "doktoru", "muayene"];
+    let ayirt = |o: &Olay| o.kelimeler.iter().any(|w| !TUR_SOZU.contains(&w.as_str()));
+    let ortak: &[&str] = if ayirt(a) && ayirt(b) { TUR_SOZU } else { &[] };
     (a.bas, a.son) == (b.bas, b.son)
         && (a.saat == b.saat || a.saat.is_none() || b.saat.is_none())
         && tur_uyar(a.tur, b.tur)
         && (a.kelimeler.is_empty()
             || b.kelimeler.is_empty()
-            || a.kelimeler.iter().any(|x| b.kelimeler.iter().any(|y| x.starts_with(y.as_str()) || y.starts_with(x.as_str()))))
+            || a.kelimeler.iter().filter(|x| !ortak.contains(&x.as_str())).any(|x| b.kelimeler.iter().any(|y| x.starts_with(y.as_str()) || y.starts_with(x.as_str()))))
 }
 
 /// Ayni sinav birkac notta yazilidir: tek satira indirir, en okunur adi tutar.
@@ -868,6 +878,24 @@ mod tests {
             olaylar("## Sınavlar\n| Gün | Saat | Ders |\n|---|---|---|\n| 29.12 Sal | 12.00 | Tarih Felsefesi |"),
             ["29 Aralık Salı, 7 gün kaldı: Tarih Felsefesi (sınav), saat 12.00"]
         );
+    }
+
+    #[test]
+    fn bugunun_isi_fiil_sanilip_dusmez() {
+        for s in ["- Fizik final saati 22.12 13.00", "- Görüntü işleme finali 22.12", "- Proje toplantı teslimi 22.12"] {
+            assert_eq!(olaylar(s).len(), 1, "{s}: {:?}", olaylar(s));
+        }
+        assert!(olaylar("Fizik finali 22.12 nota eklendi").is_empty());
+    }
+
+    #[test]
+    fn tarihten_sonraki_noktali_saat_tarih_degil() {
+        for s in ["Fizik finali 28.12 15.05", "Fizik finali 28.12 05.01–06.01"] {
+            let o = olaylar(s);
+            assert!(o.len() == 1 && o[0].contains("28 Aralık"), "{s}: {o:?}");
+        }
+        assert!(olaylar("Fizik finali 28.12 15.05")[0].contains("15.05"));
+        assert_eq!(olaylar("- MAT101 ödev teslimi 28.12\n- FIZ101 ödev teslimi 28.12").len(), 2);
     }
 
     #[test]

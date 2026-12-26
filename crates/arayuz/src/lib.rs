@@ -21,6 +21,8 @@ mod ada;
 #[cfg(windows)]
 mod sag;
 #[cfg(windows)]
+mod kenar;
+#[cfg(windows)]
 mod kisayol;
 #[cfg(windows)]
 mod metin;
@@ -198,6 +200,8 @@ pub struct UiConfig {
     pub ada_hap: bool,
     /// Ada siyah yerine yari saydam cam gorunsun.
     pub ada_cam: bool,
+    /// Ekrana bakilirken kenarlarda cam cerceve.
+    pub cam_kenar: bool,
     /// Sag Ctrl ile konusma.
     pub sag_ctrl: bool,
     /// Testler icin: pencereler ekranin disinda acilir.
@@ -217,6 +221,7 @@ impl Default for UiConfig {
             ada: false,
             ada_hap: false,
             ada_cam: false,
+            cam_kenar: true,
             sag_ctrl: false,
             offscreen: false,
         }
@@ -245,7 +250,10 @@ struct Inner {
     /// Gostergenin son hedefi: yolun suresi buradan bulunur.
     pointer_at: Mutex<Option<(i32, i32)>>,
     report: Arc<Mutex<Report>>,
+    duyuru: std::sync::OnceLock<Duyuru>,
 }
+/// Gosterilen sonucu ayrica alan islev.
+type Duyuru = Box<dyn Fn(&str) + Send + Sync>;
 #[cfg(windows)]
 impl Inner {
     fn send(&self, c: Cmd) -> bool {
@@ -310,6 +318,7 @@ impl Ui {
             pointer_ms,
             pointer_at: Mutex::new(None),
             report,
+            duyuru: Default::default(),
         })))
     }
 
@@ -337,6 +346,9 @@ impl Ui {
     }
     /// Sonucu gosterir: cubuk gizliyse odak almadan acilir. Model calisirken kullanma; cubuk tiklamalarin onune gecer.
     pub fn notify(&self, text: &str) {
+        if let Some(d) = self.0.duyuru.get() {
+            d(text);
+        }
         self.0.send(Cmd::Notify(text.to_owned()));
     }
     /// Dinlerken gecen sure ve ses duzeyi (0-1); odak almaz, cubugu acmaz. `dinleme_bitti` ile kalkar.
@@ -360,6 +372,21 @@ impl Ui {
     /// Sayfanin kendi komutunu (`/ayarlar`, `/gecmis`, `/tema koyu`...) kullanici yazmis gibi yurutur.
     pub fn web_komutu(&self, komut: &str) {
         self.0.send(Cmd::Web(komut.to_owned()));
+    }
+    /// `notify` ile gosterilen her ileti buraya da verilir (sesli cevap). Bir kez baglanir.
+    pub fn duyuru_bagla(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.0.duyuru.set(Box::new(f));
+    }
+    /// Ekran izleniyor isareti; cam kenar izlenen pencerenin (None: ondekinin) ekraninda durur.
+    pub fn set_izleme(&self, on: bool, pencere: Option<isize>) {
+        self.0.send(Cmd::Izleme(on, pencere));
+    }
+    /// Ekranin bu yeri okunuyor: cam kenar kisa sure belirir. `goruntu`: hemen ardindan goruntu alinacak;
+    /// cerceve goruntuden dislanamiyorsa kalkmasi beklenir.
+    pub fn ekrana_bak(&self, yer: Rect, goruntu: bool) {
+        if self.0.send(Cmd::Bak(yer)) && goruntu && !self.capture_excluded() {
+            std::thread::sleep(HIDE_WAIT);
+        }
     }
     pub fn set_chat_mode(&self, on: bool) {
         self.0.send(Cmd::ChatMode(on));

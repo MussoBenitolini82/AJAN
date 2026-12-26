@@ -568,6 +568,11 @@ fn ilk_video(sayfa: &str) -> Option<(String, Option<String>)> {
 pub fn yap(e: &motor::Engine, stop: &StopToken, is: &Is, durum: &dyn Fn(&str)) -> Result<Son, String> {
     use crate::aninda::adres_ac;
     let dur = || stop.check().map_err(|x| x.to_string());
+    // Bunlar motorun kapisindan gecmeden adres acar ya da klasor kurar.
+    let motorsuz = !matches!(is, Is::Hesap(..) | Is::Cozunurluk | Is::VideoTusu(..) | Is::Dokun(..) | Is::TamEkran(..));
+    if motorsuz && (e.mode() != ortak::Mode::Drive || e.status().only_app.is_some()) {
+        return Err("Bu modda ya da tek uygulamayla sınırlıyken bunu yapamam.".into());
+    }
     Ok(Son::Bitti(match is {
         Is::VideoTusu(tus, soz) => return video_tusla(e, stop, tus, soz).map_err(|x| x.to_string()),
         Is::Dokun(ad, tur) => return dokun(e, stop, ad, *tur).map_err(|x| x.to_string()),
@@ -1118,6 +1123,40 @@ mod testler {
         });
         assert!(yap(&k.engine, &k.stop, &Is::TamEkran(false), &|_| {}).is_err());
         assert_eq!(k.fake.sent(), ["tus esc"], "ikinci tusa gecilmez");
+    }
+
+    #[test]
+    fn kisa_dokunustan_sonra_kendiliginden_surer() {
+        // (is birakildi mi, gonderilenler): kullanici ilk girdide dokunur, sonra `sonra` olur.
+        let dene = |is: Is, sonra: fn(&StopToken)| {
+            let k = ortam::guvenli_kit();
+            let s = k.stop.clone();
+            let mut ilk = true;
+            k.fake.with(|w| {
+                let mut p = ortam::window(1, "chrome.exe", YT);
+                (p.foreground, p.rect) = (true, EKRAN);
+                (w.windows, w.monitors, w.elements) = (vec![p], vec![EKRAN], sayfa("youtube.com/watch?v=1"));
+                w.on_send = Some(Box::new(move |_| {
+                    if std::mem::take(&mut ilk) {
+                        s.pause();
+                        sonra(&s);
+                    }
+                }));
+            });
+            let (_, kesildi) = crate::cekirdek::hazir_yap(&k.engine, &k.stop, &is, &|_| {});
+            (kesildi, k.fake.sent())
+        };
+        let (kesildi, v) = dene(Is::TamEkran(false), |s| {
+            let s = s.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(60));
+                s.clear_pause();
+            });
+        });
+        assert!(!kesildi && v.len() > 1, "{v:?}");
+        let tek = || vec!["tus esc".to_string()];
+        assert_eq!(dene(Is::TamEkran(false), |s| s.esc_basildi()), (true, tek()));
+        assert_eq!(dene(Is::TamEkran(false), |s| s.stop()), (false, tek()), "durdurma araya girme degildir");
     }
 
     #[test]

@@ -138,6 +138,8 @@ impl Cumle {
                             i += 1;
                             d
                         }
+                        // "4 tane 6 mm delik aç, kenardan …": eksik kalan olcu baska sayidan alinmaz.
+                        None if one && !matches!(i.checked_sub(1).map(|j| &imler[j]), Some(Im::Sayi(_))) => return None,
                         None => c.sayi.pop()?,
                     };
                     if hedef.replace(d).is_some() {
@@ -305,7 +307,7 @@ fn delik_ac(c: &Cumle, metin: &str, eski: &Parca) -> Sonuc {
     }
     let cap = match (kose, &c.sayi[..]) {
         // "4 delik", "1 delik": sayi adettir.
-        (true, [4.0]) | (false, [1.0]) if adet_yazili_mi(metin) => None,
+        (_, [4.0] | [1.0]) if adet_yazili_mi(metin) => None,
         (true, [d] | [4.0, d]) | (false, [d] | [1.0, d]) => Some(*d),
         (_, []) => None,
         _ => return None,
@@ -546,6 +548,13 @@ mod testler {
         ] {
             assert!(uygula(m, &plaka).unwrap_or_else(|| panic!("{m}")).unwrap_err().contains(h), "{m}");
         }
+        for m in ["ortasına 4 tane delik aç", "ortasına dört delik aç", "köşelere 1 tane delik aç, kenardan 10"] {
+            assert!(!matches!(uygula(m, &plaka), Some(Ok(_))), "{m}");
+        }
+        for m in ["köşelere 4 tane 6 mm delik aç, kenardan", "ortasına 1 tane 8 mm delik aç, derinliği"] {
+            assert!(!matches!(uygula(m, &plaka), Some(Ok(_))), "{m}");
+        }
+        assert_eq!(uygula("ortasına 1 mm bir delik aç", &plaka).unwrap().unwrap().delikler[0].cap, 1.0);
         let pahli = uygula("üst kenarlara 1 pah", &plaka).unwrap().unwrap();
         assert!(uygula("kenarlarını 2 yuvarla", &pahli).unwrap().unwrap_err().contains("birlikte"));
         assert_eq!(uygula("pahı kaldır", &pahli).unwrap().unwrap(), plaka);

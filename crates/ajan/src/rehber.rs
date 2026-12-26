@@ -6,6 +6,7 @@
 
 use crate::ayarlar::Ayarlar;
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,6 +33,8 @@ pub struct RehberOturum {
 #[derive(Debug, Clone, Default)]
 pub struct RehberYonetici {
     oturum: Arc<Mutex<Option<RehberOturum>>>,
+    /// Her baslatma ve kapatmada artar: gec gelen model cevabi yeni ya da kapatilmis rehberin ustune yazmaz.
+    nesil: Arc<AtomicU64>,
 }
 
 impl RehberYonetici {
@@ -61,7 +64,13 @@ impl RehberYonetici {
                 .to_string();
         }
 
-        let (adimlar, cevrimdisi) = match ollama_adim_uret(ayar, temiz_hedef) {
+        let nesil = self.nesil.fetch_add(1, Ordering::SeqCst) + 1;
+        let uretilen = ollama_adim_uret(ayar, temiz_hedef);
+        self.yerlestir(nesil, temiz_hedef, uretilen)
+    }
+
+    fn yerlestir(&mut self, nesil: u64, temiz_hedef: &str, uretilen: Option<Vec<String>>) -> String {
+        let (adimlar, cevrimdisi) = match uretilen {
             Some(liste) => (liste, false),
             None => (yedek_adimlar(temiz_hedef), true),
         };
@@ -71,6 +80,9 @@ impl RehberYonetici {
 
         {
             let mut kilit = self.oturum.lock().unwrap_or_else(|e| e.into_inner());
+            if self.nesil.load(Ordering::SeqCst) != nesil {
+                return format!("“{temiz_hedef}” rehberi bırakıldı.");
+            }
             *kilit = Some(RehberOturum {
                 hedef: temiz_hedef.to_string(),
                 adimlar,
@@ -146,6 +158,7 @@ impl RehberYonetici {
     /// Etkin rehber oturumunu kapatır ve belleği temizler.
     pub fn kapat(&mut self) -> String {
         let mut kilit = self.oturum.lock().unwrap_or_else(|e| e.into_inner());
+        self.nesil.fetch_add(1, Ordering::SeqCst);
         match kilit.take() {
             Some(oturum) => format!("Rehber kapatıldı: {}", oturum.hedef),
             None => "Kapatılacak aktif rehber oturumu yok.".to_string(),
@@ -269,7 +282,12 @@ fn numarali_satiri_coz(satir: &str) -> Option<String> {
         return None;
     }
 
-    let devam = kalan[ilk.len_utf8()..].trim_start();
+    let devam = &kalan[ilk.len_utf8()..];
+    // "3.5 sürümü", "3-6 adımda", "2026-12-26" adim degildir.
+    if devam.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let devam = devam.trim_start();
     let icerik = devam.strip_prefix("**").unwrap_or(devam).trim();
 
     if icerik.is_empty() {
@@ -305,6 +323,30 @@ mod tests {
         // Kapali port: ollama_hazir() hizlica false doner, ag cagrisi yapilmaz.
         a.ollama_url = "http://127.0.0.1:1/v1".into();
         a
+    }
+
+    #[test]
+    fn gec_gelen_rehber_kapatilani_ve_yenisini_ezmez() {
+        let mut r = RehberYonetici::new();
+        let adimlar = || Some(vec!["a".to_string(), "b".into(), "c".into()]);
+        r.nesil.store(1, Ordering::SeqCst);
+        assert!(r.yerlestir(1, "ilk", adimlar()).contains("Adım 1/3"));
+        r.kapat();
+        assert!(r.yerlestir(1, "ilk", adimlar()).contains("bırakıldı") && !r.aktif_mi());
+        let nesil = r.nesil.load(Ordering::SeqCst);
+        r.yerlestir(nesil, "yeni", adimlar());
+        r.yerlestir(1, "ilk", adimlar());
+        assert!(r.durum().contains("yeni"));
+    }
+
+    #[test]
+    fn sayiyla_baslayan_duz_satir_adim_degil() {
+        for s in ["3-6 adımda yapabilirsin:", "3.5 sürümü gerekir.", "2026-12-26: Not"] {
+            assert_eq!(numarali_satiri_coz(s), None, "{s}");
+        }
+        for s in ["1.Aç", "1. Aç", "**1.** Aç", "1- Aç"] {
+            assert_eq!(numarali_satiri_coz(s).as_deref(), Some("Aç"), "{s}");
+        }
     }
 
     #[test]

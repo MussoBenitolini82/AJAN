@@ -104,16 +104,7 @@ fn gizli_etiket(kelime: &str, sonraki: &str) -> bool {
 
 /// Satirdaki gizli degeri maskeler. `true`: etiket var ama deger sonraki satirda.
 fn satir_maskele(satir: &str) -> (String, bool) {
-    // Her sozcugun bayt araligi.
-    let mut kelimeler: Vec<(usize, &str)> = Vec::new();
-    let mut i = 0;
-    for p in satir.split_inclusive(char::is_whitespace) {
-        let k = p.trim_end();
-        if !k.is_empty() {
-            kelimeler.push((i, k));
-        }
-        i += p.len();
-    }
+    let kelimeler = sozcuk_yerleri(satir);
     // Etiketsiz satirda (hemen hepsi) sozcuk sozcuk bakilmaz.
     let f = fold(satir);
     let supheli = ["parola", "sifre", "passw", "passp", "secret", "token", "key", "bearer", "anahtar", "pin", "pwd", "kurtarma"]
@@ -131,25 +122,44 @@ fn satir_maskele(satir: &str) -> (String, bool) {
         let ayrac = ayrac.map(|(a, _)| a).filter(|a| {
             let (ara, deger) = (&kalan[..*a], &kalan[a + 1..]);
             let rakamli = deger.split_whitespace().take(2).any(|d| d.contains(|c: char| c.is_ascii_digit()));
-            !ara.contains(". ") && (rakamli || !(fold(k).contains("token") && ara.contains(' ')))
+            !ara.contains(". ") && (rakamli || !(fold(k).contains("token") && ara.trim().contains(' ')))
         });
         if let Some(a) = ayrac {
             let bos = !kalan[a + 1..].contains(char::is_alphanumeric);
             return if bos {
-                (satir.to_string(), true)
+                (anahtarlari_maskele(satir), true)
             } else {
-                (format!("{}{} {MASKE}", &satir[..yer], &kalan[..=a]), false)
+                (format!("{}{} {MASKE}", anahtarlari_maskele(&satir[..yer]), &kalan[..=a]), false)
             };
         }
         if sonraki.chars().count() >= 4 && sonraki.contains(|c: char| c.is_ascii_digit()) {
-            return (format!("{}{k} {MASKE}", &satir[..yer]), false);
+            return (format!("{}{k} {MASKE}", anahtarlari_maskele(&satir[..yer])), false);
         }
     }
-    const ANAHTAR: [&str; 9] = ["sk-", "sk_live_", "ghp_", "github_pat_", "glpat-", "xoxb-", "akia", "aiza", "eyj"];
+    (anahtarlari_maskele(satir), false)
+}
+
+/// Sozcugun bayt yeri ve kendisi.
+fn sozcuk_yerleri(satir: &str) -> Vec<(usize, &str)> {
+    let mut i = 0;
+    satir.split_inclusive(char::is_whitespace).filter_map(|p| {
+        let yer = i;
+        i += p.len();
+        let k = p.trim_end();
+        (!k.is_empty()).then_some((yer, k))
+    }).collect()
+}
+
+/// Etiketi olmasa da anahtar ya da parola gibi gorunen parcalar.
+fn anahtarlari_maskele(satir: &str) -> String {
+    const ANAHTAR: [&str; 17] = [
+        "sk-", "sk_live_", "sk_test_", "rk_live_", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-",
+        "akia", "asia", "aiza", "eyj",
+    ];
     let mut s = satir.to_string();
-    for (yer, k) in kelimeler.into_iter().rev() {
+    for (yer, k) in sozcuk_yerleri(satir).into_iter().rev() {
         let mut i = yer + k.len();
-        for p in k.rsplit(['=', ',', ';', '(', ')', '"', '\'', '`', '<', '>', '|', '*']) {
+        for p in k.rsplit(['=', ':', '[', ']', '{', '}', ',', ';', '(', ')', '"', '\'', '`', '<', '>', '|', '*']) {
             i -= p.len();
             // Notlardaki dosya adlari ve kimlikler de karmasik gorunur: rakam ve buyuk harf de aranir.
             let karisik = p.contains(|c: char| c.is_ascii_digit()) && p.contains(|c: char| c.is_ascii_uppercase());
@@ -165,7 +175,7 @@ fn satir_maskele(satir: &str) -> (String, bool) {
             i = i.saturating_sub(1); // Ayraclarin hepsi tek bayt.
         }
     }
-    (s, false)
+    s
 }
 
 /// Tablo satirinin hucreleri (bastaki ve sondaki `|` haric).
@@ -239,7 +249,7 @@ fn maskele(metin: &str) -> String {
             let g = gizli.as_deref().unwrap_or_default();
             cikan.push('|');
             for (i, x) in h.iter().enumerate() {
-                cikan.push_str(if g.contains(&i) && x.contains(char::is_alphanumeric) { MASKE } else { x });
+                cikan.push_str(&if g.contains(&i) && x.contains(char::is_alphanumeric) { MASKE.into() } else { satir_maskele(x).0 });
                 cikan.push('|');
             }
         } else {
@@ -747,6 +757,20 @@ pub(crate) mod testler {
         assert_eq!(i.matches("\n</not>").count(), 1);
         assert!(!sonra.contains("<not"));
         assert!(sonra.trim_end().ends_with("Kullanıcının sorusu:\nelma"));
+    }
+
+    #[test]
+    fn ayni_satirdaki_oteki_anahtarlar_da_maskelenir() {
+        for m in [
+            "sk-ABCDEF0123456789abcdef (yedek parola: kedi)", "sk-ABCDEF0123456789abcdef — Parola:", "[sk-abcdefghijklmno123456]",
+            "| Site | Parola | Not |\n| --- | --- | --- |\n| OpenAI | kedi1234 | api_key: sk-ABCDEF0123456789abcdef |",
+        ] {
+            assert!(!maskele(m).contains("sk-"), "{}", maskele(m));
+        }
+        for m in ["Token = gizliparola", "| Token | gizliparola |"] {
+            assert!(!satir_maskele(m).0.contains("gizliparola"), "{m}");
+        }
+        assert!(satir_maskele("Token tasarrufu: kısa yaz").0.contains("kısa yaz"));
     }
 
     #[test]

@@ -7,13 +7,10 @@ use guvenlik::fold;
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
 use std::io::Write;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SON_NOT_ADET: usize = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,6 +19,7 @@ pub struct Rutin {
     pub hedefler: Vec<String>,
 }
 
+#[cfg(any(test, not(windows)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HedefTur {
     UrlVeyaYol,
@@ -337,6 +335,7 @@ pub fn rutin_bul_listeden<'a>(liste: &'a [Rutin], ad: &str) -> Option<&'a Rutin>
 }
 
 /// Hedefin URL/dosya-klasor yolu mu yoksa uygulama adi mi oldugunu siniflandirir.
+#[cfg(any(test, not(windows)))]
 pub fn hedef_turu(hedef: &str) -> HedefTur {
     let t = hedef.trim();
     let low = t.to_ascii_lowercase();
@@ -370,40 +369,48 @@ pub fn hedef_turu(hedef: &str) -> HedefTur {
     HedefTur::Uygulama
 }
 
-/// Tek bir hedefi pencere acmadan (CREATE_NO_WINDOW) temizce baslatir.
+/// Tek bir hedefi baslatir.
 pub fn hedef_baslat(hedef: &str) -> Result<(), String> {
     let t = hedef.trim();
     if t.is_empty() {
         return Err("Boş hedef".into());
     }
-    match hedef_turu(t) {
-        HedefTur::UrlVeyaYol => {
-            let mut cmd = Command::new("explorer.exe");
-            cmd.arg(t)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            #[cfg(windows)]
-            #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd.spawn()
-                .map(|_| ())
-                .map_err(|e| format!("{t}: {e}"))
+    kabuk_ac(t).map_err(|e| format!("{t}: {e}"))
+}
+
+/// Komut satiri kurulmaz: hedefteki `&` ve benzeri isaretler ikinci bir komut olamaz.
+#[cfg(windows)]
+fn kabuk_ac(hedef: &str) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_DOENVSUBST, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let genis: Vec<u16> = hedef.encode_utf16().chain([0]).collect();
+    let mut b = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_DOENVSUBST,
+        lpFile: PCWSTR(genis.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+        let r = ShellExecuteExW(&mut b);
+        if com {
+            CoUninitialize();
         }
-        HedefTur::Uygulama => {
-            let mut cmd = Command::new("cmd.exe");
-            cmd.args(["/C", "start", "", t])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            #[cfg(windows)]
-            #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd.spawn()
-                .map(|_| ())
-                .map_err(|e| format!("{t}: {e}"))
-        }
+        r.map_err(|e| e.message())
     }
+}
+
+#[cfg(not(windows))]
+fn kabuk_ac(hedef: &str) -> Result<(), String> {
+    let ac = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let mut c = Command::new(ac);
+    if cfg!(target_os = "macos") && hedef_turu(hedef) == HedefTur::Uygulama {
+        c.arg("-a");
+    }
+    c.arg(hedef).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 pub fn rutin_calistir_yoldan(yol: &Path, ad: &str) -> Result<String, String> {
@@ -496,6 +503,18 @@ pub fn rutin_komut_isle(arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kabuk isaretleri ikinci bir komut calistirmaz; bulunamayan program basari sayilmaz.
+    #[cfg(windows)]
+    #[test]
+    fn olmayan_hedef_hata_verir_ve_kabuktan_gecmez() {
+        let iz = std::env::temp_dir().join(format!("ajan-rutin-iz-{}", std::process::id()));
+        let _ = std::fs::remove_file(&iz);
+        for h in ["ajan_olmayan_program".to_string(), format!("ajan_olmayan&echo.>{}", iz.display()), r"C:\ajan-olmayan\x.txt".into()] {
+            assert!(hedef_baslat(&h).is_err(), "{h}");
+        }
+        assert!(!iz.exists());
+    }
 
     fn gecici_klasor(etiket: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!(

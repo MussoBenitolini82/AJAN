@@ -36,22 +36,48 @@ pub(crate) fn sinifla(metin: &str) -> Option<AnindaKomut> {
     if temiz.is_empty() {
         return None;
     }
+    if let Some(k) = sistem(temiz) {
+        return Some(k);
+    }
+    // "sesi kısar mısın", "lütfen ekranı kilitle"
+    let mut s = sadelestir(metin)?;
+    // Ses tanima bazen sozu iki kez yazar: "sesi aç sesi aç".
+    let yarisi = s.len() / 2;
+    if s.len() > 8 && s.is_char_boundary(yarisi) && s[yarisi..].strip_prefix(' ') == Some(&s[..yarisi]) {
+        s.truncate(yarisi);
+    }
+    yalinlar(&s).iter().find_map(|y| sistem(y).or_else(|| acma_coz(y)))
+}
 
+/// Kibar fiilin yalin bicimleri: "sesi kisabilir misin" -> "sesi kis". Koku belirsizse birkac aday doner.
+fn yalinlar(s: &str) -> Vec<String> {
+    let mut v = vec![s.to_string()];
+    if let Some(k) = ["misin", "musun", "misiniz", "musunuz"].iter().find_map(|e| s.strip_suffix(e)).map(str::trim_end) {
+        v.extend(["yabilir", "yebilir", "abilir", "ebilir", "ar", "er", "ir", "ur", "r"].iter().filter_map(|e| k.strip_suffix(e)).map(String::from));
+    } else {
+        v.extend(["sana", "sene", "iver", "uver", "in", "un", "yin", "iniz", "alim", "elim", "yelim"].iter().filter_map(|e| s.strip_suffix(e)).map(String::from));
+    }
+    v
+}
+
+fn sistem(temiz: &str) -> Option<AnindaKomut> {
     match temiz {
         // Medya / Ses
-        "sesi ac" | "sesi arttir" | "sesi artir" | "sesi yukselt" | "ses ac" => {
+        "sesi ac" | "sesi arttir" | "sesi artir" | "sesi yukselt" | "ses ac" | "sesi biraz ac" | "sesi biraz daha ac"
+        | "sesi biraz artir" | "sesi biraz yukselt" | "biraz sesi ac" | "sesi geri ac" => {
             Some(AnindaKomut::SesAc)
         }
-        "sesi kis" | "sesi azalt" | "sesi dusur" | "ses kis" => Some(AnindaKomut::SesKis),
-        "sesi kapat" | "sustur" | "sessize al" | "sesi kes" => Some(AnindaKomut::SesSustur),
+        "sesi kis" | "sesi azalt" | "sesi dusur" | "ses kis" | "sesi biraz kis" | "sesi biraz daha kis" | "sesi biraz azalt" | "biraz sesi kis" => Some(AnindaKomut::SesKis),
+        "sesi kapat" | "sustur" | "sessize al" | "sesi kes" | "sesi tamamen kapat" | "sesi tamamen kis" => Some(AnindaKomut::SesSustur),
         "muzigi durdur" | "sarkiyi durdur" | "muzigi duraklat" | "sarkiyi duraklat" | "videoyu durdur" | "videoyu duraklat"
         | "calan videoyu durdur" | "calan videoyu duraklat" => Some(AnindaKomut::MedyaDurdur),
         "muzigi baslat" | "sarkiyi baslat" | "videoyu devam ettir" | "videoyu baslat" | "videoyu oynat" | "muzigi devam ettir" => Some(AnindaKomut::MedyaBaslat),
         "oynat duraklat" => Some(AnindaKomut::MedyaOynatDuraklat),
-        "sonraki sarki" | "sarkiyi gec" | "siradaki sarki" | "sonraki parca" => {
+        "sonraki sarki" | "sarkiyi gec" | "siradaki sarki" | "sonraki parca" | "sonraki sarkiya gec" | "siradaki sarkiya gec" | "sonraki sarkiyi ac"
+        | "sonraki sarkiyi cal" | "sarkiyi atla" => {
             Some(AnindaKomut::MedyaSonraki)
         }
-        "onceki sarki" | "onceki parca" => Some(AnindaKomut::MedyaOnceki),
+        "onceki sarki" | "onceki parca" | "onceki sarkiya don" | "onceki sarkiya gec" | "onceki sarkiyi ac" | "onceki sarkiyi cal" => Some(AnindaKomut::MedyaOnceki),
 
         // Sistem
         "ekrani kilitle" | "bilgisayari kilitle" | "oturumu kilitle" => {
@@ -60,7 +86,7 @@ pub(crate) fn sinifla(metin: &str) -> Option<AnindaKomut> {
         "masaustunu goster" | "masaustune don" => Some(AnindaKomut::MasaustuGoster),
         "ekran goruntusu al" | "ss al" => Some(AnindaKomut::EkranGoruntusu),
 
-        _ => acma_coz(metin),
+        _ => None,
     }
 }
 
@@ -77,7 +103,7 @@ const ACILANLAR: &[(AnindaKomut, &[&str])] = &[
             "batsab", "wp",
         ],
     ),
-    (AnindaKomut::UygulamaAc("Chrome"), &["chrome", "google chrome", "krom"]),
+    (AnindaKomut::UygulamaAc("Chrome"), &["chrome", "google chrome", "krom", "google krom"]),
     (AnindaKomut::UygulamaAc("Opera"), &["opera"]),
     (AnindaKomut::UygulamaAc("Edge"), &["edge", "microsoft edge"]),
     (AnindaKomut::UygulamaAc("Spotify"), &["spotify", "spotifay"]),
@@ -102,6 +128,7 @@ const ACILANLAR: &[(AnindaKomut, &[&str])] = &[
         AnindaKomut::UrlAc("YouTube", "https://www.youtube.com"),
         &["youtube", "you tube", "yutub", "yutup"],
     ),
+    (AnindaKomut::UrlAc("Google", "https://www.google.com"), &["google", "gugil"]),
     (AnindaKomut::UrlAc("Gmail", "https://mail.google.com"), &["gmail"]),
     (AnindaKomut::UrlAc("GitHub", "https://github.com"), &["github", "git hub"]),
     (AnindaKomut::UrlAc("Instagram", "https://www.instagram.com"), &["instagram", "insta"]),
@@ -127,7 +154,7 @@ pub(crate) fn okunuslar() -> Vec<(&'static str, &'static [&'static str])> {
 pub(crate) fn acma_belirsiz(metin: &str) -> bool {
     let f = fold(metin);
     let ad = f.trim_end_matches(|c: char| !c.is_alphanumeric()).strip_suffix(" ac").unwrap_or(&f);
-    let ad = ad.split('\'').next().unwrap_or(ad).trim();
+    let ad = ad.split(['\'', '’', '‘']).next().unwrap_or(ad).trim();
     sinifla(metin).is_none() && !ogeler::uygulama_adlari().iter().any(|a| fold(a) == ad)
 }
 
@@ -232,15 +259,16 @@ pub(crate) fn sadelestir(metin: &str) -> Option<String> {
     let mut s: Vec<&str> = katli
         .split(' ')
         .map(|w| w.trim_matches(|c: char| ".,!?:;…\"“”".contains(c)))
-        .filter(|w| !w.is_empty())
+        .filter(|w| w.contains(char::is_alphanumeric))
         .collect();
     while matches!(
         s.first(),
-        Some(&("lutfen" | "hadi" | "bi" | "bir" | "abi" | "ajan" | "kanka" | "simdi" | "hemen" | "ya" | "sey" | "hey" | "alo"))
+        Some(&("lutfen" | "hadi" | "bi" | "bir" | "abi" | "ajan" | "kanka" | "simdi" | "hemen" | "ya" | "sey" | "hey" | "alo" | "haydi" | "bana" | "tamam" | "peki"
+            | "e" | "ee" | "eee" | "i" | "ii" | "iii" | "hm" | "hmm" | "de"))
     ) {
         s.remove(0);
     }
-    while s.last() == Some(&"lutfen") {
+    while matches!(s.last(), Some(&("lutfen" | "acaba"))) {
         s.pop();
     }
     (!s.is_empty()).then(|| s.join(" "))
@@ -251,17 +279,19 @@ pub(crate) fn fiil_ayir<'a>(cumle: &'a str, fiiller: &[&str]) -> Option<&'a str>
     fiiller.iter().find_map(|f| cumle.strip_suffix(f)?.strip_suffix(' '))
 }
 
-/// "X'i ac", "X'i acar misin", "X'e gir": X listede tam olarak varsa.
-fn acma_coz(metin: &str) -> Option<AnindaKomut> {
+/// "X'i ac", "X'e gir": X listede tam olarak varsa. `s` sadelesmis ve yalindir.
+fn acma_coz(s: &str) -> Option<AnindaKomut> {
     const AC: &[&str] = &[
-        "ac", "acsana", "acar misin", "acabilir misin", "baslat", "baslatsana", "baslatir misin",
-        "baslatabilir misin",
+        "ac", "baslat",
     ];
-    const GIR: &[&str] = &["gir", "girsene", "girer misin", "girebilir misin"];
-    let s = sadelestir(metin)?;
-    let (hedef, hal) = fiil_ayir(&s, AC)
+    const GIR: &[&str] = &["gir"];
+    let (hedef, hal) = fiil_ayir(s, AC)
         .map(|h| (h, Hal::Belirtme))
-        .or_else(|| fiil_ayir(&s, GIR).map(|h| (h, Hal::Yonelme)))?;
+        .or_else(|| fiil_ayir(s, GIR).map(|h| (h, Hal::Yonelme)))
+        // Konusurken fiil basa gelir: "aç chrome'u".
+        .or_else(|| s.strip_prefix("ac ").map(|h| (h, Hal::Belirtme)))?;
+    // "youtube'u hemen aç", "chrome'u da aç"
+    let hedef = [" hemen", " tekrar", " yeniden", " acilen", " bir", " bi", " da", " de"].iter().find_map(|e| hedef.strip_suffix(e)).unwrap_or(hedef);
     ACILANLAR.iter().find(|(_, adlar)| adlar.iter().any(|a| ad_mi(hedef, a, hal))).map(|(k, _)| *k)
 }
 
@@ -280,6 +310,8 @@ fn duyuyor_mu(metin: &str) -> bool {
             | "beni duyabiliyor musun"
             | "duyuyor musun"
             | "duyuyor musun beni"
+            | "orada misin"
+            | "burada misin"
     )
 }
 
@@ -367,14 +399,22 @@ fn coz(metin: &str) -> Option<Istek> {
 fn engellenir(istek: &Istek) -> bool {
     matches!(
         istek,
-        Istek::Site(_) | Istek::Pencere(_) | Istek::Komut(AnindaKomut::UygulamaAc(_) | AnindaKomut::UrlAc(..))
+        Istek::Site(_)
+            | Istek::Pencere(_)
+            | Istek::Komut(
+                AnindaKomut::UygulamaAc(_)
+                    | AnindaKomut::UrlAc(..)
+                    | AnindaKomut::EkraniKilitle
+                    | AnindaKomut::MasaustuGoster
+                    | AnindaKomut::EkranGoruntusu
+            )
     )
 }
 
 /// Metin bir aninda komutla eslesiyorsa yerel olarak calistirir ve kisa Turkce
 /// onay mesaji dondurur. Eslesmezse ya da uygulama burada acilamiyorsa `None` doner.
-/// `engel`: durdurulmusken ya da deneme kipinde uygulama, site ve pencere islerinin yerine
-/// verilecek cevap. Ses, medya ve benzeri sistem tuslari engellenmez.
+/// `engel`: durdurulmusken ya da dokunulmayan kiplerde uygulama, site, pencere ve masaustu islerinin
+/// yerine verilecek cevap. Ses ve medya tuslari engellenmez.
 pub fn dene_calistir(metin: &str, engel: Option<&str>) -> Option<String> {
     let istek = coz(metin)?;
     if let Some(m) = engel.filter(|_| engellenir(&istek)) {
@@ -395,6 +435,22 @@ pub fn dene_calistir(metin: &str, engel: Option<&str>) -> Option<String> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Medya {
+    Oldu,
+    /// Dokunulacak oynatici yok.
+    Yok,
+    /// Baslatmak istendi ama bir oynatici zaten caliyor.
+    ZatenCaliyor,
+}
+
+/// Baska bir sey calarken duran Spotify de baslatilmaz.
+#[cfg(any(windows, test))]
+fn spotify_denensin(durdur: bool, r: Option<Medya>) -> bool {
+    durdur || !matches!(r, Some(Medya::Oldu | Medya::ZatenCaliyor))
+}
+
 /// Duraklatma/baslatma yonludur: duran muzik "durdur" denince baslamaz.
 fn medya_yap(k: AnindaKomut) -> String {
     let durdur = k == AnindaKomut::MedyaDurdur;
@@ -402,14 +458,14 @@ fn medya_yap(k: AnindaKomut) -> String {
     let r = {
         // Spotify kendini Windows'un oynatici listesine hep yazmaz. Baslatirken yalniz baska baslayan yoksa denenir.
         let r = win::medya(durdur);
-        if (durdur || r != Some(true)) && win::spotify(durdur) { Some(true) } else { r }
+        if spotify_denensin(durdur, r) && win::spotify(durdur) { Some(Medya::Oldu) } else { r }
     };
     #[cfg(not(windows))]
-    let r: Option<bool> = None;
+    let r: Option<Medya> = None;
     match r {
-        Some(true) => onay_mesaji(k),
-        Some(false) if durdur => "Çalan bir şey yok.".into(),
-        Some(false) => "Başlatılacak bir şey yok ya da zaten çalıyor.".into(),
+        Some(Medya::Oldu) => onay_mesaji(k),
+        Some(_) if durdur => "Çalan bir şey yok.".into(),
+        Some(_) => "Başlatılacak bir şey yok ya da zaten çalıyor.".into(),
         // Windows'un medya denetimine ulasilamadi: tek secenek oynat/duraklat tusu.
         None => {
             calistir(AnindaKomut::MedyaOynatDuraklat);
@@ -535,7 +591,7 @@ fn calistir(_komut: AnindaKomut) -> bool {
 
 #[cfg(windows)]
 mod win {
-    use super::{medya_sec, sessizligi_getir, AnindaKomut, Sessizlik};
+    use super::{medya_sec, sessizligi_getir, AnindaKomut, Medya, Sessizlik};
     use std::os::windows::process::CommandExt;
     use std::path::Path;
     use std::process::Command;
@@ -658,18 +714,18 @@ mod win {
 
     fn tus_bas(vk: u8) {
         unsafe {
-            keybd_event(vk, 0, 0, 0);
-            keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+            keybd_event(vk, 0, 0, ortak::EVENT_TAG);
+            keybd_event(vk, 0, KEYEVENTF_KEYUP, ortak::EVENT_TAG);
         }
     }
 
     fn kisayol_bas(tuslar: &[u8]) {
         unsafe {
             for &vk in tuslar {
-                keybd_event(vk, 0, 0, 0);
+                keybd_event(vk, 0, 0, ortak::EVENT_TAG);
             }
             for &vk in tuslar.iter().rev() {
-                keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+                keybd_event(vk, 0, KEYEVENTF_KEYUP, ortak::EVENT_TAG);
             }
         }
     }
@@ -718,26 +774,29 @@ mod win {
             .spawn();
     }
 
-    /// `Some(true)`: istek oynaticiya ulasti; `Some(false)`: yapilacak bir sey yok; `None`: denetime ulasilamadi.
-    pub(super) fn medya(durdur: bool) -> Option<bool> {
+    /// `None`: Windows'un medya denetimine ulasilamadi.
+    pub(super) fn medya(durdur: bool) -> Option<Medya> {
         use windows::Media::Control::{
             GlobalSystemMediaTransportControlsSessionManager as Yonetici,
             GlobalSystemMediaTransportControlsSessionPlaybackStatus as Durum,
         };
-        let yap = move || -> windows::core::Result<bool> {
+        let yap = move || -> windows::core::Result<Medya> {
             let y = Yonetici::RequestAsync()?.get()?;
             let oturumlar: Vec<_> = y.GetSessions()?.into_iter().collect();
             let calan: Vec<bool> = oturumlar
                 .iter()
                 .map(|o| o.GetPlaybackInfo().and_then(|b| b.PlaybackStatus()).is_ok_and(|d| d == Durum::Playing))
                 .collect();
+            if !durdur && calan.contains(&true) {
+                return Ok(Medya::ZatenCaliyor);
+            }
             let etkin = y.GetCurrentSession().ok().and_then(|e| oturumlar.iter().position(|o| *o == e));
             let mut oldu = false;
             for i in medya_sec(durdur, &calan, etkin) {
                 let is = if durdur { oturumlar[i].TryPauseAsync()? } else { oturumlar[i].TryPlayAsync()? };
                 oldu |= is.get()?;
             }
-            Ok(oldu)
+            Ok(if oldu { Medya::Oldu } else { Medya::Yok })
         };
         // Yanit vermeyen oynatici cubugu bekletmesin.
         let (tx, rx) = std::sync::mpsc::channel();
@@ -788,7 +847,7 @@ mod win {
             }
             AnindaKomut::SesSustur => return sessiz_yap(true),
             AnindaKomut::MedyaOynatDuraklat => tus_bas(VK_MEDIA_PLAY_PAUSE),
-            AnindaKomut::MedyaDurdur | AnindaKomut::MedyaBaslat => return medya(komut == AnindaKomut::MedyaDurdur) == Some(true),
+            AnindaKomut::MedyaDurdur | AnindaKomut::MedyaBaslat => return medya(komut == AnindaKomut::MedyaDurdur) == Some(Medya::Oldu),
             AnindaKomut::MedyaSonraki => tus_bas(VK_MEDIA_NEXT_TRACK),
             AnindaKomut::MedyaOnceki => tus_bas(VK_MEDIA_PREV_TRACK),
             AnindaKomut::EkraniKilitle => unsafe {
@@ -804,6 +863,9 @@ mod win {
 
     fn uygulama_ac(ad: &str) -> bool {
         match ad {
+            "WhatsApp" if !protokol_var("whatsapp") => return false,
+            "Spotify" if !protokol_var("spotify") => return false,
+            "Steam" if !protokol_var("steam") => return false,
             "WhatsApp" => cmd_start("whatsapp:"),
             "Chrome" if !app_path_var("chrome.exe") => return false,
             "Opera" if !app_path_var("opera.exe") => return false,
@@ -822,16 +884,18 @@ mod win {
                         return true;
                     }
                 }
+                if !protokol_var("discord") {
+                    return false;
+                }
                 cmd_start("discord:");
             }
             "Steam" => cmd_start("steam://open/main"),
             "Riot Client" => {
                 const RIOT_EXE: &str = r"C:\Riot Games\Riot Client\RiotClientServices.exe";
-                if Path::new(RIOT_EXE).exists() {
-                    exe_baslat(RIOT_EXE, &[]);
-                } else {
-                    cmd_start("Riot Client");
+                if !Path::new(RIOT_EXE).exists() {
+                    return false;
                 }
+                exe_baslat(RIOT_EXE, &[]);
             }
             "Not Defteri" => exe_baslat("notepad.exe", &[]),
             "Hesap Makinesi" => exe_baslat("calc.exe", &[]),
@@ -891,6 +955,21 @@ mod tests {
         assert_eq!(medya_sec(false, &[false, false], Some(1)), [1]);
         assert_eq!(medya_sec(false, &[false], None), [0]);
         assert!(medya_sec(false, &[], None).is_empty());
+    }
+
+    #[test]
+    fn baska_sey_calarken_spotify_baslatilmaz() {
+        assert!(!spotify_denensin(false, Some(Medya::ZatenCaliyor)) && !spotify_denensin(false, Some(Medya::Oldu)));
+        assert!(spotify_denensin(false, Some(Medya::Yok)) && spotify_denensin(false, None));
+        assert!(spotify_denensin(true, Some(Medya::Oldu)));
+    }
+
+    /// Yoksa acik pencere bulunamaz, "X'i açıp ..." ikinci bir ornek baslatir.
+    #[test]
+    fn onden_acilan_her_uygulamanin_program_dosyasi_bilinir() {
+        for (ad, _) in okunuslar().into_iter().filter(|(a, _)| !takma_adlar(a).is_empty()) {
+            assert!(!pencere_duzen::exeler(ad).is_empty(), "{ad}");
+        }
     }
 
     /// Yalniz okur: hicbir oynaticiya dokunmaz.
@@ -1073,7 +1152,7 @@ mod tests {
 
     #[test]
     fn engel_varken_hicbir_sey_acilmaz_ve_tasinmaz() {
-        for s in ["Edge'i aç", "YouTube'u aç", "www.feyyaz.tv", "Chrome'u sola yasla", "pencereleri yan yana diz"] {
+        for s in ["Edge'i aç", "YouTube'u aç", "www.feyyaz.tv", "Chrome'u sola yasla", "pencereleri yan yana diz", "ekranı kilitle", "masaüstünü göster", "ekran görüntüsü al"] {
             assert_eq!(dene_calistir(s, Some("engel")).as_deref(), Some("engel"), "input: {s}");
         }
         assert!(!engellenir(&coz("sesi kıs").unwrap()));
@@ -1200,3 +1279,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod sinav;

@@ -5,6 +5,7 @@ use ortak::{GuardState, StopToken};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 pub(crate) const AKIS_ARALIK_MS: u64 = 80;
@@ -375,7 +376,8 @@ fn akis_satirlari_isle<R: BufRead>(
     }
 
     let temiz_son = think_temizle(&ham_metin).trim();
-    if !temiz_son.is_empty() && temiz_son.len() != son_gonderilen_uzunluk {
+    // Bastaki bosluk kirpilinca uzunluk son gonderilenle ayni cikabilir.
+    if !temiz_son.is_empty() && (parca_sayaci > 0 || temiz_son.len() != son_gonderilen_uzunluk) {
         on_parca(temiz_son);
     }
 
@@ -391,7 +393,7 @@ fn akis_satirlari_isle<R: BufRead>(
 /// `stop` durduruldugunda TCP akisini aninda kesip kapatir.
 /// Istem ve cevap sigsin diye token penceresi; Turkce metinde token basina ~2,5 karakter.
 /// Kisa isteklerde 4096 kalir: buyuk pencere VRAM yer.
-fn baglam_boyu(karakter: usize) -> usize {
+pub(crate) fn baglam_boyu(karakter: usize) -> usize {
     (karakter * 2 / 5 + 2048).div_ceil(4096).clamp(1, 5) * 4096
 }
 
@@ -425,11 +427,23 @@ pub fn ollama_akis_sor(
     });
     let veri = serde_json::to_vec(&govde).map_err(|e| format!("İstek JSON oluşturulamadı: {e}"))?;
 
-    let mut akis = tcp_baglan(
-        &hedef.host,
-        hedef.port,
-        Duration::from_secs(BAGLANTI_ZAMAN_ASIMI_SN),
-    )?;
+    // Ulasilamayan adres 10 sn bekletir; durdurma onu beklemesin.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (host, port) = (hedef.host.clone(), hedef.port);
+    std::thread::Builder::new()
+        .name("ollama-baglan".into())
+        .spawn(move || {
+            let _ = tx.send(tcp_baglan(&host, port, Duration::from_secs(BAGLANTI_ZAMAN_ASIMI_SN)));
+        })
+        .map_err(|e| format!("API bağlantısı başlatılamadı: {e}"))?;
+    let mut akis = loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(r) => break r?,
+            Err(RecvTimeoutError::Timeout) if stop.state() == GuardState::Stopped => return Err("Durduruldu.".into()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("API bağlantısı kurulamadı.".into()),
+        }
+    };
 
     let mut istek = Vec::with_capacity(256 + veri.len());
     let _ = write!(

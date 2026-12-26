@@ -158,6 +158,19 @@ pub fn yap(e: &Engine, stop: &StopToken, is: &Is, kalan: Asama, sure: Sureler, d
     }
 }
 
+/// Kullanici dokunup elini cekince kalinan asamadan surer; kutudaki metin yeniden dogrulanir, ikinci kez gonderilmez.
+pub fn surdurerek_yap(e: &Engine, stop: &StopToken, is: &Is, kalan: Asama, sure: Sureler, durum: &dyn Fn(&str)) -> Sonuc {
+    let mut asama = kalan;
+    crate::devam::surdurerek(stop, || {
+        let r = yap(e, stop, is, asama, sure, durum);
+        if let Sonuc::Kesildi(a, _) = &r {
+            asama = *a;
+        }
+        let kesildi = matches!(r, Sonuc::Kesildi(..));
+        (r, kesildi)
+    })
+}
+
 /// `f`ye, gorev durdurulunca iptal olan bir belirtec verir.
 pub fn iptalli<T>(stop: &StopToken, f: impl FnOnce(&Cancel) -> T) -> T {
     let cancel = Cancel::default();
@@ -214,7 +227,8 @@ impl Yol<'_> {
             Asama::Yazildi => "Metin kutuda kalmış olabilir; göndermedim.",
             Asama::Enter => "Mesajın gidip gitmediği belli değil.",
         };
-        if x == Error::Paused || self.stop.epoch() != self.devir {
+        // Ret, dokunustan once gelir: is kendiliginden surup ayni onayi yeniden sormasin.
+        if x != Error::Denied && (x == Error::Paused || self.stop.epoch() != self.devir) {
             return Sonuc::Kesildi(asama, kalan.into());
         }
         match (x, asama) {
@@ -628,7 +642,8 @@ fn mesaj_kutusu(o: &Observation, arama: Rect) -> Option<Element> {
 fn kutudaki_ad(kutu: &str) -> Option<String> {
     let s = sade_ad(kutu);
     let ad = [" adli ", " sohbetine "].iter().find_map(|k| s.split_once(k)).map(|(a, _)| a).or_else(|| s.strip_prefix("type a message to "))?;
-    let ad = ad.trim_matches(|c: char| c.is_ascii_punctuation() || c == ' ');
+    // "+44..." ve "(Siz)" adin parcasidir.
+    let ad = ad.trim_matches(|c: char| " ,.:;\"'“”‘’".contains(c));
     (!ad.is_empty()).then(|| ad.to_string())
 }
 

@@ -72,6 +72,10 @@ static UYGULAMALAR: &[Uygulama] = &[
     uyg("Word", &["word"], &["winword.exe"]),
     uyg("Excel", &["excel"], &["excel.exe"]),
     uyg("PowerPoint", &["powerpoint"], &["powerpnt.exe"]),
+    uyg("SolidWorks", &[], &["sldworks.exe"]),
+    uyg("Obsidian", &[], &["obsidian.exe"]),
+    uyg("CodeBlocks", &[], &["codeblocks.exe"]),
+    uyg("Riot Client", &[], &["riot client.exe", "riotclientux.exe", "leagueclientux.exe"]),
 ];
 
 /// Uygulamanin program dosyalari; tablo disindakiler icin bos.
@@ -104,8 +108,13 @@ fn yonlu(s: &str) -> Option<(Hedef, Yon)> {
 /// "X'i sola yasla" ya da "X'i sola, Y'yi saga yasla". Yalniz son parcada fiil sarttir.
 fn yasla_coz(metin: &str) -> Option<PencereIsi> {
     let virgullu = fold(metin).replace(',', " ve ");
-    let parcalar: Vec<String> =
-        virgullu.split(" ve ").filter(|p| !p.trim().is_empty()).map(sadelestir).collect::<Option<_>>()?;
+    let parcalar: Vec<String> = virgullu
+        .split(" ve ")
+        // "Ajan, Chrome'u sola yasla": bastaki seslenis is degildir.
+        .skip_while(|p| p.chars().count() < 20 && sadelestir(p).is_none())
+        .filter(|p| !p.trim().is_empty())
+        .map(sadelestir)
+        .collect::<Option<_>>()?;
     let (son, bas) = parcalar.split_last()?;
     let son = yonlu(fiil_ayir(son, YASLA)?)?;
     let mut v = Vec::new();
@@ -409,6 +418,14 @@ mod win {
 
     /// Uygulamada once gorunen pencere; hepsi simgedeyse en ustteki.
     fn bul(hepsi: &[WindowInfo], h: Hedef) -> Sonuc<WindowInfo> {
+        if matches!(h, Hedef::On) {
+            // Hep ustte duran kucuk pencere (resim icinde resim) listenin basindadir ama kullanilan o degildir.
+            let ustte = |w: &WindowInfo| unsafe { GetWindowLongPtrW(hwnd(w), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 };
+            let acik = || hepsi.iter().filter(|w| !simgede(w));
+            if let Some(w) = acik().find(|w| w.foreground).or_else(|| acik().find(|w| !ustte(w))) {
+                return Ok(w.clone());
+            }
+        }
         let mut aday = hepsi.iter().filter(|w| match h {
             Hedef::On => !simgede(w),
             Hedef::Uygulama(u) => u.exe.contains(&w.exe.as_str()),
@@ -565,7 +582,9 @@ mod win {
         let ic = cerceve(d, &w).ok_or_else(|| format!("{ad} taşınamadı."))?;
         let r = aktar(ic, ekranlar[simdi].alan, hedef, boyutlanir(&w));
         // Once yalniz yer: uygulama yeni ekranin DPI'ina gore kendini boyutlasin, sonra son boyut.
-        if !yerlestir(&w, r, false) || !bekle(600, || yeri(&w) == yeni) {
+        // Yeni ekrandan genis pencere kosesinden konur; yoksa cogunlugu eski ekranda kalir ve tasinmamis sayilir.
+        let ilk_yer = if ic.w > hedef.w || ic.h > hedef.h { Rect { x: hedef.x, y: hedef.y, ..r } } else { r };
+        if !yerlestir(&w, ilk_yer, false) || !bekle(600, || yeri(&w) == yeni) {
             return Err(format!("{ad} taşınamadı."));
         }
         std::thread::sleep(Duration::from_millis(80));
@@ -618,7 +637,13 @@ mod win {
                 // Simgeye inen pencere siranin sonuna gider.
                 .or_else(|| hepsi.iter().rfind(|w| simgede(w)).cloned())
                 .ok_or("Geri getirilecek pencere yok.")?,
-            Hedef::Uygulama(_) => bul(&hepsi, h)?,
+            Hedef::Uygulama(u) => {
+                let onun = |w: &&WindowInfo| u.exe.contains(&w.exe.as_str());
+                son_kuculen(&hepsi)
+                    .filter(|w| onun(&w))
+                    .or_else(|| hepsi.iter().filter(onun).find(|w| simgede(w)).cloned())
+                    .map_or_else(|| bul(&hepsi, h), Ok)?
+            }
         };
         denetle(&w, adi(h))?;
         goster(&w, SW_RESTORE);
@@ -674,6 +699,23 @@ mod win {
             assert_eq!(bul(&[], Hedef::Uygulama(u)).unwrap_err(), "Açık Chrome penceresi bulamadım.");
             assert_eq!(bul(&[], Hedef::On).unwrap_err(), "Düzenlenecek açık pencere yok.");
         }
+
+        #[test]
+        fn ondeki_pencere_listede_ilk_olmasa_da_secilir() {
+            // Var olmayan tanitici: canli pencereye dokunulmaz.
+            let w = |hwnd: isize, foreground: bool| WindowInfo {
+                hwnd,
+                pid: 1,
+                start_time: 1,
+                exe: "x.exe".into(),
+                title: "x".into(),
+                rect: Rect { x: 0, y: 0, w: 10, h: 10 },
+                foreground,
+                elevated: false,
+            };
+            assert_eq!(bul(&[w(-11, false), w(-12, true)], Hedef::On).unwrap().hwnd, -12);
+            assert_eq!(bul(&[w(-11, false), w(-12, false)], Hedef::On).unwrap().hwnd, -11);
+        }
     }
 }
 
@@ -705,6 +747,8 @@ mod tests {
             ("Bu pencereyi sağa yasla!", y(vec![(Hedef::On, Sag)])),
             ("Chrome'u sola, VS Code'u sağa yasla", y(vec![(u("Chrome"), Sol), (u("VS Code"), Sag)])),
             ("chrome'u sağa ve claude'u sola yasla", y(vec![(u("Chrome"), Sag), (u("Claude"), Sol)])),
+            ("Ajan, Chrome'u sola yasla", y(vec![(u("Chrome"), Sol)])),
+            ("Hadi, Chrome'u sola, VS Code'u sağa yasla", y(vec![(u("Chrome"), Sol), (u("VS Code"), Sag)])),
             ("Chrome'u sola yasla, VS Code'u sağa yasla.", y(vec![(u("Chrome"), Sol), (u("VS Code"), Sag)])),
         ] {
             assert_eq!(coz(s), b, "input: {s}");

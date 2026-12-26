@@ -54,6 +54,7 @@ pub struct Config {
     /// "notepad.exe" ya da "notepad": yalniz bu uygulama gorulur ve kullanilir.
     pub only_app: Option<String>,
     pub max_edge: u32,
+    /// Onayin suresi; kullanici fareyi ya da klavyeyi kullanirken de en cok bu kadar beklenir.
     pub confirm_timeout: Duration,
     pub log_path: Option<PathBuf>,
 }

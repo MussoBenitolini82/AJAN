@@ -10,7 +10,9 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 static DOSYA_KILIDI: Mutex<()> = Mutex::new(());
-static KURALLAR_ONBELLEK: Mutex<Option<(u64, u64, Vec<Kural>)>> = Mutex::new(None);
+/// Dosyanin (degisme ani, boyu).
+type Imza = (u64, u64);
+static KURALLAR_ONBELLEK: Mutex<Option<(PathBuf, Imza, Vec<Kural>)>> = Mutex::new(None);
 
 const KULLANIM: &str = "Kullanım:\n\
   - `/sozluk` — kayıtlı kuralları listeler\n\
@@ -106,7 +108,7 @@ fn sozcuk_karakteri_mi(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn dosya_imzasi(yol: &Path) -> Option<(u64, u64)> {
+fn dosya_imzasi(yol: &Path) -> Option<Imza> {
     let meta = std::fs::metadata(yol).ok()?;
     let mtime = meta
         .modified()
@@ -116,26 +118,28 @@ fn dosya_imzasi(yol: &Path) -> Option<(u64, u64)> {
     Some((mtime, meta.len()))
 }
 
-fn onbellek_guncelle(yol: &Path, kurallar: &[Kural]) {
+fn onbellek_guncelle(yol: &Path, imza: Option<Imza>, kurallar: &[Kural]) {
     let mut g = KURALLAR_ONBELLEK.lock().unwrap_or_else(|e| e.into_inner());
-    *g = dosya_imzasi(yol).map(|(m, l)| (m, l, kurallar.to_vec()));
+    *g = imza.map(|i| (yol.to_path_buf(), i, kurallar.to_vec()));
 }
 
 /// Belirtilen JSON dosyasından kullanıcı kurallarını yükler. Dosya yoksa boş liste döner.
 /// Var ama okunamıyorsa hata döner.
 /// Dosyanın `(mtime, len)` imzası değişmediyse bellek içi önbellekten döner.
 pub fn yukle_yoldan(yol: &Path) -> Result<Vec<Kural>, String> {
-    if let Some((mtime, len)) = dosya_imzasi(yol) {
+    if let Some(imza) = dosya_imzasi(yol) {
         let g = KURALLAR_ONBELLEK.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((cm, cl, ref kurallar)) = *g {
-            if cm == mtime && cl == len {
+        if let Some((y, i, kurallar)) = &*g {
+            if y == yol && *i == imza {
                 return Ok(kurallar.clone());
             }
         }
     }
     let _kilit = DOSYA_KILIDI.lock().unwrap_or_else(|e| e.into_inner());
+    // Imza okumadan once alinir: arada degisen dosya bir sonrakinde yeniden okunur.
+    let imza = dosya_imzasi(yol);
     let kurallar = yukle_kilitsiz(yol)?;
-    onbellek_guncelle(yol, &kurallar);
+    onbellek_guncelle(yol, imza, &kurallar);
     Ok(kurallar)
 }
 
@@ -341,7 +345,7 @@ fn ekle_isle(kalan: &str, yol: &Path, ez: bool) -> String {
     if let Err(e) = kaydet_kilitsiz(yol, &kurallar) {
         return e;
     }
-    onbellek_guncelle(yol, &kurallar);
+    onbellek_guncelle(yol, dosya_imzasi(yol), &kurallar);
 
     if guncellendi {
         format!("Sözlük kuralı güncellendi: `{yanlis}` -> `{dogru}`")
@@ -374,7 +378,7 @@ fn sil_isle(kalan: &str, yol: &Path) -> String {
     if let Err(e) = kaydet_kilitsiz(yol, &kurallar) {
         return e;
     }
-    onbellek_guncelle(yol, &kurallar);
+    onbellek_guncelle(yol, dosya_imzasi(yol), &kurallar);
     format!("Sözlük kuralı silindi: `{yanlis}`")
 }
 

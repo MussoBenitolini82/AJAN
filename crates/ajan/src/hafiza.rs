@@ -231,6 +231,9 @@ pub fn indeksle(ayar: &Ayarlar) -> Result<String, String> {
                             vektorlu += 1;
                         }
                     }
+                } else {
+                    // Tek tek de olmadi: kalan bloklar da olmaz, dosya kilidi saatlerce tutulmasin.
+                    break;
                 }
             }
         }
@@ -944,6 +947,8 @@ fn artimli_guncelle(ayar: &Ayarlar, degisenler: &HashSet<PathBuf>) -> bool {
                     kayit.vektor = v;
                 }
             }
+        } else {
+            break;
         }
     }
     for kayit in okunanlar {

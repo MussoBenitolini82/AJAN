@@ -59,9 +59,10 @@ impl Tarama {
     pub fn bul(&self, yol: &Path) -> Option<usize> {
         let goreli = goreli(yol, Path::new(&self.dugumler[0].ad))?;
         let mut i = 0;
+        let kucuk = |a: &std::ffi::OsStr| a.to_string_lossy().to_lowercase();
         for p in goreli.components() {
-            let ad = p.as_os_str();
-            i = self.dugumler.iter().enumerate().skip(i + 1).find(|(_, d)| d.ust as usize == i && d.ad.eq_ignore_ascii_case(ad))?.0;
+            let ad = kucuk(p.as_os_str());
+            i = self.dugumler.iter().enumerate().skip(i + 1).find(|(_, d)| d.ust as usize == i && kucuk(&d.ad) == ad)?.0;
         }
         Some(i)
     }

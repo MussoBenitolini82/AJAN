@@ -5,6 +5,7 @@ use crate::cizim::*;
 use crate::cubuk::{self, Bar};
 use crate::kart::{self, Card};
 use crate::katman::Overlay;
+use crate::kenar::Kenar;
 use crate::metin::one_line;
 use crate::onay::{Attempt, Via};
 use crate::tepsi::{self, Tray};
@@ -38,6 +39,7 @@ const HOTKEY: i32 = 1;
 const T_POLL: usize = 1;
 const T_SAG: usize = 2;
 const T_UYUT: usize = 3;
+const T_KENAR: usize = 4;
 const POLL_MS: u32 = 60;
 /// Ada durgunken ya da tam ekranin bitmesini beklerken.
 const SEYREK_MS: u32 = 300;
@@ -63,6 +65,9 @@ pub(crate) enum Cmd {
     /// Yalniz sayfanin yurutebildigi komut (`/ayarlar`, `/gecmis`...).
     Web(String),
     ChatMode(bool),
+    Izleme(bool, Option<isize>),
+    /// Ekranin bu yeri okunuyor.
+    Bak(Rect),
     Hotkey(Option<String>),
     /// Son deger: yolun suresi (ms).
     Target(Mark, String, u32),
@@ -91,6 +96,8 @@ pub(crate) struct App {
     pub theme: Cell<Theme>,
     pub mode: Cell<Mode>,
     pub chat_mode: Cell<bool>,
+    /// Ekran izleniyor.
+    pub izleme: Cell<bool>,
     pub dinleme: Cell<Option<(u32, f32)>>,
     /// Bu dinlemede ses duyuldu mu (surekli dinlemede sessizken ada acilmaz).
     pub konustu: Cell<bool>,
@@ -118,6 +125,9 @@ pub(crate) struct App {
     seen: Cell<Status>,
     // Katman pencerelerinin yordami DefWindowProc'tur; yeniden girmez.
     pub(crate) overlay: RefCell<Overlay>,
+    pub(crate) kenar: RefCell<Kenar>,
+    /// Cam kenarin zamanlayici araligi; None: calismiyor.
+    kenar_ms: Cell<Option<u32>>,
     pacer: Pacer,
     rx: mpsc::Receiver<Cmd>,
     events: mpsc::Sender<UiEvent>,
@@ -441,6 +451,7 @@ impl App {
             theme: Cell::new(theme()),
             mode: Cell::new(p.cfg.mode),
             chat_mode: Cell::new(false),
+            izleme: Cell::new(false),
             dinleme: Cell::new(None),
             konustu: Cell::new(false),
             ada: Cell::new(p.cfg.ada),
@@ -460,6 +471,8 @@ impl App {
             status: Cell::default(),
             seen: Cell::default(),
             overlay: RefCell::new(Overlay::new(LAYER_CLASS)?),
+            kenar: RefCell::new(Kenar::new(LAYER_CLASS, p.cfg.cam_kenar)?),
+            kenar_ms: Cell::new(None),
             pacer: Pacer::default(),
             cfg: p.cfg,
             rx: p.rx,
@@ -479,7 +492,7 @@ impl App {
         }
         let bar = Bar::new(&app)?;
         let ada = Ada::new(&app)?;
-        let excluded = app.overlay.borrow().excluded() && bar.excluded && ada.excluded;
+        let excluded = app.overlay.borrow().excluded() && app.kenar.borrow().excluded() && bar.excluded && ada.excluded;
         let _ = app.ada_pencere.set(ada);
         let _ = app.bar.set(bar);
         app.report(|r| r.excluded = excluded);
@@ -660,12 +673,12 @@ impl App {
     pub(crate) fn sync(&self) {
         if self.stop.state() == GuardState::Stopped {
             self.overlay.borrow_mut().clear();
+            self.kenar.borrow_mut().kapat(self.ms());
+            self.kenar_zaman(None);
             self.finish_card(false);
         }
         let v = self.view();
         if self.seen.replace(v) != v {
-            let below = self.card_window();
-            self.overlay.borrow_mut().set_halo(&self.gfx, v == Status::Working && !self.cfg.offscreen, below);
             self.refresh();
         }
         let (visible, moving) = {
@@ -690,6 +703,28 @@ impl App {
         let poll = visible || bar || mic || ada || sag || self.card.borrow().is_some();
         self.timer(T_POLL, if poll { Some(POLL_MS) } else { seyrek.then_some(SEYREK_MS) });
         self.pacer.set(self.hub.get(), moving || ada_oynuyor);
+    }
+    /// Cam kenari ilerletir; yapacak isi kalmayinca zamanlayici durur.
+    fn kenar_kare(&self) {
+        if self.cfg.offscreen || self.stop.state() == GuardState::Stopped {
+            return;
+        }
+        // Kartin, sohbetin ve adanin altinda durur: yazilari ortmesin.
+        let bar = self.bar.get().filter(|b| b.visible.get()).map(|b| b.hwnd);
+        let alt = self.card_window().or(bar).or(self.ada_pencere.get().map(|a| a.hwnd));
+        let ms = self.kenar.borrow_mut().kare(self.ms(), other_foreground(), alt);
+        self.kenar_zaman(ms);
+    }
+    /// Yeniden kurmak sayaci sifirlar; art arda okumalar kareyi geciktirmesin diye yalniz degisince kurulur.
+    fn kenar_zaman(&self, ms: Option<u32>) {
+        if self.kenar_ms.replace(ms) != ms {
+            self.timer(T_KENAR, ms);
+        }
+    }
+    /// Ayar degisti.
+    pub(crate) fn cam_kenar(&self, acik: bool) {
+        self.kenar.borrow_mut().ayarla(acik);
+        self.kenar_kare();
     }
     fn timer(&self, id: usize, every: Option<u32>) {
         unsafe {
@@ -832,6 +867,19 @@ impl App {
                     b.web_komutu(&k);
                 }
             }
+            Cmd::Izleme(on, pencere) => {
+                self.izleme.set(on);
+                self.kenar.borrow_mut().izle(on, pencere);
+                self.kenar_kare();
+                self.refresh();
+            }
+            Cmd::Bak(yer) => {
+                self.kenar.borrow_mut().bak(yer, self.ms());
+                if self.kenar_ms.get().is_none() {
+                    self.kenar_kare();
+                }
+                return;
+            }
             Cmd::ChatMode(on) => {
                 self.chat_mode.set(on);
                 self.refresh();
@@ -883,6 +931,7 @@ impl App {
             }
             WM_HOTKEY => self.hotkey_pressed(Instant::now()),
             WM_TIMER if wp.0 == T_POLL => self.sync(),
+            WM_TIMER if wp.0 == T_KENAR => self.kenar_kare(),
             WM_TIMER if wp.0 == T_SAG => {
                 self.timer(T_SAG, None);
                 self.sync();
@@ -929,6 +978,7 @@ impl App {
                 return None;
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                self.kenar.borrow_mut().yenile();
                 if self.cfg.tray {
                     self.tray.update(self);
                 }

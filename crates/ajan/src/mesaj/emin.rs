@@ -228,7 +228,7 @@ pub fn cevap(is: &Is, metin: &str) -> Cevap {
         _ => {}
     }
     // Cumle icinde buyuk harf ozel addir; "Hayır. Tamam" yeni cumlenin basidir.
-    let baslar = v.ham(bas - 1).ends_with(['.', '!', '?']);
+    let baslar = bas > 0 && v.ham(bas - 1).ends_with(['.', '!', '?']);
     let buyuk = !baslar && y.len() <= 3 && (0..y.len()).all(|i| y.ham(i).starts_with(char::is_uppercase));
     if buyuk || y.len() == 1 {
         let ad = alan.map_or_else(|| yeni.clone(), |a| a.0);
@@ -314,6 +314,13 @@ mod testler {
 
     fn is(ad: &str) -> Is {
         Is { hedef: Hedef::WhatsApp(ad.into()), metin: "yarın geliyorum".into(), gonder: true }
+    }
+
+    #[test]
+    fn degil_sonrasi_basta_hayir_olmasa_da_cokmez() {
+        for m in ["yarın geliyorum değil akşam ararım yaz", "akşam ararım, yarın geliyorum değil"] {
+            assert!(!matches!(cevap(&is("Ahmet"), m), Cevap::Gonder), "{m}");
+        }
     }
 
     #[test]

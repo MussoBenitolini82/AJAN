@@ -140,6 +140,8 @@ fn mesaj(v: &Soz, alici: String, i: usize) -> Option<Is> {
         let bas = t.s.first()?.as_str();
         let gecikme = t.len() > 2 && bas.parse::<u32>().is_ok() && t.var(1, &["dakika", "dk", "saat", "saniye", "gun"]) && t.var(2, &["sonra"]);
         if gecikme
+            // "Ahmet'e değil Mehmet'e", "Ahmet'e ya da Mehmet'e": alici belli degil.
+            || matches!(bas, "degil" | "veya" | "yahut" | "yoksa") || bas == "ya" && t.var(1, &["da"])
             || matches!(bas, "ve" | "ile" | "de" | "da" | "her" | "bu" | "su" | "bunu" | "sunu" | "saat")
             || !YAKINLAR.contains(&fold(&alici).as_str()) && kesmeli(t.ham(0)).is_some_and(|(_, e)| yonelme(&e))
             || t.s.iter().any(|x| IKINCI_IS.contains(&x.as_str()) || x.starts_with("mesaj"))

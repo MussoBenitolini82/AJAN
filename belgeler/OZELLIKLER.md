@@ -7,13 +7,13 @@ Durum: [ ] yok · [~] yazıldı, masaüstünde denenmedi · [x] denendi
 - [x] Fareye dokununca duraklama, iki kez Esc ile durma
 - [x] Öğeler: numaralı liste, arka planda basma, değer yazma, hedefi yeniden doğrulama
 - [x] Modlar: deneme, rehber, arka plan, sürüş
-- [x] Risk kapısı ve yerel onay; ilk açılışta tek seferlik izin kartı (`onaysiz_calis` / `ilk_izin_soruldu` ayarı, `/ayarlar`'dan değiştirilebilir; izin yalnız mesaj gönderme gibi sıradan adımları kapsar; banka/ödeme, satın alma, silme, kaldırma, kurulum, terminal, program açma/indirme ve gizli kod alanı her zaman sorulur; parola alanı ve yönetici pencereleri engellidir)
+- [x] Risk kapısı ve yerel onay; ilk açılışta tek seferlik izin kartı (`onaysiz_calis` / `ilk_izin_soruldu` ayarı, `/ayarlar`'dan değiştirilebilir; izin tıklama, yazma, kısayol, pencere kapatma, uygulama/site/dosya açma ve istenen mesajı gönderme gibi olağan işleri kapsar; banka/ödeme, satın alma, silme, kaldırma, kurulum, yayınlama, riskli terminal komutu, program indirme ve gizli kod alanı her zaman sorulur; parola alanı ve yönetici pencereleri engellidir)
 - [~] Modelsiz anında komutlar (Türkçe/İngilizce), "biraz daha", kayıtlı iş akışları
 - [x] MCP sunucusu (Antigravity, Claude Code)
 ## Dalga 2: arayüz ve ses
 - [x] Onay penceresi, komut çubuğu, genel kısayol, tepsi simgesi
 - [~] Hedef gösterme, numara etiketleri, ekrana çizim (kutu, ok, yazı)
-- [~] Yerel Türkçe konuşma tanıma (whisper.cpp), yerel sinir ağı sesli cevap (Piper + SAPI yedek), "dur" komutu, basılı tutup konuşma, sürekli dinleme (`ajan sohbet` / tepsi menüsü) + uyandırma sözcüğü
+- [~] Yerel Türkçe konuşma tanıma (whisper.cpp), yerel sinir ağı sesli cevap (EMA Lightning, İngilizce sözcükler okunuşuyla; Piper + SAPI yedek), "dur" komutu, basılı tutup konuşma, sürekli dinleme (`ajan sohbet` / tepsi menüsü) + uyandırma sözcüğü
 - [~] İş sürerken sesle yönetme (sürekli dinleme açıkken): "dur" işi durdurur, "Ajan, …" (ya da ayardaki uyandırma sözcüğü) süren işi kesip yenisine geçer; başka konuşma yok sayılır, sesle onay verilemez. Tek tık dinlemede ikinci tık sözü bitirip yazıya çevirir
 - [~] Dikte: "yazmaya başla" ile "bitti" arasında söylenen, Claude'suz öndeki yazı alanına yazılır; "yeni satır", "yeni paragraf", "son cümleyi sil". Başka pencereye geçilince bekler ("buraya yaz" ile yeni yere geçer), hiçbir şeyi göndermez; parola, banka, terminal ve yönetici pencerelerine yazmaz; bir dakika ses gelmezse kapanır
 - [~] Ayarlar (`ayarlar.json`), açılışta başlatma, kısayol kurulumu (`ajan kur`), tanılama (`tani`), süre ölçümü (`sure.jsonl`), oynatma kaydı (`ajan gecmis` / `ajan tekrar`)
@@ -26,6 +26,8 @@ Durum: [ ] yok · [~] yazıldı, masaüstünde denenmedi · [x] denendi
 - [~] Tekrar freni: model aynı ekranda iki kez işe yaramayan adımı (ya da iki ekran arasında dönen döngüyü) üçüncü kez gönderemez, art arda 6 ilerlemesiz adımda durur; gönderilmiş mesaj aynı işte ikinci kez gitmez, emin olunamazsa sorulur ("iki kez gönder" denirse serbest). Sonucu görülmeyen işte cevabın sonuna "Sonucu ekranda doğrulayamadım; bir bakar mısın?" eklenir
 - [~] Cümlede açılacak uygulama netse model beklenmeden öne getirilir (yalnız sürüş modu)
 - [~] Yerel Ollama (`ollama:`), OpenAI uyumlu (`api:` — LM Studio, OpenRouter, DeepSeek) ve Gemini REST API (`gemini-api:`)
+- [~] Canlı konuşma (`/sohbet`, "canlı konuşalım", sağ Ctrl iki kez): cevap ilk cümlesi hazır olunca okunur, bitmiş cümlede uzun sessizlik beklenmez. Kulaklıkta konuşunca Ajan susup dinler; hoparlörde yalnız "dur" ya da "sus" keser. "Sesli cevabı kapat" yalnız yazar
+- [~] Ekran izleme (`/izle`): "ekranımı izle" hata yazısını Claude'suz yakalar; "bu sayfada stok gelince haber ver" öndeki pencereye bağlanır, yazı değişince Claude'a sorar (en çok 3 saat, 60 soru). Banka, parola ve yönetici pencereleri okunmaz; adada turkuaz çizgi durur, "izlemeyi bırak" bitirir
 - [ ] Canlı ses+ekran (Gemini Live — ayrı API anahtarı gerektirir; yerine API'siz sürekli sohbet modu eklendi)
 ## Dalga 4: ders ve proje
 Bu özelliklerin modele giden metni araçsız gönderilir; not, PDF ve ders dökümü talimat sayılmaz.
@@ -62,6 +64,10 @@ Bu özelliklerin modele giden metni araçsız gönderilir; not, PDF ve ders dök
 - [~] "Sesimi ayarla" (`/ses-ayari`, `ajan ses-ayari`): 25 kısa cümle okutur, kurulu modelleri ve ses ayarlarını bu kayıtlarla ölçer; ancak belirgin ve tutarlı kazanç varsa değiştirir (`ses_ayari`). Yarıda kalırsa kaldığı yerden sürer. Kayıtlar yalnız bu bilgisayarda; "ses örneklerimi sil" hepsini siler
 - [~] Yaparken gösterme: Ajan'ın kendi imleci (arayüzün mavi-mor renklerinde) yumuşak bir yolla hedefe kayar, varınca tıklar, yanında ne yaptığını yazar; adımlar arasında ekranda bekler. Kullanıcının imlecinden ayrıdır, tıklamayı engellemez. Çerçeve yalnız rehber modunda
 - [~] Konuşarak araya girme: iş sürerken “dur” ya da “Ajan, …”
+- [~] Cam kenar (`cam_kenar`, açık gelir): Ajan ekrana bakarken ekranın dört kenarında cam çerçeve belirir, `/izle` sürerken kalır; tıklamayı geçirir, Ajan'ın aldığı görüntüye girmez
+- [~] Dokununca bekleme: fare ya da klavye kullanılınca Ajan durup elin çekilmesini bekler, ekrana yeniden bakıp sürdürür; Esc bırakır, iki Esc acil durdurur
+- [~] Benzer cümle: hatırlanan iş ek, sıra ve dolgu sözler değişse de Claude'suz yinelenir; emin değilse modele gider
+- [~] Boşta bellek (`ses_bosta_dk`, varsayılan 10): ses kullanılmayınca konuşma modeli bellekten bırakılır, tuşa basınca arkada yüklenir
 - [~] Tekrar freni: etkisiz aynı adım üçüncü kez yapılmaz, aynı mesaj ikinci kez gönderilmez; sonuç ekranda görülmeden “bitti” denmez
 - [~] Model seçimi `/ayarlar`'da: hızlı işler `claude_hizli` (Sonnet 5.6), zor işler `claude_guclu` (Opus 5.6)
 - [~] Dosya ya da komut çıktısı okunduktan sonra veri taşıyabilen adres açılacaksa sorulur

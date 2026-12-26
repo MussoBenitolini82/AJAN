@@ -43,6 +43,8 @@ pub struct Anlik<'a> {
     pub sure: Duration,
     /// Son 100 ms'nin en yuksek ses duzeyi, 0-1.
     pub seviye: f32,
+    /// Konusma basladiktan sonra ne zamandir susuluyor.
+    pub sessiz: Duration,
     /// Dogal duraksamada: onceki duraksamadan beri kaydedilen ses. Sozcuk ortasindan bolunmez.
     pub parca: Option<&'a [f32]>,
 }
@@ -633,6 +635,7 @@ impl Toplayici {
                 izle(Anlik {
                     sure: Duration::from_millis((sure as u128 * CERCEVE_MS) as u64),
                     seviye: seviye(self.tepe),
+                    sessiz: Duration::from_millis((self.vad.sessiz_sayac as u128 * CERCEVE_MS) as u64),
                     parca,
                 });
                 self.tepe = 0.0;

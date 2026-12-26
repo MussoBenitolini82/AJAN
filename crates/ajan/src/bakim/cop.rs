@@ -189,8 +189,9 @@ pub fn dosya_at(yol: &Path) -> Result<(), (String, bool)> {
         return Err(("sürücü boyutu okunamadı; dosyayı kendin sil".into(), true));
     }
     let bos = bos_yer(&surucu, toplam).map_err(|e| (e, false))?;
-    let boy = std::fs::metadata(yol).map_err(|e| (format!("dosya okunamadı: {e}"), true))?.len();
-    if boy > bos {
+    let m = std::fs::metadata(yol).map_err(|e| (format!("dosya okunamadı: {e}"), true))?;
+    // Klasorun boyu 0 gorunur; sigip sigmadigi bilinemez.
+    if !m.is_file() || m.len() > bos {
         return Err(("dosya Geri Dönüşüm Kutusu'na sığmıyor; kalıcı silinmesin diye dokunmadım".into(), false));
     }
     tasi(&[yol.to_path_buf()], &|| false).map_err(|e| (e, true))?;

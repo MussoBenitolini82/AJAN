@@ -70,7 +70,7 @@ pub enum GuardState { Ready, Paused, Stopped }
 /// Durdurma bilgisi. Kancalar yazar; girdi gonderen her adim once `check` cagirir.
 #[derive(Debug, Clone, Default)]
 pub struct StopToken {
-    state: Arc<AtomicU8>, epoch: Arc<AtomicU64>,
+    state: Arc<AtomicU8>, epoch: Arc<AtomicU64>, esc: Arc<AtomicU64>,
     /// Alt gorev belirteci: ustteki durma/duraklama bunda da gorunur, bunun durmasi ustu etkilemez.
     ust: Option<Arc<StopToken>>,
 }
@@ -97,6 +97,23 @@ impl StopToken {
     }
     pub fn stop(&self) {
         if self.state.swap(2, Ordering::SeqCst) != 2 { self.epoch.fetch_add(1, Ordering::SeqCst); }
+    }
+    /// Is surerken basilan Esc sayisi: Esc'ye basan isin kendiliginden surmesini istemez.
+    pub fn esc_sayisi(&self) -> u64 { self.esc.load(Ordering::SeqCst) + self.ust.as_ref().map_or(0, |u| u.esc_sayisi()) }
+    pub fn esc_basildi(&self) { self.esc.fetch_add(1, Ordering::SeqCst); }
+    /// Duraklama kalkana dek bekler. `true`: kullanici elini cekti, is surebilir. Durdurma, `esc`den (is basindaki
+    /// `esc_sayisi`) sonra basilan Esc, `birak` ve `sinir`dan uzun kullanim `false` verir.
+    pub fn el_bekle(&self, esc: u64, sinir: Duration, birak: impl Fn() -> bool) -> bool {
+        let bas = std::time::Instant::now();
+        loop {
+            if self.esc_sayisi() != esc || birak() { return false; }
+            match self.state() {
+                GuardState::Ready => return true,
+                GuardState::Stopped => return false,
+                GuardState::Paused if bas.elapsed() >= sinir => return false,
+                GuardState::Paused => std::thread::sleep(Duration::from_millis(15)),
+            }
+        }
     }
     /// Kullanici elini cekince; Stopped durumunu KALDIRMAZ.
     pub fn clear_pause(&self) { let _ = self.state.compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst); }
@@ -260,6 +277,33 @@ mod tests {
         t.pause(); assert_eq!(t.state(), GuardState::Stopped);
         assert_eq!(t.epoch(), 2);
         t.resume_by_user(); assert!(t.check().is_ok());
+    }
+    #[test]
+    fn el_bekle_kisa_dokunusu_bekler_esc_durdurma_ve_uzun_kullanimda_birakir() {
+        let ms = Duration::from_millis;
+        let ust = StopToken::new();
+        let t = ust.alt();
+        assert!(t.el_bekle(0, ms(0), || false), "duraklama yoksa beklemez");
+        let sonra = |f: fn(&StopToken)| {
+            let u = ust.clone();
+            std::thread::spawn(move || { std::thread::sleep(ms(40)); f(&u) })
+        };
+        ust.pause();
+        let i = sonra(|u| u.clear_pause());
+        assert!(t.el_bekle(0, ms(5000), || false));
+        i.join().unwrap();
+        ust.pause();
+        assert!(!t.el_bekle(0, ms(50), || false), "uzun kullanim");
+        assert!(!t.el_bekle(0, ms(5000), || true), "birakildi");
+        let i = sonra(|u| u.esc_basildi());
+        assert!(!t.el_bekle(0, ms(5000), || false), "Esc");
+        i.join().unwrap();
+        ust.clear_pause();
+        assert!(!t.el_bekle(0, ms(5000), || false) && t.el_bekle(1, ms(0), || false), "Esc'den sonra el cekilse de surmez");
+        ust.pause();
+        let (bas, i) = (std::time::Instant::now(), sonra(|u| u.stop()));
+        assert!(!t.el_bekle(1, ms(5000), || false) && bas.elapsed() < ms(1000), "durdurma hemen");
+        i.join().unwrap();
     }
     #[test]
     fn kenarlar() {

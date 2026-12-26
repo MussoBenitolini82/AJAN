@@ -38,6 +38,8 @@ pub struct Engine {
     state: Mutex<State>,
     lists: Mutex<liste::Lists>,
     fren: Mutex<fren::Fren>,
+    /// Son reddedilen soru: (gorev, metin, an).
+    ret: Mutex<Option<(u64, String, Instant)>>,
     bitis: Mutex<fren::Bitis>,
     /// Ayni anda tek is: bakma ve eylem birbirine karismaz.
     run: Mutex<()>,
@@ -52,6 +54,13 @@ pub struct Engine {
     mode_turn: AtomicU64,
     /// Suren isin bitmesini bekleyen kip degisimi sayisi.
     mode_waiting: AtomicUsize,
+}
+
+/// Bir arac cagrisinin basi; kullanicinin arada dokunup dokunmadigi bununla anlasilir.
+pub(crate) struct AraBasi {
+    epoch: u64,
+    esc: u64,
+    kip: u64,
 }
 
 #[derive(Default)]
@@ -142,6 +151,7 @@ impl Engine {
             state: Mutex::default(),
             lists: Mutex::default(),
             fren: Mutex::default(),
+            ret: Mutex::default(),
             bitis: Default::default(),
             run: Mutex::new(()),
             busy: AtomicBool::new(false),
@@ -215,6 +225,11 @@ impl Engine {
 
     /// NOCA korumali terminal/dosya islemleri icin kip + durdurma + kesin onay (Exact-Call Approval) kapisi.
     pub fn confirm_shell(&self, title: &str, detail: &str, needs_confirm: bool, cancel: &Cancel) -> Result<()> {
+        self.confirm_komut(title, detail, needs_confirm, false, cancel)
+    }
+
+    /// `siradan`: "onaysiz calis" acikken sorulmadan gecebilir mi?
+    pub(crate) fn confirm_komut(&self, title: &str, detail: &str, needs_confirm: bool, siradan: bool, cancel: &Cancel) -> Result<()> {
         self.not_stopped()?;
         let turn = self.mode_turn();
         match self.mode() {
@@ -223,7 +238,7 @@ impl Engine {
             Mode::Background | Mode::Drive => {}
         }
         if needs_confirm {
-            let req = ConfirmRequest { title: title.into(), detail: detail.into(), needs_click: true, siradan: false };
+            let req = ConfirmRequest { title: title.into(), detail: detail.into(), needs_click: true, siradan };
             self.ask(req, cancel)?;
         }
         // Onay beklerken kip degistiyse izin eski kip icindi.
@@ -248,6 +263,24 @@ impl Engine {
         self.mode.store(code(m), Ordering::SeqCst);
         self.mode_waiting.fetch_sub(1, Ordering::SeqCst);
         self.parts.stop.clear_pause();
+    }
+
+    pub(crate) fn ara_basi(&self) -> AraBasi {
+        AraBasi { epoch: self.parts.stop.epoch(), esc: self.parts.stop.esc_sayisi(), kip: self.mode_turn() }
+    }
+
+    /// Bastan beri kullanici dokundu mu? Durdurma ve kip degisimi sayilmaz.
+    pub(crate) fn ara_girdi(&self, bas: &AraBasi) -> bool {
+        !self.stopped() && self.mode_turn() == bas.kip && self.parts.stop.epoch() != bas.epoch
+    }
+
+    pub(crate) fn duraklamis(&self) -> bool {
+        self.parts.stop.state() == GuardState::Paused
+    }
+
+    /// Kullanici elini cekene dek bekler; `false`: is birakilmali. Calisan bir is yokken cagrilir.
+    pub(crate) fn el_bekle(&self, bas: &AraBasi, cancel: &Cancel) -> bool {
+        self.parts.stop.el_bekle(bas.esc, self.cfg.confirm_timeout, || cancel.is_cancelled() || self.mode_changing() || self.mode_turn() != bas.kip)
     }
 
     pub(crate) fn mode_turn(&self) -> u64 {

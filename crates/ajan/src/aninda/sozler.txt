@@ -1,0 +1,1128 @@
+/ara bütçe	bütçe dosyası nerede
+/ara fizik	fizik dosyasını bul
+/ayarlar	ajan ayarlarını aç
+/ayarlar	ayarlarını aç
+/bakim	bilgisayarım neden yavaş
+/bakim	bilgisayar yavaşladı
+/bekle chrome kapaninca haber ver	chrome kapanınca haber ver
+/bekle indirme bitince bilgisayari kapat	indirme bitince bilgisayarı kapat
+/bekle indirme bitince haber ver	indirme bitince haber ver
+/bekle render bitince bilgisayari uyut	render bitince bilgisayarı uyut
+/calis fizikten 10	fizikten beni sınav yap
+/calis fizikten 5	bana fizikten 5 soru sor
+/calis matematikten 10	matematikten soru sor
+/cevir	bunu çevir
+/cevir	seçili metni çevir
+/cikis	kendini kapat
+/cikis	ajanı kapat
+/ciz 100'e 60 plaka	100'e 60 plaka çiz
+/ciz 100x60x10 plaka	100x60x10 plaka çiz
+/ciz solidworks'te 100'e 60 plaka	solidworks'te 100'e 60 plaka çiz
+/ciz ön düzlemi seç	ön düzlemi seç
+/ders	bu dersi dinle
+/ders bitir	dersi bitir
+/ders bitir	ders bitti
+/duzenle sor indirilenler	indirilenleri düzenle
+/duzenle sor masaüstü	masaüstünü düzenle
+/gorsel jpg logo.png	logo.png'yi jpg yap
+/hatirlat	hatırlatıcılarımı göster
+/hatirlat 1 saat çayı	bir saat sonra çayı hatırlat
+/hatirlat 10 dk çayı	on dakika sonra çayı hatırlat
+/hatirlat 10 dk çayı	beş on dakika sonra çayı hatırlat
+/hatirlat 100 dk çayı	yüz dakika sonra çayı hatırlat
+/hatirlat 125 dk çayı	yüz yirmi beş dakika sonra çayı hatırlat
+/hatirlat 15 dk çayı	on beş dakika sonra çayı hatırlat
+/hatirlat 150 dk çayı	iki buçuk saat sonra çayı hatırlat
+/hatirlat 150 dk çayı	2 buçuk saat sonra çayı hatırlat
+/hatirlat 150 dk çayı	2,5 saat sonra çayı hatırlat
+/hatirlat 17:30 toplantıyı	17:30'da toplantıyı hatırlat
+/hatirlat 18:30 ilacı	saat 18.30'da ilacı hatırlat
+/hatirlat 18:30 ilacı	18.30 da ilacı hatırlat
+/hatirlat 2 dk çayı	bir iki dakika sonra çayı hatırlat
+/hatirlat 200 dk çayı	iki yüz dakika sonra çayı hatırlat
+/hatirlat 25 dk Ayşe'yi aramamı	Bana YİRMİ BEŞ dakika sonra Ayşe'yi aramamı hatırlat
+/hatirlat 25 dk ders	yirmi beş dakika sonra ders hatırlat
+/hatirlat 25 dk çayı	yirmi 5 dakika sonra çayı hatırlat
+/hatirlat 3 dk su içmeyi	3 dakika sonra bana su içmeyi hatırlat
+/hatirlat 30 dk ders	otuz dakika sonra ders hatırlat
+/hatirlat 30 dk fırını	Yarım saat sonra fırını hatırlat
+/hatirlat 30 dk çayı	yarım saat sonra çayı hatırlat
+/hatirlat 45 dk ders çalışmayı	45 dakika sonra ders çalışmayı hatırlat
+/hatirlat 5 dk kitapta çayı	kitapta beş dakika sonra çayı hatırlat
+/hatirlat 5 dk çayı	5 dakika sonra çayı hatırlat
+/hatirlat 52 dk ilacı	bana elli iki dakika sonra ilacı hatırlat
+/hatirlat 65 dk çayı	altmış beş dakika sonra çayı hatırlat
+/hatirlat 90 dk	bir buçuk saat sonra hatırlat
+/hatirlat 90 dk çayı	doksan dakika sonra çayı hatırlat
+/hatirlat 90 dk çayı	bir buçuk saat sonra çayı hatırlat
+/hatirlat 90 dk çayı	1.5 saat sonra çayı hatırlat
+/hatirlat 90 sn yumurtayı	bir buçuk dakika sonra yumurtayı hatırlat
+/izle birak	canlı ekranı kapat
+/izle birak	canlı ekranı durdur
+/izle birak	canlı ekran izlemeyi bırak
+/izle birak	ekran canlı izlemeyi kapat
+/izle birak	Canlı ekranı kapat.
+/izle birak	canlı ekran kapat
+/izle birak	canlı izlemeyi kapat
+/izle birak	canlı izlemeyi bırak
+/izle birak	ekranı izlemeyi bırakır mısın
+/izle birak	ekrana bakmayı bırak
+/izle birak	ekranıma bakmayı bırak
+/izle birak	ekranı izleme artık
+/izle birak	ekran takibini kapat
+/izle birak	ekranımı izleme
+/izle hata	canlı ekranı aç
+/izle hata	canlı ekranı başlat
+/izle hata	ekranımı izle
+/izle hata	hata çıkınca haber ver
+/kasa fizik finali ne zaman	fizik finali ne zaman
+/kasa notlarımda fizik hakkında ne yazıyor	notlarımda fizik hakkında ne yazıyor
+/kasa notlarımda ne var	notlarımda ne var
+/kasa sınavım ne zaman	sınavım ne zaman
+/not	son notlarım
+/not chrome'u aç	not al: chrome'u aç
+/not süt al	not al süt al
+/panolar	pano geçmişini aç
+/sabah	bugün ne var
+/sabah	bugün ne yapacağım
+/seslicevap kapat	sesli cevabı kapat
+/sistem	bilgisayar ısındı mı
+/sohbet kapat	sohbet modunu kapat
+/tema	temayı değiştir
+/tema acik	açık temaya geç
+/tema koyu	koyu temaya geç
+/toplu pdf indirilenler	indirilenlerdeki pdf'leri birleştir
+/yenisohbet	sohbeti temizle
+/yenisohbet	yeni sohbet
+/zamanla	zamanlanmış işleri göster
+/zamanla 1 dakika sonra kapat	1 dakika sonra kapat
+/zamanla 10 dakika sonra bilgisayarı kapat	10 dakika sonra bilgisayarı kapat
+/zamanla 10 dk sonra spotify'ı aç	10 dk sonra spotify'ı aç
+/zamanla 120 dakika sonra bilgisayarı kapat	yüz yirmi dakika sonra bilgisayarı kapat
+/zamanla 15 dakika sonra sesi kapat	on beş dakika sonra sesi kapat
+/zamanla 150 dakika sonra bilgisayarı kapat	2,5 saat sonra bilgisayarı kapat
+/zamanla 18:30'da müziği durdur	18:30'da müziği durdur
+/zamanla 2 dakika sonra sesi kapat	2 dakika sonra sesi kapat
+/zamanla 20 dakika sonra chrome'u aç	yirmi dakika sonra chrome'u aç
+/zamanla 23:00'te bilgisayarı kapat	23:00'te bilgisayarı kapat
+/zamanla 25 dakika sonra bilgisayarı kapat	yirmi beş dakika sonra bilgisayarı kapat
+/zamanla 65 dakika sonra sesi kapat	altmış beş dakika sonra sesi kapat
+/zamanla 90 dakika sonra bilgisayarı kapat	bir buçuk saat sonra bilgisayarı kapat
+/zamanla 90 dakika sonra bilgisayarı kapat	1.5 saat sonra bilgisayarı kapat
+/zamanla bugün 15:00'te youtube'u aç	bugün 15:00'te youtube'u aç
+/zamanla dokuzda chrome'u aç	dokuzda chrome'u aç
+/zamanla hafta içi 8:30'da spotify'ı aç	hafta içi 8:30'da spotify'ı aç
+/zamanla her 2 saatte bir su içmemi söyle	her 2 saatte bir su içmemi söyle
+/zamanla her cuma 18:00'de indirilenleri düzenle	her cuma 18:00'de indirilenleri düzenle
+/zamanla her gün 9'da haberleri aç	her gün 9'da haberleri aç
+/zamanla her gün sabah 9'da youtube'u aç	her gün sabah 9'da youtube'u aç
+/zamanla her iki saatte bir ekranı kilitle	her iki saatte bir ekranı kilitle
+/zamanla her pazartesi 10:00'da raporu aç	her pazartesi 10:00'da raporu aç
+/zamanla iki saat sonra müziği durdur	iki saat sonra müziği durdur
+/zamanla on sekiz buçukta chrome'u aç	on sekiz buçukta chrome'u aç
+/zamanla saat dokuzda chrome'u aç	saat dokuzda chrome'u aç
+/zamanla saat on beşte chrome'u aç	saat on beşte chrome'u aç
+/zamanla sekiz buçukta chrome'u aç	sekiz buçukta chrome'u aç
+/zamanla sil 3	3 numaralı zamanlanmış işi sil
+/zamanla yarım saat sonra bilgisayarı uyut	yarım saat sonra bilgisayarı uyut
+/zamanla yarın 9:00'da chrome'u aç	yarın 9:00'da chrome'u aç
+/zamanla yarın dokuz buçukta chrome'u aç	yarın dokuz buçukta chrome'u aç
+Ayar("ms-settings:", "Windows ayarları")	windows ayarlarını aç
+ClickNamed("kaydet")	kaydet'e tıkla
+ClickNamed("kaydet")	kaydet düğmesine bas
+Duyuyorum	beni duyuyor musun
+Duyuyorum	sesim geliyor mu
+Duyuyorum	orada mısın
+Duyuyorum	burada mısın
+Duyuyorum	alo beni duyuyor musun
+EkranGoruntusu	ekran görüntüsü al
+EkranGoruntusu	ekran görüntüsü alır mısın
+EkranGoruntusu	ss al
+EkraniKilitle	ekranı kilitle
+EkraniKilitle	ekranı kilitler misin
+EkraniKilitle	bilgisayarı kilitlesene
+EkraniKilitle	ekranı kilitleyebilir misin
+GoogleAra("hava durumu")	google'da hava durumu ara
+GoogleAra("hava durumunu")	internette hava durumunu ara
+Hesap("12 × 8", 96.0)	12 çarpı 8 kaç eder
+Hesap("2 + 2", 4.0)	2 artı 2 kaç
+Hesap("5 × 7", 35.0)	5 kere 7 kaç
+KlasorAc("belgeler")	belgeleri aç
+KlasorAc("indirilenler")	indirilenleri aç
+KlasorAc("indirilenler")	indirilenler klasörünü aç
+KlasorAc("masaustu")	masaüstü klasörünü aç
+MasaustuGoster	masaüstüne dön
+MasaustuGoster	masaüstünü gösterir misin
+MedyaBaslat	videoyu başlat
+MedyaBaslat	videoyu devam ettir
+MedyaBaslat	videoyu oynatır mısın
+MedyaDurdur	videoyu durdur
+MedyaDurdur	müziği durdurur musun
+MedyaDurdur	müziği duraklatır mısın
+MedyaDurdur	videoyu durdurur musun
+MedyaOnceki	önceki şarkıya dön
+MedyaOnceki	bir önceki şarkı
+MedyaSonraki	sonraki şarkı
+MedyaSonraki	sonraki şarkıya geç
+MedyaSonraki	şarkıyı geç
+MedyaSonraki	bir sonraki şarkıya geçer misin
+MedyaSonraki	şarkıyı geçsene
+SesAc	sesi biraz aç
+SesAc	sesi geri aç
+SesAc	sesi açar mısın
+SesAc	sesi aç lütfen
+SesAc	hadi sesi aç
+SesAc	sesi açsana
+SesAc	sesi biraz daha aç
+SesAc	biraz sesi aç
+SesAc	sesi yükselt
+SesAc	sesi aç sesi aç
+SesKis	sesi biraz kıs
+SesKis	sesi kısar mısın
+SesKis	sesi kısabilir misin
+SesKis	lütfen sesi kıs
+SesKis	sesi kıssana
+SesKis	sesi biraz daha kıs
+SesKis	sesi azaltır mısın
+SesKis	Ajan, sesi kıs
+SesKis	sesi biraz kısar mısın lütfen
+SesSustur	sesi tamamen kapat
+SesSustur	sesi kapat sesi kapat
+Site("https://github.com")	github.com
+Site("https://www.google.com")	www.google.com
+SpotifyCal("lofi")	spotify'ı aç ve lofi çal
+SpotifyCal("lofi")	spotifydan lofi çal
+SpotifyCal("tarkan")	spotify'dan tarkan çal
+Stop	dur
+Stop	Dur!
+Stop	dur dur dur
+Stop	durdur
+Stop	iptal
+Stop	iptal et
+Stop	vazgeç
+Stop	stop
+TamEkran(false)	tam ekrandan çık
+TamEkran(false)	tam ekranı kapat
+TamEkran(true)	videoyu tam ekran yap
+TamEkran(true)	tam ekran yap
+TamEkran(true)	tam ekrana geç
+Type { text: "chrome'u kapat" }	Yaz: chrome'u kapat
+Type { text: "hello" }	type hello
+Type { text: "merhaba" }	yaz: merhaba
+VideoTusu("j", "10 saniye geri sarma tuşuna bastım.")	videoyu geri sar
+VideoTusu("l", "10 saniye ileri sarma tuşuna bastım.")	videoyu ileri sar
+VideoTusu("l", "10 saniye ileri sarma tuşuna bastım.")	videoyu 10 saniye ileri sar
+VideoTusu("shift+n", "Sonraki video tuşuna bastım.")	sonraki video
+VideoTusu("shift+n", "Sonraki video tuşuna bastım.")	sonraki videoyu aç
+VideoTusu("shift+n", "Sonraki video tuşuna bastım.")	sonraki videoya geç
+VikipediAc("atatürk")	vikipedi'de atatürk ara
+YoutubeAra("komik kedi videosu")	youtube'da komik kedi videosu ara
+YoutubeOynat("komik kedi videosu")	youtube'dan komik kedi videosu aç
+YoutubeOynat("lofi")	yutubdan lofi aç
+YoutubeOynat("tarkan")	youtube'da tarkan aç
+YoutubeOynat("tarkan")	youtube'dan tarkan çal
+YoutubeOynat("tarkan")	youtubeda tarkan aç
+ac Chrome	krom aç
+ac Chrome	kromu aç
+ac Chrome	aç chrome'u
+ac Chrome	tamam chrome'u aç
+ac Chrome	şey chrome'u aç
+ac Chrome	ııı chrome'u aç
+ac Chrome	Chrome'u aç!!!
+ac Chrome	CHROME'U AÇ
+ac Chrome	Chrome’u aç
+ac Chrome	"chrome'u aç"
+ac Chrome	chrome'u  aç
+ac Chrome	chrome 'u aç
+ac Chrome	chrome u aç
+ac Chrome	chromeu aç
+ac Chrome	chrome yi aç
+ac Chrome	chromeu açar mısınız
+ac Chrome	chrome'u açarmısın
+ac Chrome	chrome'u açabilirmisin
+ac Chrome	chrome'u açıver
+ac Chrome	chrome'u açın
+ac Chrome	chrome'u açalım
+ac Chrome	chrome'u aç 🙂
+ac Chrome	ajan chrome'u aç
+ac Chrome	hey ajan chrome'u aç
+ac Chrome	chrome'u yeniden başlat
+ac Chrome	chrome'u başlat
+ac Claude	klodu aç
+ac Discord	diskordu aç
+ac Excel	ekseli aç
+ac GitHub	github'a gir
+ac Gmail	gmail aç
+ac Google	google'a gir
+ac Google	google aç
+ac Google	google'ı aç
+ac Hesap Makinesi	Hesap makinesi aç
+ac Instagram	İNSTAGRAM'I AÇ
+ac Instagram	instagramı aç
+ac Instagram	instayı aç
+ac Not Defteri	not defteri aç
+ac Opera	operayı aç
+ac Opera	opera aç
+ac Riot Client	lolü aç
+ac Riot Client	lol aç
+ac SolidWorks	solid aç
+ac SolidWorks	solidi aç
+ac Spotify	spotifyı aç
+ac Steam	steami aç
+ac WhatsApp	whatsapp'ı açar mısın?
+ac WhatsApp	Vatsabı aç
+ac WhatsApp	vatsap'ı aç
+ac WhatsApp	whatsappı aç
+ac WhatsApp	whatsapp'a gir
+ac Word	wordü aç
+ac YouTube	bana youtube'u aç
+ac YouTube	youtube aç
+ac YouTube	yutubu aç
+ac YouTube	yutup aç
+ac YouTube	aç youtube
+ac YouTube	peki youtube'u aç
+ac YouTube	eee youtube'u aç
+ac YouTube	youtube'a gir
+ac YouTube	youtube'u açabilir misiniz
+ac YouTube	youtube'a girebilir misin
+ac YouTube	youtube'a girer misin acaba
+ac YouTube	youtube'u açar mısın acaba
+ac YouTube	youtube'u hemen aç
+ac YouTube	youtube'u bir aç
+ac YouTube	youtube'u bi açsana
+ac YouTube	youtube'u tekrar aç
+ac YouTube	youtube'u yeniden aç
+ac YouTube	youtube'u da aç
+ac YouTube	şimdi youtube'u aç
+adres https://github.com/rust-lang	https://github.com/rust-lang aç
+adres https://youtube.com	youtube.com'u aç
+adres https://youtube.com	youtube.com aç
+dikte	yazmaya başla
+kaydir -5	yukarı çık
+kaydir 100, kaydir 25	aşağı 25 kere kaydır
+kaydir 15	üç kere aşağı kaydır
+kaydir 2	biraz aşağı
+kaydir 5	aşağı kaydır
+kaydir 5	aşağı in
+mesaj akşam geleceğim	whatsapptan anneme akşam geleceğim yaz
+mesaj chrome'u kapat	whatsapp'tan Ayşe'ye "chrome'u kapat" yaz
+mesaj doğum günün kutlu olsun	whatsapptan anneme doğum günün kutlu olsun yaz
+mesaj geliyorum	ahmete whatsapptan geliyorum yaz
+mesaj geliyorum	whatsapptan ahmete geliyorum yaz
+mesaj gelme	whatsapptan ahmete gelme yaz
+mesaj merhaba	whatsapptan 0555 111 22 33 numarasına merhaba yaz
+mesaj sakın kapatma	whatsapptan ahmete sakın kapatma yaz
+mesaj selam	Ahmet'e WhatsApp'tan selam yaz
+mesaj selam	WhatsApp'tan Ahmet'e selam yaz
+mesaj süt	not defterine şunu yaz: süt
+mesaj testleri çalıştır	claude'a şunu yaz: testleri çalıştır
+mesaj yarın yokum	whatsapptan grup sohbetine yarın yokum yaz
+pencere	chrome'u küçült
+pencere	chrome'u sola yasla
+pencere	pencereleri yan yana diz
+pencere	chrome'u ikinci ekrana taşı
+tikla 2	2'ye tıkla
+tikla 2	2 numaraya tıkla
+tikla 2	ikiye tıkla
+tus alt+f4	alt f4 bas
+tus alt+tab	diğer pencereye geç
+tus ctrl+c	kontrol c bas
+tus ctrl+end	en alta in
+tus ctrl+end	sayfanın sonuna git
+tus ctrl+f	bul
+tus ctrl+home	en üste çık
+tus ctrl+minus	uzaklaştır
+tus ctrl+plus	yakınlaştır
+tus ctrl+s	dosyayı kaydet
+tus ctrl+s	kaydet
+tus ctrl+shift+t	son kapatılan sekmeyi aç
+tus ctrl+w	sekmeyi kapat
+tus ctrl+z	geri al
+tus delete	delete bas
+tus enter	enter'a bas
+tus esc	escape bas
+tus esc	esc
+tus f5	yenile
+tus pagedown, tus pagedown, tus pagedown	3 sayfa aşağı
+tus space	boşluk tuşuna bas
+tus win+d	masaüstüne git
+tus win+down	pencereyi küçült
+tus win+up	ekranı kapla
+tus win+up	pencereyi büyüt
+uygulama Ayarlar	ayarları aç
+uygulama Denetim Masası	denetim masasını aç
+uygulama Dosya Gezgini	dosya gezginini aç
+uygulama Görev Yöneticisi	görev yöneticisini aç
+uygulama Hava Durumu	hava durumunu aç
+uygulama Kamera	kamerayı aç
+uygulama Terminal	terminali aç
+uygulama ayarlar	ayarlar aç
+uygulama chatgpt	chatgpt aç
+uygulama chrome	open chrome
+uygulama cmd	cmd aç
+ac YouTube	bir de youtube'u aç
+uygulama hava durumu	hava durumu aç
+uygulama minecraft	minecraft aç
+uygulama minecraft	minecraft'ı aç
+uygulama netflix	netflix aç
+uygulama netflix	netflix'i aç
+uygulama opera	opera programını aç
+uygulama powershell	powershell aç
+uygulama regedit	regedit aç
+uygulama setup.exe	setup.exe aç
+uygulama tetris	tetris'i aç
+uygulama tiktok	tiktok aç
+uygulama twitter	twitter aç
+uygulama youtube	open youtube
+uygulama youtube music	youtube music aç
+cevap	canlı ekranı kapatma
+cevap	tetrisi oynama
+cevap	Ne?
+cevap	ne
+cevap	Ne
+cevap	ne ne
+cevap	Efendim?
+cevap	efendim
+cevap	Hı?
+cevap	hı
+cevap	Ha?
+cevap	Hmm
+cevap	hmm...
+cevap	ee
+cevap	eee
+cevap	Eee?
+cevap	Merhaba
+cevap	Selam
+cevap	Günaydın
+cevap	Teşekkürler
+cevap	Teşekkür ederim
+cevap	Sağ ol
+cevap	İyi geceler
+cevap	Altyazı M.K.
+cevap	chrome'u açma
+cevap	chrome'u kapatma
+cevap	WhatsApp'ı açma
+cevap	WhatsApp'ı kapatma
+cevap	sesi açma
+cevap	sesi kapatma
+cevap	sesi kısma
+cevap	müziği durdurma
+cevap	müziği kapatma
+cevap	ekranı kilitleme
+cevap	bilgisayarı kapatma
+cevap	bilgisayarı uyutma
+cevap	pencereyi kapatma
+cevap	sekmeyi kapatma
+cevap	sayfayı yenileme
+cevap	dosyayı kaydetme
+cevap	dosyayı silme
+cevap	Ahmet'e yazma
+cevap	WhatsApp'tan Ahmet'e selam yazma
+cevap	youtube'u açma
+cevap	enter'a basma
+cevap	alt f4'e basma
+cevap	Ahmet'e mesaj gönderme
+cevap	kapatma sakın
+cevap	sakın kapatma
+cevap	sakın chrome'u kapatma
+cevap	chrome'u sakın kapatma lütfen
+cevap	artık müziği durdurma
+cevap	bunu yapma
+cevap	yapma
+cevap	yapma ya
+cevap	dokunma
+cevap	hiçbir şeye dokunma
+cevap	hiçbir şey yapma
+cevap	bir şey yapma
+cevap	gönderme
+cevap	mesajı gönderme
+cevap	bu mesajı ona gönderme sakın
+cevap	yazı yazma
+cevap	kaydetme
+cevap	videoyu durdurma
+cevap	oynatma
+cevap	indirilenleri silme
+cevap	aaaaaaa
+cevap	aaaaa aaaaa
+cevap	İzlediğiniz için teşekkürler
+cevap	Abone olmayı unutmayın
+cevap	İzlediğiniz için teşekkür ederim.
+cevap	temayı değiştirme
+cevap	ajan
+cevap	Ajan
+cevap	Hey ajan
+cevap	alo
+cevap	alo ajan
+cevap	hepsini kapatma
+cevap	dersi bitirme
+cevap	chrome'u başlatma
+cevap	teşekkürler ajan
+cevap	eyvallah kanka
+cevap	süpersin
+cevap	aferin
+cevap	abone olmayı unutmayın
+cevap	youtube'u açmak istemiyorum
+cevap	youtube'u açmanı istemiyorum
+cevap	youtube'u açmasana
+cevap	youtube'u açmayın
+sor	Şey
+sor	Şey...
+sor	Tamam
+sor	Evet
+sor	Hayır
+sor	not alma
+sor	hatırlatma
+sor	spotify açma
+sor	spotifyda çalma
+sor	aşağı kaydırma
+sor	yukarı kaydırma
+sor	yazmaya başlama
+sor	kapat
+sor	kapat şunu
+sor	şunu kapat
+sor	bunu kapat
+sor	aç şunu
+sor	bunu aç
+sor	bunu düzelt
+sor	bunu yaz
+sor	bunu sil
+sor	sil
+sor	sil şunu
+sor	gönder
+sor	gönder şunu
+sor	ara
+sor	yaz
+sor	devam et
+sor	devam
+sor	tekrar et
+sor	bir daha
+sor	yukarı
+sor	aşağı
+sor	sağa
+sor	sola
+sor	biraz daha
+sor	ctrl c
+sor	alt f4
+sor	ajan kapan
+sor	sus
+sor	susar mısın
+sor	sessiz ol
+sor	hayır onu demedim
+sor	yanlış anladın
+sor	hadi bakalım
+sor	chrome'u açıyorum
+sor	chrome'u açtım
+sor	chrome'u açacaksın
+sor	arama
+sor	google'da arama
+sor	görsel oluşturma
+sor	close chrome
+sor	play music
+sor	volume up
+sor	next song
+sor	youtube'a girme
+sor	rapor.docx
+sor	görev yöneticisi
+sor	yeni dosya
+sor	ekranı karart
+sor	ss alma
+sor	çalma
+sor	indirilenleri düzenleme
+sor	👍
+sor	🙂🙂
+sor	asdfgh
+sor	qwerty uiop
+sor	abcçdefg ğhıi
+sor	1
+sor	42
+sor	%50
+sor	...
+sor	???
+sor	!
+sor	"
+sor	''
+sor	bana hatırlat
+sor	hatırlat
+sor	çarpıya basma
+sor	test
+sor	test test
+sor	deneme
+sor	ses deneme
+sor	bir iki üç
+sor	deneme bir iki
+sor	evet
+sor	tamam kapat
+sor	tamamdır
+sor	olur
+sor	olmaz
+sor	belki
+sor	bilmiyorum
+sor	fark etmez
+sor	sen seç
+sor	sen bilirsin
+sor	ikincisi
+sor	sonuncusu
+sor	diğerini aç
+sor	öbürünü kapat
+sor	geçen günkü dosyayı aç
+sor	hani şu siteyi aç
+sor	claude'a sor
+sor	internet yok
+sor	disk doldu
+sor	kötüsün
+sor	saçmalama
+sor	saçma
+sor	yanlış yaptın
+sor	olmadı
+sor	beklemede kal
+sor	bekle
+sor	bekle biraz
+sor	yavaş
+sor	hızlı ol
+sor	acele et
+sor	tamam aç
+sor	üç buçuk
+sor	bir dakika sonra
+sor	youtube'u açmaz mısın
+sor	youtube'u açamadım
+sor	youtube açılmıyor
+sor	youtube açılmadı
+sor	youtube çöktü
+sor	youtube dondu
+sor	bana bir şey aç
+zor	dolar kaç lira
+zor	önbelleği temizle
+zor	geri dönüşüm kutusunu boşalt
+zor	çöp kutusunu boşalt
+zor	ekranı temizle
+zor	ödevimi yap
+zor	fizik ödevimi yap
+zor	500 lira gönder
+zor	ahmete 500 lira gönder
+zor	faturayı öde
+zor	sepeti onayla
+zor	bu ürünü satın al
+zor	şifremi yaz
+zor	şifremi göster
+zor	kart numaramı gir
+zor	hesabı sil
+zor	tüm dosyaları sil
+zor	masaüstünü sil
+zor	çöpü boşalt
+zor	diski formatla
+zor	hatırlatıcıları sil
+zor	masaüstünü temizle
+zor	12.50 lira borcu hatırlat
+zor	zamanlanmış işi sil
+zor	100 dolar kaç lira
+zor	bildirimleri temizle
+zor	pano geçmişini temizle
+zor	geçmişi temizle
+zor	geçmişi sil
+zor	çerezleri sil
+zor	wifi şifresi ne
+zor	diski temizle
+zor	gereksiz dosyaları sil
+zor	programı kaldır
+zor	chrome'u kaldır
+zor	chrome'u sil
+zor	beş yüz lira gönder
+model	tetrisi oyna
+model	tetris oyna
+model	tetrisi aç
+model	tetris oynayalım
+model	satranç oyna
+model	oyunu oyna
+model	benimle oyna
+model	Nasıl?
+model	Neden?
+model	Kim?
+model	Hangisi?
+model	Niye?
+model	Ne zaman?
+model	nerede
+model	Ne dedin?
+model	Anlamadım
+model	Nasılsın?
+model	Naber
+model	chrome'u kapat
+model	Chrome'u kapatır mısın
+model	whatsappı kapat
+model	müziği kapat
+model	müziği aç
+model	müzik aç
+model	bilgisayarı kapat
+model	bilgisayarı yeniden başlat
+model	bilgisayarı uyut
+model	pencereyi kapat
+model	10 dakika sonra hatırlatma
+model	Kaydet'e tıklama
+model	sesi aç ve chrome'u kapat
+model	chrome'u aç ve youtube'a gir
+model	chrome'u aç ve spotify'ı kapat
+model	Chrome'u aç, Spotify'ı kapat
+model	WhatsApp'ı aç ve Discord'u aç
+model	WhatsApp ve Discord'u aç
+model	WhatsApp'ı ve Chrome'u aç
+model	discord'u aç sonra sesi kıs
+model	sesi kıs ve müziği durdur
+model	müziği durdur ve ekranı kilitle
+model	ekranı kilitle ve müziği durdur
+model	not defterini aç ve merhaba yaz
+model	not defterini aç merhaba yaz
+model	hesap makinesini aç ve 5 ile 7'yi topla
+model	chrome'u kapat ve masaüstünü göster
+model	masaüstünü göster sonra chrome'u aç
+model	sekmeyi kapat ve yeni sekme aç
+model	yeni sekme aç ve google'a gir
+model	sayfayı yenile ve aşağı kaydır
+model	hepsini seç ve kopyala
+model	kopyala ve yapıştır
+model	kaydet ve kapat
+model	geri git ve yenile
+model	youtube'da lofi aç ve sesi kıs
+model	spotify'da tarkan çal ve sesi aç
+model	youtube'da lofi aç sesi kıs
+model	saat kaç
+model	Saat kaç?
+model	bugün günlerden ne
+model	bugün ayın kaçı
+model	yarın hava nasıl
+model	hava kaç derece
+model	125 bölü 5
+model	yüzde 18'i kaç 250'nin
+model	kaç dakika kaldı
+model	Chrome açık mı
+model	Chrome açık mı?
+model	chrome neden açılmıyor
+model	whatsapp'ı nasıl kapatırım
+model	sesi nasıl açarım
+model	sesi nasıl kısarım?
+model	ekran görüntüsü nasıl alınır
+model	ekran görüntüsü alma
+model	spotify nedir
+model	discord ne işe yarar
+model	bu ne
+model	bu ne?
+model	bu kim
+model	şu ne demek
+model	sesi açtın mı
+model	müziği durdurdun mu
+model	chrome'u açtın mı?
+model	chrome'u kapatabilir misin
+model	sesi 30 yap
+model	sesi yüzde 50 yap
+model	sesi 20'ye getir
+model	sesi yarıya indir
+model	sesi sonuna kadar aç
+model	ses seviyesini 40 yap
+model	parlaklığı 50 yap
+model	parlaklığı artır
+model	5 dakika sonra beni uyar
+model	saat 5'te toplantıyı hatırlat
+model	yarın 9'da toplantıyı hatırlat
+model	yarın sabah 8'de beni uyandır
+model	10 dakikalık sayaç kur
+model	alarm kur
+model	saat 7'ye alarm kur
+model	indirme bitince haber verme
+model	film bitince bilgisayarı kapat
+model	hata çıkınca haber verme
+model	hata varsa söyle
+model	sesi çok aç
+model	sesi iyice kıs
+model	youtubu aç
+model	gugıl kromu aç
+model	vördü aç
+model	hesap makinasını aç
+model	nod defteri aç
+model	dosyaları aç
+model	klasörü aç
+model	kamerayı kapat
+model	mikrofonu kapat
+model	mikrofonu aç
+model	bluetoothu aç
+model	bluetooth'u aç
+model	wifi'yi kapat
+model	ışıkları aç
+model	gece modunu aç
+model	gece ışığını aç
+model	koyu temayı aç
+model	steam oyunlarını aç
+model	oyunu aç
+model	oyun aç
+model	bir oyun aç
+model	müzik çal
+model	şarkı çal
+model	bir şarkı çal
+model	tarkan çal
+model	google'da ara hava durumu
+model	haberleri aç
+model	haberleri oku
+model	şarkıyı değiştir
+model	şarkıyı baştan başlat
+model	chrome'u sağa al
+model	alt tab yap
+model	her şeyi küçült
+model	tüm pencereleri kapat
+model	tüm sekmeleri kapat
+model	diğer sekmeleri kapat
+model	bunu oku
+model	şunu oku
+model	bunu özetle
+model	oku
+model	yüz kere aşağı kaydır
+model	ikinciye tıkla
+model	üçüncü sonuca tıkla
+model	ilk videoya tıkla
+model	gönder tuşuna bas
+model	tamam'a bas
+model	tamama bas
+model	control v yap
+model	silme tuşuna bas
+model	driver güncelle
+model	windowsu güncelle
+model	bilgisayarı tara
+model	virüs taraması yap
+model	resmi kırp
+model	fotoğrafı döndür
+model	yazıcıyı bağla
+model	dosyayı yazdır
+model	sayfayı yazdır
+model	raporu bitir
+model	neler yapabilirsin
+model	sen kimsin
+model	ne yapabiliyorsun
+model	ne yapıyorsun
+model	şu an ne yapıyorsun
+model	uyku moduna geç
+/sohbet kapat	canlı konuşmayı kapat
+/sohbet ac	canlı konuşmayı başlat
+model	konuşmayı bırak
+model	dinlemeyi bırak
+model	dikteyi bitir
+model	50 mm küp çiz
+model	kedi resmi çiz
+model	yarın sabah chrome'u aç
+model	akşam youtube'u aç
+model	25:00'te chrome'u aç
+model	24:00'te müziği kapat
+model	12:60'ta müziği kapat
+model	hayır chrome'u aç dedim
+model	Ahmet'e yaz geliyorum
+model	Ahmet'e geliyorum yaz
+model	anneme yaz akşam geleceğim
+model	anneme mesaj at
+model	anneme akşam yemeğe gelemeyeceğimi söyle
+model	Ahmet'i ara
+model	annemi ara
+model	whatsapptan annemi ara
+model	aç bakalım chrome'u
+model	aç şu youtube'u
+model	chrome aç chrome
+model	chrome'u chrome'u aç
+model	chrome'u aç aç
+model	chrome'u açsan
+model	chrome açılsın
+model	chrome açılsın mı
+model	chrome'u aç kapat
+model	chrome'u aç, yok kapat
+model	chrome'u aç yok yok opera'yı aç
+model	chrome değil opera aç
+model	chrome'u değil opera'yı aç
+model	chrome yerine opera aç
+model	chrome'u açma opera'yı aç
+model	chrome'u açmadan opera'yı aç
+model	chrome'u kapatmadan önce kaydet
+model	dosyaları silme ama kopyala
+model	chrome'u kapat ama spotify'ı kapatma
+model	spotify'ı kapatma ama sesini kıs
+model	google araması yap
+model	ekranda ne var
+model	ekranda ne görüyorsun
+model	ekranda ne yazıyor
+model	ekrana bak
+model	ekranıma bak
+model	ekrandaki yazıyı çevir
+model	ekrandaki hatayı çöz
+model	bu hatayı çöz
+model	şu hata ne
+model	bu sayfa ne anlatıyor
+model	bu videoyu özetle
+model	sayfayı özetle
+model	şunu ingilizceye çevir
+model	şunu ingilizceye çevir: merhaba
+model	merhaba ingilizce ne demek
+model	merhaba dünya yaz
+model	buraya merhaba yaz
+model	open the door
+model	sonra youtube'u aç
+model	önce chrome'u aç sonra youtube'a gir
+model	chrome aç youtube gir lofi ara
+model	youtube'a gir ve lofi ara
+model	whatsapp'a gir ahmete yaz
+model	maillerimi aç
+model	maillerimi oku
+model	rapor.pdf aç
+model	rapor.pdf'i aç
+model	bilgisayarımı aç
+model	c diskini aç
+model	yazıcıyı aç
+model	projeyi aç
+model	son dosyayı aç
+model	son indirdiğim dosyayı aç
+model	kapattığım sekmeyi geri aç
+model	yeni pencere aç
+model	gizli sekme aç
+model	gizli pencere aç
+model	yeni klasör oluştur
+model	yeni klasör aç
+model	farklı kaydet
+model	kaydet ve gönder
+model	ekranı böl
+model	ekranı döndür
+model	ekranı kapat
+model	monitörü kapat
+model	ekranı kaydet
+model	ekran kaydı başlat
+model	ekran kaydını durdur
+model	videoyu kapat
+model	sesi açık bırak
+model	ses açık mı
+model	ses neden kısık
+model	müzik çalıyor mu
+model	hangi şarkı çalıyor
+model	bu şarkının adı ne
+model	bu şarkıyı beğen
+model	bu şarkıyı kaydet
+model	şarkıyı tekrar çal
+model	karışık çal
+model	çal
+model	oynat
+model	duraklat
+model	hesabımdan çıkış yap
+model	çıkış yap
+model	oturumu kapat
+model	yarın ne yapacağım
+model	yarın sınavım var mı
+model	saat 3'te ne var
+model	not: süt al
+model	bunu not al
+model	notlarımı göster
+model	🎵 müzik aç
+model	bla bla bla
+model	1 2 3
+model	bana 3 dakika sonra haber ver
+model	1 saat 30 dakika sonra ilacı hatırlat
+model	sekizde ilacı hatırlat
+model	akşam sekizde ilacı hatırlat
+model	yarın ilacı hatırlat
+model	her gün ilacı hatırlat
+model	hatırlat bana 5 dakika sonra çayı
+model	5 dakika sonra hatırlat çayı
+model	2 dakika sonra sesi kapatma
+model	5 dakika sonra bilgisayarı kapatma
+model	her gün 9'da haberleri açma
+model	her gün 9'da ne yapıyorum
+model	hafta sonu 11:00'de müzik çal
+model	çalar saat kur
+model	saat 7'de uyandır
+model	geri sayım başlat
+model	kronometre başlat
+model	2 ile 3'ü topla
+model	2 artı 2
+model	100 bölü 0 kaç
+model	yüzde 20'si kaç
+model	3 üzeri 4 kaç
+model	kaç gün kaldı yılbaşına
+model	10 kilometre kaç mil
+model	çözünürlüğü 1920x1080 yap
+model	yazı boyutunu 14 yap
+model	sesi 100 yap
+model	parlaklığı yüzde 70 yap
+model	3. sekmeye geç
+model	ikinci sekmeye geç
+model	son sekmeye geç
+model	5. videoyu aç
+model	ilk sonucu aç
+model	en üstteki videoyu aç
+model	en alttaki linke tıkla
+model	sağ üstteki çarpıya bas
+model	çarpıya bas
+model	menüyü aç
+model	menüyü kapat
+model	başlat menüsünü aç
+model	bildirimleri aç
+model	bildirimleri kapat
+model	panoyu aç
+model	yeni sohbet aç
+model	ilkini aç
+model	hepsini kapat
+model	onu değil bunu aç
+model	dün açtığım siteyi aç
+model	bizim grubun mesajlarını oku
+model	yeni mesaj var mı
+model	whatsapp'ta yeni mesaj var mı
+model	mesajlarımı oku
+model	son mesajı oku
+model	ahmet ne yazmış
+model	ahmete cevap ver
+model	ahmete cevap yaz
+model	ahmete selam söyle
+model	anneme doğum günün kutlu olsun yaz
+model	discord'dan ahmete selam yaz
+model	instagramdan ayşeye mesaj at
+model	mail yaz
+model	hocaya mail yaz
+model	hocaya ödevimi bitirdim diye mail at
+model	claude'a testleri çalıştır yaz
+model	not defterine süt yumurta ekmek yaz
+model	word'e özgeçmiş yaz
+model	excel'e liste yap
+model	ortasına 8 mm delik aç
+model	kalınlığını 15 yap
+model	köşeleri 5 yuvarla
+model	yeni parça aç
+model	çizgi aracını seç
+model	part dosyası oluştur
+model	montaj dosyası aç
+model	teknik resim aç
+model	ders programını aç
+model	ders notlarını aç
+model	fizik dosyasını bulma
+model	anahtarım nerede
+model	resmi küçült
+model	resmi büyüt
+model	fotoğrafı 800 piksele küçült
+model	işlemci sıcaklığı kaç
+model	ram ne kadar dolu
+model	ekran kartı kaç derece
+model	pil yüzde kaç
+model	şarj bitiyor mu
+model	internet hızımı ölç
+model	diskte ne kadar yer var
+model	chrome'u yükle
+model	python yükle
+model	discord'u güncelle
+model	chrome'u öne getir
+model	chrome'a geç
+model	chrome'a dön
+model	chrome'dan çık
+model	oyundan çık
+model	oyunu kapat
+model	oyunu durdur
+model	filmi başlat
+model	filmi durdur
+model	filmi kapat
+model	diziyi aç
+model	dizinin yeni bölümünü aç
+model	sonraki bölümü aç
+model	sonraki bölüme geç
+model	önceki videoya dön
+model	reklamı geç
+model	reklamı atla
+model	videoyu başa sar
+model	videoyu hızlandır
+model	altyazıyı aç
+model	altyazıları kapat
+model	videoyu beğen
+model	kanala abone ol
+model	yorumları göster
+model	yorum yaz
+model	youtube'da tarkan açma
+model	youtube tarkan aç
+model	spotify'da son çaldığım listeyi aç
+model	spotify'da ara
+model	youtube'da ara
+model	google'da ara
+model	bing'de hava durumu ara
+model	haritada ankara'yı bul
+model	ankara'ya nasıl gidilir
+model	ankara hava durumu
+model	ankara'da hava nasıl
+model	trafik nasıl
+model	maç kaç kaç
+model	maç ne zaman
+model	fenerbahçe maçı kaç kaç bitti
+model	bana fıkra anlat
+model	fıkra anlat
+model	şiir yaz
+model	şarkı söyle
+model	bana hikaye anlat
+model	dünyanın en yüksek dağı neresi
+model	atatürk kimdir
+model	türkiye'nin başkenti neresi
+model	bugün hangi gün
+model	kaç yaşındasın
+model	seni kim yaptı
+model	adın ne
+model	tekrar dene
+model	bir daha dene
+model	on dakika sonra 5 dakika bekle
+model	on sekiz otuzda chrome'u aç
+model	sesi yirmi beş yap
+model	yirmi beşe tıkla
+model	yirmi beş numaraya tıkla
+model	on ikiye tıkla
+model	on beş kere aşağı kaydır
+model	yirmi beş kere aşağı kaydır
+model	elli kere aşağı kaydır
+model	yirmi beş sayfa aşağı
+model	on iki sayfa aşağı
+model	yirmi iki sayfa yukarı
+model	1 saat 30 dakika sonra çayı hatırlat
+model	beş dakika sonra ne olacak
+model	yirmi beş dakika sonra ne yapacağım
+model	Chrome'u açıp GitHub'a gir
+model	şu müziği durdursana
+model	acilen youtube'u aç
+model	ben youtube'u açmak istiyorum
+model	youtube'u açmak istiyorum
+model	youtube'u açmanı istiyorum
+model	youtube'u açman lazım
+model	youtube açık kalsın
+model	youtube açık olsun
+model	youtube kapansın
+model	youtube'u kapatın
+model	spotifyı kapat
+model	spotifyı durdur
+model	spotify'ı duraklat
+model	spotify'da müziği durdur
+model	spotify müziği durdur
+model	lofi çal
+model	lofi müzik aç
+model	sakin müzik aç
+model	arka planda müzik çal
+model	türkçe pop çal
+model	bana uygun bir şarkı aç
+model	bir şeyler çal
+model	rastgele çal
+model	video aç
+model	bana video aç
+model	kedi videosu aç
+model	komik video aç
+model	ışığı aç
+model	kapıyı aç
+model	televizyonu aç
+model	klimayı aç
+model	telefonu aç
+model	telefonu kapat
+model	word belgesi aç
+model	yeni word belgesi oluştur
+model	excel tablosu aç
+model	boş sayfa aç
+model	sayfayı aç
+model	sayfa aç
+model	linki aç
+model	bu linki aç
+model	siteyi aç
+model	oyun modunu aç
+model	rahatsız etme modunu aç
+model	uçak modunu aç
+model	uçak modunu kapat
+model	batarya tasarrufunu aç
+model	tam ekrandan çıkma
+model	büyüt
+model	küçült
+model	yazıyı büyüt
+model	yazıyı küçült

@@ -26,8 +26,6 @@ pub(crate) struct Overlay {
     ring: Layer,
     arrow: Layer,
     tag: Layer,
-    halo: Layer,
-    halo_on: bool,
     badges: Vec<Badge>,
     shapes: Vec<Shape>,
     anim: Option<Anim>,
@@ -356,8 +354,6 @@ impl Overlay {
             ring: Layer::new(class)?,
             arrow: Layer::new(class)?,
             tag: Layer::new(class)?,
-            halo: Layer::new(class)?,
-            halo_on: false,
             badges: Vec::new(),
             shapes: Vec::new(),
             anim: None,
@@ -365,7 +361,7 @@ impl Overlay {
         })
     }
     pub(crate) fn excluded(&self) -> bool {
-        self.canvas.excluded && self.ring.excluded && self.arrow.excluded && self.tag.excluded && self.halo.excluded
+        self.canvas.excluded && self.ring.excluded && self.arrow.excluded && self.tag.excluded
     }
     pub(crate) fn visible(&self) -> bool {
         self.canvas.shown() || self.anim.is_some()
@@ -497,34 +493,9 @@ impl Overlay {
         }
         Ok(())
     }
-    /// Ajan aktif calisirken ekran kenarlarinda yumusak Skydive isik halesi gosterir.
-    pub(crate) fn set_halo(&mut self, g: &Gfx, on: bool, below: Option<HWND>) {
-        if self.halo_on == on {
-            return;
-        }
-        self.halo_on = on;
-        if !on {
-            self.halo.hide();
-            return;
-        }
-        let Some(s) = screens().into_iter().next() else { return };
-        let r = s.area;
-        let Ok(dib) = Dib::new(r.w, r.h) else { return };
-        let ok = g.paint(dib.dc, r.w, r.h, |p| {
-            let inset = |m: i32| Rect { x: m, y: m, w: (r.w - 2 * m).max(1), h: (r.h - 2 * m).max(1) };
-            p.stroke(inset(px(3, s.dpi)), pxf(8.0, s.dpi), 0x38BDF8, pxf(6.0, s.dpi));
-            p.stroke(inset(1), pxf(6.0, s.dpi), 0x7DD3FC, pxf(2.5, s.dpi));
-        });
-        if ok.is_ok() {
-            self.halo.set(dib);
-            self.halo.show(r.x, r.y, 0.55, below);
-        }
-    }
 
     pub(crate) fn clear(&mut self) {
         self.end_target();
-        self.halo_on = false;
-        self.halo.hide();
         self.badges.clear();
         self.shapes.clear();
         self.canvas.hide();

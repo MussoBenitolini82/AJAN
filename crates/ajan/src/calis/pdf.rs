@@ -10,6 +10,8 @@ type Matris = [f64; 6];
 
 const BIRIM: Matris = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 const EN_BUYUK_AKIS: u64 = 32 * 1024 * 1024;
+/// Bir belgede acilan akislarin toplami: kucuk bir dosya ayni akisi binlerce kez actirabilir.
+const EN_COK_ACILAN: usize = if cfg!(test) { 8 << 20 } else { 256 << 20 };
 const EN_COK_ISLEC: usize = 5_000_000;
 const EN_COK_ESLEME: usize = 200_000;
 const EN_COK_DERINLIK: u32 = 40;
@@ -294,6 +296,7 @@ struct Belge<'a> {
     nesneler: HashMap<u32, (Nesne, Option<&'a [u8]>)>,
     kok: Option<Nesne>,
     sifreli: bool,
+    acilan: std::cell::Cell<usize>,
 }
 
 impl<'a> Belge<'a> {
@@ -352,7 +355,12 @@ impl<'a> Belge<'a> {
         let Some(veri) = self.akis_ac(s, ham) else { return };
         let ilk = s.get("First").and_then(Nesne::sayi).unwrap_or(0.0) as usize;
         let mut o = Okuyucu { b: &veri, i: 0 };
-        while o.i < ilk {
+        loop {
+            // Basliktan sonraki bosluk da `ilk`ten once sayilir: govdenin sayilari baslik sanilmasin.
+            o.bosluk_atla();
+            if o.i >= ilk {
+                break;
+            }
             let (Some(Nesne::Sayi(no)), Some(Nesne::Sayi(yer))) = (o.sonraki(0), o.sonraki(0)) else { break };
             let yer = ilk.saturating_add(yer as usize);
             if let Some(n) = (Okuyucu { b: &veri, i: yer.min(veri.len()) }).sonraki(0) {
@@ -383,7 +391,7 @@ impl<'a> Belge<'a> {
                 &tek
             }
         };
-        if suzgecler.len() > 8 {
+        if suzgecler.len() > 8 || self.acilan.get() >= EN_COK_ACILAN {
             return None;
         }
         let mut v = ham.to_vec();
@@ -394,7 +402,9 @@ impl<'a> Belge<'a> {
                 "ASCIIHexDecode" | "AHx" => onaltilik(&v),
                 _ => return None,
             };
+            self.acilan.set(self.acilan.get().saturating_add(v.len()));
         }
+        self.acilan.set(self.acilan.get().saturating_add(ham.len()));
         Some(v)
     }
 
@@ -1203,6 +1213,20 @@ mod tests {
         let (m, sayfa) = metin_cikar(&b, 1000).unwrap();
         assert_eq!((m.as_str(), sayfa), ("İcat x^c\nbafi e\nf", 1));
         assert_eq!(metin_cikar(&b, 4).unwrap().0, "İcat");
+    }
+
+    #[test]
+    fn nesne_akisi_siniri_ve_acma_butcesi() {
+        let b = pdf(&[
+            (7, akis("/Type /ObjStm /N 2 /First 10", b"5 0 6 2   1 2 ")),
+            (9, akis("/Filter /FlateDecode", &sikistir(&vec![b' '; 1 << 20]))),
+        ]);
+        let belge = Belge::oku(&b);
+        let mut nolar: Vec<u32> = belge.nesneler.keys().copied().collect();
+        nolar.sort_unstable();
+        assert_eq!(nolar, [5, 6, 7, 9]);
+        let acilan = (0..100).filter(|_| belge.akis(&Nesne::Ref(9)).is_some()).count();
+        assert!((5..=9).contains(&acilan), "{acilan}");
     }
 
     #[test]

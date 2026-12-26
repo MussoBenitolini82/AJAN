@@ -7,7 +7,7 @@
 //! benzeri dizgeleri geçmişe almaz.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -140,17 +140,23 @@ fn depo() -> &'static Mutex<PanoDeposu> {
     DEPO.get_or_init(|| Mutex::new(PanoDeposu::yeni(varsayilan_dosya_yolu())))
 }
 
-static KAYDETME: AtomicBool = AtomicBool::new(false);
-pub(crate) struct Kaydetme;
+static KAYDETME: AtomicUsize = AtomicUsize::new(0);
+/// Izleyicinin en son baktigi pano sirasi.
+static SON_SIRA: AtomicU32 = AtomicU32::new(0);
+/// Tasidigi: baslarken pano sirasi.
+pub(crate) struct Kaydetme(u32);
 impl Drop for Kaydetme {
     fn drop(&mut self) {
-        KAYDETME.store(false, Ordering::SeqCst);
+        // Izleyici seyrek bakar: is bittikten sonra uyandiginda gecici metni kullanici kopyasi sanmasin.
+        // Basta bakilmamis bir kopya varsa dokunulmaz; geri konan metin odur ve gecmise girmeli.
+        let _ = SON_SIRA.compare_exchange(self.0, pano_sira_no(), Ordering::SeqCst, Ordering::SeqCst);
+        KAYDETME.fetch_sub(1, Ordering::SeqCst);
     }
 }
 /// Dönen değer yaşadıkça panoya düşen metin geçmişe alınmaz (dikte denetimi).
 pub(crate) fn kaydetme() -> Kaydetme {
-    KAYDETME.store(true, Ordering::SeqCst);
-    Kaydetme
+    KAYDETME.fetch_add(1, Ordering::SeqCst);
+    Kaydetme(pano_sira_no())
 }
 
 /// Arka planda Windows pano değişikliklerini izleyen servis.
@@ -168,7 +174,7 @@ impl PanoIzleyici {
         let is = std::thread::Builder::new()
             .name("pano-izleyici".into())
             .spawn(move || {
-                let mut son_sira = pano_sira_no();
+                SON_SIRA.store(pano_sira_no(), Ordering::SeqCst);
                 let dilim_sayisi = (KONTROL_ARALIGI_MS / UYKU_DILIMI_MS).max(1);
                 while !dur_is.load(Ordering::Relaxed) {
                     for _ in 0..dilim_sayisi {
@@ -178,9 +184,11 @@ impl PanoIzleyici {
                         std::thread::sleep(Duration::from_millis(UYKU_DILIMI_MS));
                     }
                     let yeni_sira = pano_sira_no();
-                    if yeni_sira != son_sira {
-                        son_sira = yeni_sira;
-                        if KAYDETME.load(Ordering::SeqCst) || !crate::kilit::arka_plan_gorevlisi() {
+                    if KAYDETME.load(Ordering::SeqCst) > 0 {
+                        continue;
+                    }
+                    if yeni_sira != SON_SIRA.swap(yeni_sira, Ordering::SeqCst) {
+                        if !crate::kilit::arka_plan_gorevlisi() {
                             continue;
                         }
                         if let Some(metin) = pano_metin_oku() {
@@ -334,6 +342,36 @@ fn onizleme(metin: &str, azami: usize) -> String {
     }
 }
 
+/// Bilinen gizli anahtar / token önekleri
+const GIZLI_ONEKLER: &[&str] = &[
+    "sk-",
+    "sk_live_",
+    "sk_test_",
+    "rk_live_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "aiza",
+    "akia",
+    "asia",
+    "bearer ",
+];
+
+/// Çok satırlı metinde: `.env` anahtarı ya da "şifre: ...". `password: String` gibi kod satırı sayılmaz.
+fn gizli_satir(satir: &str) -> bool {
+    let k = guvenlik::fold(satir.trim());
+    let deger = k.split_once(['=', ':']).map_or(k.as_str(), |(_, d)| d).trim().trim_matches(['"', '\'']);
+    let anahtar = deger.len() >= 20 && !deger.contains(char::is_whitespace) && GIZLI_ONEKLER.iter().any(|p| deger.starts_with(p));
+    let ad = ["sifre:", "sifre=", "sifresi:", "parola:", "parola=", "parolasi:"].iter().any(|a| k.strip_prefix(a).is_some_and(|d| !d.trim().is_empty()));
+    anahtar || ad
+}
+
 /// Parola, API anahtarı veya özel anahtar benzeri hassas metinleri tespit eder.
 pub(crate) fn sifre_benzeri_mi(metin: &str) -> bool {
     let t = metin.trim();
@@ -341,38 +379,19 @@ pub(crate) fn sifre_benzeri_mi(metin: &str) -> bool {
         return false;
     }
 
+    // "Şifre:" büyük Ş ile de yazılır.
+    let kucuk = guvenlik::fold(t);
+
     // Özel anahtar blokları (PEM vb.)
     if t.contains("-----BEGIN ") && t.contains("PRIVATE KEY-----") {
         return true;
     }
 
-    // Tek satır değilse genelde normal metin/kod parçasıdır.
+    // Çok satırlı metin genelde normal metin/kod parçasıdır; açık bir anahtar ya da "şifre: ..." satırı değilse.
     if t.contains('\n') || t.contains('\r') {
-        return false;
+        return t.lines().any(gizli_satir);
     }
 
-    let kucuk = t.to_ascii_lowercase();
-
-    // Bilinen gizli anahtar / token önekleri
-    const GIZLI_ONEKLER: &[&str] = &[
-        "sk-",
-        "sk_live_",
-        "sk_test_",
-        "rk_live_",
-        "ghp_",
-        "gho_",
-        "ghu_",
-        "ghs_",
-        "github_pat_",
-        "glpat-",
-        "xoxb-",
-        "xoxp-",
-        "xoxa-",
-        "aiza",
-        "akia",
-        "asia",
-        "bearer ",
-    ];
     if GIZLI_ONEKLER.iter().any(|p| kucuk.starts_with(p)) {
         return true;
     }
@@ -384,8 +403,6 @@ pub(crate) fn sifre_benzeri_mi(metin: &str) -> bool {
         "passwd=",
         "sifre=",
         "sifre:",
-        "şifre=",
-        "şifre:",
         "parola=",
         "parola:",
         "api_key=",
@@ -781,6 +798,13 @@ mod tests {
         assert!(!d.ekle("P@ssw0rd!2026"));
         assert!(!d.ekle("sk-proj-1234567890abcdef"));
         assert!(!d.ekle("password=gizli"));
+
+        for m in ["Şifre: benimparolam", "ŞİFRE=123456", "PORT=80\nOPENAI_API_KEY=sk-proj-1234567890abcdef", "kullanıcı: ali\nŞifre: mavi12"] {
+            assert!(!d.ekle(m), "{m}");
+        }
+        for m in ["struct A {\n    password: String,\n}", "bir\niki", "Şifremi unuttum\nne yapmalıyım"] {
+            assert!(d.ekle(m), "{m}");
+        }
 
         // Normal metin ve URL kabul edilir.
         assert!(d.ekle("https://example.com/dokuman?sayfa=2"));

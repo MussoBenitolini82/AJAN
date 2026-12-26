@@ -2,7 +2,7 @@
 //! Yavasligin nedenlerini ve diski ne doldurdugunu yalniz okuyarak bulur; hicbir programi kapatmaz.
 //! Temizleme yalniz kullanicinin Temp klasorundeki eski ogeleri, onayla, Geri Donusum Kutusu'na tasir.
 pub(crate) mod cop;
-mod olcum;
+pub(crate) mod olcum;
 mod tara;
 
 use guvenlik::fold;
@@ -146,6 +146,7 @@ fn nedenler(o: &Olcum) -> Vec<(u32, String, String)> {
         let takas = o.sayfa_hatasi >= 1000 && dolu >= 75.0;
         if dolu >= 85.0 || ayrilan >= 90.0 || takas {
             let kim = en_ustler(o, 3, |p| p.bellek as f64, 200.0 * 1_048_576.0, |p| boy(p.bellek));
+            let kim = if kim.is_empty() { "tek bir program değil, birçok küçük iş".into() } else { kim };
             ekle(
                 if dolu >= 92.0 || ayrilan >= 90.0 { 95 } else { 70 } + if takas { 4 } else { 0 },
                 format!(
@@ -579,6 +580,9 @@ fn temizle_ic(kok: &Path, sigan: u64, tasi: &Tasi, onayla: &dyn Fn(&str) -> bool
     if iptal() {
         return Err("Durduruldu; hiçbir dosyaya dokunmadım.".into());
     }
+    if l.is_empty() {
+        return Ok("Onay beklerken dosyalar yeniden kullanılmaya başladı; hiçbirine dokunmadım.".into());
+    }
     let sonuc = tasi(&l.iter().map(|o| o.yol.clone()).collect::<Vec<_>>());
     let (mut giden, mut n) = (0, 0);
     for o in l.iter().filter(|o| std::fs::symlink_metadata(&o.yol).is_err()) {
@@ -634,6 +638,8 @@ pub fn cumle(metin: &str) -> Option<String> {
     let s: Vec<&str> = f.split_whitespace().map(|x| x.trim_matches(['.', ',', '!', '?'])).filter(|x| {
         !matches!(*x, "" | "lutfen" | "ajan" | "bu" | "kadar" | "acaba" | "simdi" | "hey" | "misin" | "benim" | "boyle")
     }).collect();
+    // "Bu geçici dosyaları siler." istek degil, anlatimdir.
+    let ister = |x: &str| f.contains("misin") || !matches!(x, "siler" | "temizler");
     const NEDEN: [&str; 4] = ["neden", "niye", "nicin", "niçin"];
     let pc = |x: &str| matches!(x, "bilgisayarim" | "bilgisayar" | "pc" | "pcm" | "laptop" | "laptopum");
     let yavas = |x: &str| matches!(x, "yavas" | "yavasladi" | "yavasliyor" | "kasiyor" | "takiliyor" | "donuyor");
@@ -647,11 +653,13 @@ pub fn cumle(metin: &str) -> Option<String> {
         [n, a, k @ ..] | [n, k @ .., a] if pc(a) && NEDEN.contains(n) && sonuc(k) => return Some("/bakim".into()),
         [a, k @ ..] if pc(a) && sonuc(k) => return Some("/bakim".into()),
         ["bilgisayarimi" | "bilgisayari" | "pcyi", "ne" | "neler", "yavaslatiyor"] => return Some("/bakim".into()),
-        ["gecici", "dosyalari" | "dosyalarimi", "temizle" | "temizler" | "sil" | "siler"] | ["temp", "klasorunu", "temizle" | "temizler"] => return Some("/bakim temizle".into()),
+        ["gecici", "dosyalari" | "dosyalarimi", x @ ("temizle" | "temizler" | "sil" | "siler")] | ["temp", "klasorunu", x @ ("temizle" | "temizler")] if ister(x) => return Some("/bakim temizle".into()),
         _ => {}
     }
     // "C diski…", "D: sürücümü…", "diskimi…"
     let (harf, k) = match &s[..] {
+        // "o diski": isaret sifati.
+        ["o", k @ ..] => (None, k),
         [h, k @ ..] if surucu(h).is_some() => (surucu(h), k),
         k => (None, k),
     };
@@ -840,13 +848,14 @@ mod tests {
             ("c diskini ne dolduruyor", "/bakim disk C:"),
             ("diskimde en çok ne yer kaplıyor", "/bakim disk"),
             ("disk neden doldu", "/bakim disk"),
+            ("O disk neden doldu?", "/bakim disk"),
             ("geçici dosyaları temizle", "/bakim temizle"),
             ("geçici dosyaları temizler misin?", "/bakim temizle"),
         ] {
             assert_eq!(cumle(m).as_deref(), Some(k), "{m}");
         }
         for m in [
-            "bilgisayarı kapat", "internet neden yavaş", "chrome neden yavaş", "bilgisayar", "bilgisayarım yavaş olunca haber ver", "diski temizle", "c diskini sil",
+            "bilgisayarı kapat", "Bu geçici dosyaları siler.", "internet neden yavaş", "chrome neden yavaş", "bilgisayar", "bilgisayarım yavaş olunca haber ver", "diski temizle", "c diskini sil",
             "c diskini aç", "geçici dosyaları temizleme", "dosyaları temizle", "geri dönüşüm kutusunu boşalt", "neden", "usb diski neden dolu değil", "diskimi biçimlendir",
             "bilgisayarım neden yavaş diye ahmet'e yaz", "/bakim", "", "indirilenleri temizle", "geçici dosyaları temizle ve bilgisayarı kapat",
         ] {

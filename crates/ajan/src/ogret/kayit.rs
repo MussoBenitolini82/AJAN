@@ -127,6 +127,8 @@ pub struct Isleyici {
     metin: Option<Metin>,
     /// Kullaniciya birakilan alan: oradaki sonraki harfler de saklanmaz.
     elle_kimlik: Option<Kimlik>,
+    /// Son bakilan yazi alani ve orada yazilanin gizli sayilip sayilmadigi: adres her sorguda okunmasin.
+    yazi_yeri: Option<(Kimlik, bool)>,
     basis: Option<Basis>,
     teker: Option<Teker>,
     ilk_on: Option<isize>,
@@ -168,6 +170,7 @@ impl Isleyici {
             bekleyen: vec![],
             metin: None,
             elle_kimlik: None,
+            yazi_yeri: None,
             basis: None,
             teker: None,
             ilk_on: None,
@@ -257,10 +260,18 @@ impl Isleyici {
                 self.metin = None;
                 self.parola_ekle(o.pencere, oge.clone(), site.clone());
             }
+            let gecis = match &cozum {
+                Cozum::Kisayol(k) if matches!(k.as_str(), "shift+tab" | "esc" | "alt+f4") => Some(k.clone()),
+                _ => None,
+            };
             if matches!(&cozum, Cozum::Kisayol(k) if k == "enter" || k == "tab") {
                 let sekme = matches!(&cozum, Cozum::Kisayol(k) if k == "tab");
                 self.tus_ekle(o.pencere, cozum, oge);
                 self.tasindi(o, sekme);
+            } else if let Some(k) = gecis {
+                // Alana bir sey yazmaz: parola adimi degildir.
+                self.tasindi(o, k == "shift+tab");
+                self.elle(Neden::Tuslar(vec![k]), o.pencere);
             } else {
                 self.parola_ekle(o.pencere, oge, site);
                 self.tasindi(o, false);
@@ -286,6 +297,10 @@ impl Isleyici {
         } else {
             self.kesinlesmedi(&cozum, &gizlilik, &oge, o.pencere);
             self.tasindi(o, false);
+            if !tasir {
+                // Kanca bosluk icin sayaci artirmaz; ileri sayilirsa sonraki sorgular hep atilir.
+                self.islenen_no = o.odak_no;
+            }
         }
     }
 
@@ -364,9 +379,13 @@ impl Isleyici {
         let zincir = self.odak.take().filter(|k| k.no == once && k.kimlik == kimlik && k.gizlilik == gizlilik);
         let ilk = zincir.as_ref().map(|k| k.ilk);
         for b in std::mem::take(&mut self.bekleyen) {
+            if b.on != kimlik.0 {
+                // Tus baska pencereye gitmisti: bu alanin ne oldugu onun icin bir sey soylemez.
+                self.kesinlesmedi(&b.cozum, &Gizlilik::Acik, &Oge::default(), b.on);
+                continue;
+            }
             let kesin = gizlilik == Gizlilik::Acik
                 && b.no == once
-                && b.on == kimlik.0
                 && ilk.is_some_and(|i| b.an >= i)
                 && b.an <= bas;
             if self.elle_kimlik.as_ref() == Some(&kimlik) {
@@ -399,19 +418,13 @@ impl Isleyici {
         if e.hwnd != w.hwnd || e.runtime_id.is_empty() {
             return None;
         }
+        let tarayici = parola::tarayici_mi(&w.exe);
+        let site = || {
+            let url = self.c.elements.focused_document_url().ok().flatten().filter(|(h, _)| tarayici && *h == w.hwnd);
+            url.and_then(|(_, u)| parola::https_site(&u))
+        };
         let gizlilik = if e.password {
-            let tarayici = parola::tarayici_mi(&w.exe);
-            let site = if tarayici {
-                self.c
-                    .elements
-                    .focused_document_url()
-                    .ok()
-                    .flatten()
-                    .filter(|(h, _)| *h == w.hwnd)
-                    .and_then(|(_, u)| parola::https_site(&u))
-            } else {
-                None
-            };
+            let site = if tarayici { site() } else { None };
             if (tarayici && site.is_none()) || parola::yasak_parola_yeri(&w, &e, site.as_deref()) {
                 Gizlilik::Elle
             } else {
@@ -420,7 +433,16 @@ impl Isleyici {
         } else {
             // Guvenlik kapisinin yazmadan once soracagi yer (banka, terminal, guvenlik kodu) de gizlidir.
             let ctx = RiskContext { mode: Mode::Drive, window: Some(&w), element: None, focused: Some(&e) };
-            if guvenlik::assess(&Action::Type { text: "a".into() }, &ctx) != Risk::Allow {
+            let kimlik = (w.hwnd, e.runtime_id.clone());
+            let gizli_yer = match &self.yazi_yeri {
+                Some((k, g)) if *k == kimlik => *g,
+                _ => {
+                    let g = parola::gizli_yazi_yeri(&e, if tarayici { site() } else { None }.as_deref());
+                    self.yazi_yeri = Some((kimlik, g));
+                    g
+                }
+            };
+            if gizli_yer || guvenlik::assess(&Action::Type { text: "a".into() }, &ctx) != Risk::Allow {
                 Gizlilik::Elle
             } else {
                 Gizlilik::Acik
@@ -573,6 +595,9 @@ impl Isleyici {
         };
         let Some(w) = self.pencere(t.pencere) else { return };
         let (dx, dy) = (adim(t.yatay), adim(t.dikey));
+        if (dx, dy) == (0, 0) {
+            return;
+        }
         self.ekle(t.pencere, Adim::Kaydir { dx, dy, x: t.x - w.rect.x, y: t.y - w.rect.y, en: w.rect.w, boy: w.rect.h });
     }
 

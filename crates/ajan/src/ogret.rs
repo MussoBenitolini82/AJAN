@@ -103,11 +103,12 @@ impl Ogret {
 
     /// Kaydi baslatir. `bildir` yalniz kayit kendiliginden biterse (sure, adim siniri) cagrilir.
     pub fn basla(&self, bildir: Bildir) -> Result<String, String> {
+        self.biteni_al();
+        let mut d = kilit(&self.0.durum);
+        // Kilit altinda bakilir: `surdur` once bayragi kaldirir, sonra bu kilidi alir.
         if self.0.oynuyor.load(Ordering::SeqCst) {
             return Err("Şu an öğretilmiş bir işi yapıyorum; bitince öğret.".into());
         }
-        self.biteni_al();
-        let mut d = kilit(&self.0.durum);
         match &*d {
             Durum::Bos => {}
             Durum::Suruyor { .. } => return Err("Zaten izliyorum. Bitince: /ogret bitir <ad>".into()),
@@ -153,7 +154,11 @@ impl Ogret {
         let Durum::Suruyor { is, .. } = eski else { return };
         let Ok(k) = is.join() else { return };
         if k.son != Bitis::Kayip && !k.adimlar.is_empty() {
-            *kilit(&self.0.durum) = Durum::Adsiz(k);
+            let mut d = kilit(&self.0.durum);
+            // Beklerken baslatilan yeni kayit ezilmez.
+            if matches!(*d, Durum::Bos) {
+                *d = Durum::Adsiz(k);
+            }
         }
     }
 
@@ -354,12 +359,12 @@ impl Ogret {
 /// Sozcukler: ozgun ve sade yazim; bastaki ve sondaki dolgu atilir.
 fn sozcukler(metin: &str) -> Option<Vec<(&str, String)>> {
     let m = metin.trim();
-    if m.starts_with('/') || m.contains('\n') || m.contains('?') || m.chars().count() > 160 {
+    if m.starts_with('/') || m.contains('\n') || m.chars().count() > 160 {
         return None;
     }
     let mut v: Vec<(&str, String)> = m
         .split_whitespace()
-        .map(|h| h.trim_matches(['.', ',', '!', ';', ':', '"', '“', '”']))
+        .map(|h| h.trim_matches(['.', ',', '!', '?', ';', ':', '"', '“', '”']))
         .filter(|h| !h.is_empty())
         .map(|h| (h, fold(h)))
         .collect();
@@ -377,6 +382,10 @@ fn sozcukler(metin: &str) -> Option<Vec<(&str, String)>> {
 pub fn cumle(metin: &str) -> Option<String> {
     let v = sozcukler(metin)?;
     let s: Vec<&str> = v.iter().map(|x| x.1.as_str()).collect();
+    // Soru yalniz listeyi sorar; "öğretme bitti mi?" komut degildir.
+    if metin.contains('?') {
+        return matches!(s[..], ["sana", "neler" | "ne", "ogrettim"]).then(|| "/ogret liste".into());
+    }
     let ham = |a: usize, b: usize| v[a..b].iter().map(|x| x.0).collect::<Vec<_>>().join(" ");
     let sabit = match s.join(" ").as_str() {
         "sana bir is ogretecegim" | "sana is ogretecegim" | "sana yeni bir is ogretecegim" | "sana bir sey ogretecegim"
@@ -421,6 +430,9 @@ pub fn is_cumlesi(metin: &str, adlar: &[String]) -> Option<String> {
         [.., "isini", "unut" | "sil"] if bas > 0 && bas + 2 < s.len() => ("sil", 2),
         _ => return None,
     };
+    if metin.contains('?') && s.last() != Some(&"misin") {
+        return None;
+    }
     let ad = s[bas..s.len() - son].join(" ");
     adlar.iter().find(|a| fold(a) == ad).map(|a| format!("/ogret {komut} {a}"))
 }

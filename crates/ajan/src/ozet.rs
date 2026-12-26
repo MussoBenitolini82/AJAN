@@ -147,9 +147,10 @@ fn semasiz_adres_mi(s: &str) -> bool {
 /// YouTube bağlantısından video kimliğini çıkarır (`watch?v=`, `youtu.be/`, `/shorts/`, `/embed/`, `/live/`).
 pub fn youtube_id_cikar(url: &str) -> Option<String> {
     let trim = url.trim();
-    let govde = trim
-        .strip_prefix("https://")
-        .or_else(|| trim.strip_prefix("http://"))?;
+    let (sema, govde) = trim.split_once("://")?;
+    if !sema.eq_ignore_ascii_case("https") && !sema.eq_ignore_ascii_case("http") {
+        return None;
+    }
 
     let (host_ham, yol_ve_sorgu) = match govde.find('/') {
         Some(i) => (&govde[..i], &govde[i..]),
@@ -417,7 +418,7 @@ pub fn html_metin_temizle(html: &str) -> String {
 fn blok_sil(html: &str, etiket: &str) -> String {
     let low = html.to_ascii_lowercase();
     let ac = format!("<{etiket}");
-    let kapa = format!("</{etiket}>");
+    let kapa = format!("</{etiket}");
     let mut out = String::with_capacity(html.len());
     let mut pos = 0;
 
@@ -432,7 +433,9 @@ fn blok_sil(html: &str, etiket: &str) -> String {
         out.push_str(&html[pos..bas]);
         out.push(' ');
         if let Some(bit_rel) = low[bas..].find(&kapa) {
-            pos = bas + bit_rel + kapa.len();
+            // "</script >" de kapatir.
+            let son = bas + bit_rel + kapa.len();
+            pos = low[son..].find('>').map_or(html.len(), |i| son + i + 1);
         } else {
             pos = html.len();
             break;
@@ -531,11 +534,11 @@ fn ozet_veya_onizleme(
         ust.push_str(&format!("\n*{not}*"));
     }
 
+    let mut neden = "kapalı";
     if crate::api::ollama_hazir(&ayar.ollama_url) {
-        if let Ok(ozet) = ollama_ozetle(ayar, tur_etiket, baslik, metin) {
-            if !ozet.is_empty() {
-                return format!("{ust}\n\n{ozet}");
-            }
+        match ollama_ozetle(ayar, tur_etiket, baslik, metin) {
+            Ok(ozet) if !ozet.is_empty() => return format!("{ust}\n\n{ozet}"),
+            _ => neden = "cevap vermedi",
         }
     }
 
@@ -546,7 +549,7 @@ fn ozet_veya_onizleme(
         ""
     };
     format!(
-        "{ust}\n\n*(Yerel Ollama kapalı — metin önizlemesi)*\n{onizleme}{uc_nokta}"
+        "{ust}\n\n*(Yerel Ollama {neden} — metin önizlemesi)*\n{onizleme}{uc_nokta}"
     )
 }
 
@@ -662,6 +665,7 @@ mod tests {
             youtube_id_cikar("https://www.youtube.com/shorts/9bZkp7q19f0"),
             Some("9bZkp7q19f0".into())
         );
+        assert!(youtube_id_cikar("HTTPS://www.youtube.com/watch?v=dQw4w9WgXcQ").is_some());
         assert_eq!(youtube_id_cikar("https://example.com/watch?v=dQw4w9WgXcQ"), None);
         assert_eq!(youtube_id_cikar("https://www.youtube.com/"), None);
     }
@@ -692,6 +696,7 @@ mod tests {
 
         // 6.000 karakter siniri kontrolu
         let uzun = format!("<p>{}</p>", "a".repeat(7_500));
+        assert_eq!(html_metin_temizle("<script>x()</script ><p>Metin</p>"), "Metin");
         assert_eq!(html_metin_temizle(&uzun).chars().count(), EN_COK_METIN_KARAKTER);
     }
 

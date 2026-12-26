@@ -58,14 +58,18 @@ fn bekle(f: &File) -> io::Result<()> {
 fn cevabi_bekle(ad: &str, cevap: &File) -> io::Result<()> {
     std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let doldu = Arc::new(AtomicBool::new(false));
+        let d = doldu.clone();
         s.spawn(move || {
             if rx.recv_timeout(YARIM_ISTEMCI) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                d.store(true, Ordering::SeqCst);
                 let _ = OpenOptions::new().read(true).open(yol(ad, "cevap"));
             }
         });
         let r = bekle(cevap);
         drop(tx);
-        r
+        // Baglanan biz isek karsida istemci yok; `serve` bosuna beklemesin.
+        if doldu.load(Ordering::SeqCst) { Err(io::ErrorKind::TimedOut.into()) } else { r }
     })
 }
 
@@ -106,8 +110,15 @@ impl Kopru {
                 if b.load(Ordering::SeqCst) {
                     break;
                 }
-                if bekle(&istek).and_then(|_| cevabi_bekle(&ad2, &cevap)).is_err() || b.load(Ordering::SeqCst) {
+                let baglandi = bekle(&istek).and_then(|_| cevabi_bekle(&ad2, &cevap));
+                if b.load(Ordering::SeqCst) {
                     break;
+                }
+                // Yarim kalan istemci kopruyu kapatmasin.
+                if baglandi.is_err() {
+                    drop((istek, cevap));
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
                 }
                 let _ = motor::mcp::serve(engine.clone(), istek, cevap);
                 if b.load(Ordering::SeqCst) {
@@ -140,7 +151,21 @@ fn baglan(ad: &str) -> Option<(File, File)> {
 /// Cubuk gorev yurutuyorsa stdin/stdout'u ona baglar ve bitince true doner.
 pub fn aktar() -> bool {
     let ozel = std::env::var(ORTAM).ok().filter(|s| !s.trim().is_empty());
-    let Some((mut istek, mut cevap)) = baglan(ozel.as_deref().unwrap_or(AD)) else { return false };
+    let baglan = || baglan(ozel.as_deref().unwrap_or(AD));
+    let Some((mut istek, mut cevap)) = baglan().or_else(|| {
+        // Cubugun kendi alt sureci: bagimsiz sunucuya dusmesin, boru kisa sure dolu olabilir.
+        ozel.as_ref()?;
+        let b = (0..20).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            baglan()
+        });
+        b.or_else(|| {
+            eprintln!("Ajan çubuğuna bağlanılamadı.");
+            std::process::exit(1)
+        })
+    }) else {
+        return false;
+    };
     std::thread::spawn(move || {
         let _ = io::copy(&mut io::stdin().lock(), &mut istek);
     });

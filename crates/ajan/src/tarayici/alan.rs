@@ -85,11 +85,14 @@ pub fn gizli_mi(a: &Alan, w: &WindowInfo, e: &Element, site: &str) -> bool {
 
 /// Alan kart bilgisi istiyor mu? Yanindaki kisa sayilar CVV ya da son kullanma tarihi olabilir.
 pub fn kart_alani(a: &Alan) -> bool {
+    const BITISIK: &[&str] = &["cardn", "ccnum", "creditcard", "kartno", "kartnumara", "kredikart", "cardexp", "cvv", "cvc"];
+    let bitisik = parcalar(a.kod_adi).concat();
     a.oto.to_ascii_lowercase().split_whitespace().any(|t| t.starts_with("cc-"))
+        || BITISIK.iter().any(|k| bitisik.contains(k))
         || parcalar(a.kod_adi)
             .iter()
             .chain(&a.adlar.iter().chain([&a.yakin.to_string()]).flat_map(|s| parcalar(s)).collect::<Vec<_>>())
-            .any(|t| matches!(t.as_str(), "kart" | "karti" | "kartin" | "card" | "cc" | "cvv" | "cvc" | "cardnumber" | "kartno"))
+            .any(|t| matches!(t.as_str(), "kart" | "karti" | "kartin" | "kartiniz" | "kartinizin" | "card" | "cc" | "cvv" | "cvc" | "cardnumber" | "kartno"))
 }
 
 /// 13-19 haneli, Luhn denetimi tutan sayi.
@@ -113,6 +116,16 @@ pub fn kart_no_mu(v: &str) -> bool {
         }
     }
     false
+}
+
+/// "P@ssw0rd!" e-posta degildir.
+fn eposta_mi(p: &str) -> bool {
+    let p = p.trim_matches(|c: char| "<>()[],;:.\"'".contains(c));
+    let Some((ad, alan)) = p.split_once('@') else { return false };
+    !ad.is_empty()
+        && ad.chars().all(|c| c.is_alphanumeric() || "._%+-".contains(c))
+        && alan.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'))
+        && alan.rsplit_once('.').is_some_and(|(o, s)| !o.is_empty() && s.len() >= 2 && s.chars().all(char::is_alphabetic))
 }
 
 /// Alanda duran deger modele gosterilmeyecek bir sey mi? `kart`: sayfada kart alani var.
@@ -139,7 +152,7 @@ pub fn gizli_deger(v: &str, tip: &str, kart: bool) -> bool {
         let onekli = p.len() >= 16 && sayi && ONEK.iter().any(|o| k.starts_with(o));
         let uzun_hex = p.len() >= 32 && harf && sayi && p.bytes().all(|b| b.is_ascii_hexdigit());
         // E-posta ve adres de harf, rakam ve isaret tasir.
-        onekli || uzun_hex || (!p.contains('@') && !p.contains("://") && crate::panolar::sifre_benzeri_mi(p))
+        onekli || uzun_hex || (!eposta_mi(p) && !p.contains("://") && crate::panolar::sifre_benzeri_mi(p))
     })
 }
 
@@ -153,6 +166,16 @@ mod tests {
         let w = WindowInfo { hwnd: 0, pid: 1, start_time: 0, exe: "msedge.exe".into(), title: format!("Sayfa - {site}"), rect: r, foreground: true, elevated: false };
         let e = Element { no: 1, role: "field".into(), name: String::new(), value: None, rect: r, enabled: true, focused: false, password: false, hwnd: 0, runtime_id: vec![], acts: vec![] };
         gizli_mi(&a, &w, &e, site)
+    }
+
+    #[test]
+    fn et_isaretli_parola_eposta_sayilmaz() {
+        for p in ["P@ssw0rd!2026", "Admin@2026!"] {
+            assert!(gizli_deger(p, "text", false), "{p}");
+        }
+        for p in ["ali.veli2026@gmail.com", "<Ali123@okul.edu.tr>"] {
+            assert!(!gizli_deger(p, "text", false), "{p}");
+        }
     }
 
     #[test]

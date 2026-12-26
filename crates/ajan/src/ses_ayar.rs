@@ -280,6 +280,13 @@ fn siradaki(dizin: &Path) -> Option<usize> {
     (0..CUMLELER.len()).find(|i| !atlanan.contains(i) && !kayitli_mi(dizin, *i))
 }
 
+/// Cok cumle atlandiysa kalanlar olcmeye yetmez: atlananlar yeniden sorulur.
+fn atlananlari_ac(dizin: &Path) {
+    if siradaki(dizin).is_none() && ornek_sayisi(dizin) < EN_AZ_ORNEK {
+        let _ = std::fs::remove_file(atlanan_yolu(dizin));
+    }
+}
+
 fn ornek_sayisi(dizin: &Path) -> usize {
     (0..CUMLELER.len()).filter(|i| kayitli_mi(dizin, *i)).count()
 }
@@ -560,7 +567,9 @@ fn cumle_durumla(metin: &str, kayitta: bool) -> Option<&'static str> {
     }
     // Mikrofonu ayarlanmamis kullanicida bu sozun kendisi de bozuk duyulur: "sesimi ayarlı", "sesimi ayarlan".
     if let [ilk, son] = s[..] {
-        if matches!(ilk, "sesimi" | "sesime" | "sesimin" | "sesimiz" | "sesimizi") && son.starts_with("ayarl") && son.chars().count() <= 9 {
+        if matches!(ilk, "sesimi" | "sesime" | "sesimin" | "sesimiz" | "sesimizi") && son.starts_with("ayarl") && son.chars().count() <= 9
+            && !son.starts_with("ayarlama") && !son.starts_with("ayarlad")
+        {
             return Some("");
         }
     }
@@ -645,6 +654,9 @@ fn oturumu_yurut(
     kayit: bool,
 ) -> Result<String, String> {
     let durdu = || stop.state() == GuardState::Stopped;
+    if kayit {
+        atlananlari_ac(dizin);
+    }
     if kayit && siradaki(dizin).is_some() {
         ui.notify(&format!(
             "Sana kısa cümleler göstereceğim, her birini normal konuşur gibi oku. Bitince kendim geçerim; “atla”, “tekrar” ya da “bitir” için düğmeye bas ya da yaz. {}Kayıtlar yalnız bu bilgisayarda kalır.",
@@ -681,6 +693,7 @@ fn oturumu_yurut(
         }
     }
     let iptal = AtomicBool::new(false);
+    let _olcum = ses.olcum_basladi();
     let r = olc_ve_sec(
         dizin,
         ayar_yolu,
@@ -723,6 +736,7 @@ pub fn terminal(arg: &str) -> Result<String, String> {
     }
     secili().bul().ok_or(MODEL_YOK)?;
     if fold(arg) != "olc" {
+        atlananlari_ac(&dizin);
         println!("Cümleleri normal konuşur gibi oku; bitince sıradaki gelir. Yarıda bırakmak için Ctrl+C.");
         let ayar = dinleme_ayari();
         let b = kaydet(

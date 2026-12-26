@@ -30,6 +30,13 @@ pub fn tarayici_mi(exe: &str) -> bool {
             | "browser"
             | "iexplore"
             | "tor"
+            | "duckduckgo"
+            | "comet"
+            | "maxthon"
+            | "palemoon"
+            | "seamonkey"
+            | "thorium"
+            | "msedgewebview2"
     )
 }
 
@@ -80,6 +87,44 @@ pub fn https_site(url: &str) -> Option<String> {
     })
 }
 
+const IKILI: &[&[&str]] = &[
+    &["son", "kullanma"],
+    &["guvenlik", "kodu"],
+    &["security", "code"],
+    &["dogrulama", "kodu"],
+    &["onay", "kodu"],
+    &["tek", "kullanimlik"],
+    &["one", "time"],
+    &["verification", "code"],
+    &["mobil", "onay"],
+    &["6", "haneli"],
+    &["3d", "secure"],
+];
+
+/// Ikinci sozcuk ek alabilir: "güvenlik kodunuzu".
+fn ikili_var(k: &[String], ikili: &[&[&str]]) -> bool {
+    k.windows(2).any(|w| ikili.iter().any(|p| w[0] == p[0] && w[1].starts_with(p[1])))
+}
+
+/// "kart", "kartı", "kartınızın"; "kartal", "karton" degil.
+fn kart_mi(t: &str) -> bool {
+    t.starts_with("kart") && !["kartal", "karton", "kartus", "kartvizit", "kartopu", "kartel"].iter().any(|b| t.starts_with(b))
+}
+
+/// Parola diye isaretlenmemis ama yazilani saklanmamasi gereken alan: banka sitesi, kart ve tek kullanimlik kod.
+pub fn gizli_yazi_yeri(e: &Element, site: Option<&str>) -> bool {
+    if site.is_some_and(|s| guvenlik::is_banking_host(s.split(':').next().unwrap_or(s))) {
+        return true;
+    }
+    let k = kelimeler(&e.name);
+    const TEKLI: &[&str] = &["cvv2", "cvc2", "totp", "2fa", "mfa", "authenticator", "epin", "expiry", "expiration"];
+    const KART: &[&[&str]] = &[&["card", "number"], &["sms", "kod"], &["sms", "code"]];
+    k.iter().any(|t| TEKLI.contains(&t.as_str()))
+        || ikili_var(&k, IKILI)
+        || ikili_var(&k, KART)
+        || k.windows(2).any(|w| kart_mi(&w[0]) && (w[1] == "no" || w[1].starts_with("numara")))
+}
+
 fn kelimeler(metin: &str) -> Vec<String> {
     fold(metin)
         .split(|c: char| !c.is_alphanumeric())
@@ -104,27 +149,13 @@ pub fn yasak_parola_yeri(w: &WindowInfo, e: &Element, site: Option<&str>) -> boo
     let baslik_k = kelimeler(&w.title);
     const TEKLI: &[&str] = &[
         "cvv", "cvv2", "cvc", "cvc2", "cid", "otp", "totp", "2fa", "mfa", "sms", "authenticator",
-        "epin", "pin", "kart", "card", "expiry", "expiration",
+        "epin", "pin", "card", "expiry", "expiration",
     ];
-    const IKILI: &[&[&str]] = &[
-        &["son", "kullanma"],
-        &["guvenlik", "kodu"],
-        &["security", "code"],
-        &["dogrulama", "kodu"],
-        &["onay", "kodu"],
-        &["tek", "kullanimlik"],
-        &["one", "time"],
-        &["verification", "code"],
-        &["mobil", "onay"],
-        &["6", "haneli"],
-        &["3d", "secure"],
-    ];
-    let ikili_var = |k: &[String]| k.windows(2).any(|w| IKILI.iter().any(|p| w[0] == p[0] && w[1] == p[1]));
-    if alan_k.iter().any(|t| TEKLI.contains(&t.as_str())) || ikili_var(&alan_k) {
+    if alan_k.iter().any(|t| TEKLI.contains(&t.as_str()) || kart_mi(t)) || ikili_var(&alan_k, IKILI) {
         return true;
     }
     const BASLIK_TEKLI: &[&str] = &["otp", "totp", "2fa", "mfa", "3dsecure", "cvv", "cvc"];
-    baslik_k.iter().any(|t| BASLIK_TEKLI.contains(&t.as_str())) || ikili_var(&baslik_k)
+    baslik_k.iter().any(|t| BASLIK_TEKLI.contains(&t.as_str())) || ikili_var(&baslik_k, IKILI)
 }
 
 /// Her parola adimi icin benzersiz Windows Kimlik Bilgileri Yöneticisi anahtari.
@@ -195,6 +226,10 @@ mod tests {
         assert!(yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("2FA Code"), Some("example.com")));
         assert!(yasak_parola_yeri(&win("chrome.exe", "3D Secure Onay"), &el("Kod"), Some("example.com")));
         assert!(yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("Kart PIN"), Some("example.com")));
+        for ad in ["Kredi Kartı Şifresi", "Güvenlik Kodunu Girin", "Doğrulama Kodunuz", "Onay Kodunu Yazınız"] {
+            assert!(yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el(ad), Some("example.com")), "{ad}");
+        }
+        assert!(!yasak_parola_yeri(&win("chrome.exe", "Giriş"), &el("Kartal Lisesi parolası"), Some("example.com")));
         assert!(!yasak_parola_yeri(&win("chrome.exe", "Sign in"), &el("Password"), Some("github.com")));
         assert!(!yasak_parola_yeri(&win("uygulama.exe", "Giriş"), &el("Parola"), None));
     }
@@ -221,6 +256,25 @@ mod tests {
         ] {
             assert!(!yasak(site), "{site}");
         }
+    }
+
+    #[test]
+    fn gizli_yazi_yeri_siradan_alani_serbest_birakir() {
+        for ad in ["Doğrulama Kodu", "SMS Kodu", "2FA Code", "Son Kullanma Tarihi", "Kart Numarası", "Kredi kartınızın numarası"] {
+            assert!(gizli_yazi_yeri(&el(ad), None), "{ad}");
+        }
+        assert!(gizli_yazi_yeri(&el("Müşteri Numarası"), Some("online.ziraat.com.tr")));
+        for ad in ["Kart başlığı", "Ad", "Fatura no", "Posta kodu", "SMS metni", "Müşteri Numarası"] {
+            assert!(!gizli_yazi_yeri(&el(ad), Some("trello.com")), "{ad}");
+        }
+    }
+
+    #[test]
+    fn az_bilinen_tarayicilar_da_taninir() {
+        for e in ["thorium.exe", "DuckDuckGo.exe", "chrome.exe", "seamonkey.exe"] {
+            assert!(tarayici_mi(e), "{e}");
+        }
+        assert!(!tarayici_mi("notepad.exe"));
     }
 
     #[test]

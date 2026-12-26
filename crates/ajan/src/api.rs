@@ -22,6 +22,17 @@ pub const OLLAMA_KEEP_ALIVE: &str = "5m";
 
 static OLLAMA_ONBELLEK: Mutex<Option<(String, Instant, bool)>> = Mutex::new(None);
 
+fn https_mi(url: &str) -> bool {
+    url.trim().get(..8).is_some_and(|b| b.eq_ignore_ascii_case("https://"))
+}
+
+/// Ayardaki adres `/v1` ile de `/v1`siz de yazilabilir (`akis` ile ayni).
+fn ollama_openai_url(ollama_url: &str) -> String {
+    let taban = ollama_url.trim().trim_end_matches('/');
+    let taban = taban.strip_suffix("/v1").unwrap_or(taban).trim_end_matches('/');
+    format!("{taban}/v1/chat/completions")
+}
+
 /// Yerel Ollama sunucusunun acik olup olmadigini en cok 200 ms icinde kontrol eder (15 sn onbellekli).
 pub fn ollama_hazir(ollama_url: &str) -> bool {
     if let Ok(g) = OLLAMA_ONBELLEK.lock() {
@@ -40,7 +51,7 @@ pub fn ollama_hazir(ollama_url: &str) -> bool {
         .next()
         .unwrap_or("127.0.0.1:11434");
     // `localhost` gibi adlar da cozulur; port yazilmadiysa Ollama'nin portu kullanilir.
-    let adres = if host_port.rsplit(']').next().is_some_and(|s| s.contains(':')) { host_port.to_string() } else { format!("{host_port}:11434") };
+    let adres = if host_port.rsplit(']').next().is_some_and(|s| s.contains(':')) { host_port.to_string() } else { format!("{host_port}:{}", if https_mi(ollama_url) { 443 } else { 11434 }) };
     let ok = adres
         .to_socket_addrs()
         .is_ok_and(|mut a| a.any(|a| TcpStream::connect_timeout(&a, Duration::from_millis(200)).is_ok()));
@@ -99,6 +110,8 @@ pub enum ApiTur {
     GeminiApi,
 }
 
+const SOHBET_SISTEMI: &str = "Türkçe konuşan yardımcı masaüstü asistanısın. Kısa, net ve doğrudan Türkçe yanıt ver.";
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn yurut_api(
     tur: ApiTur,
@@ -111,35 +124,23 @@ pub(crate) fn yurut_api(
     iz: &crate::model::Iz,
 ) -> Son {
     match tur {
-        ApiTur::Ollama if !arac_kullan => {
-            let sistem = "Türkçe konuşan yardımcı masaüstü asistanısın. Kısa, net ve doğrudan Türkçe yanıt ver.";
-            match crate::akis::ollama_akis_sor(&ayar.ollama_url, &ayar.ollama_model, sistem, istem, stop, soyle) {
+        // Akis istemcisi TLS bilmez; https adresi asagidaki yoldan gider.
+        ApiTur::Ollama if !arac_kullan && !https_mi(&ayar.ollama_url) => {
+            match crate::akis::ollama_akis_sor(&ayar.ollama_url, &ayar.ollama_model, SOHBET_SISTEMI, istem, stop, soyle) {
                 Ok(m) => metni_sona_cevir(&m, false),
                 Err(_) if stop.state() == GuardState::Stopped => Son::Durduruldu,
                 Err(e) => Son::Olmadi(e),
             }
         }
         ApiTur::Ollama => {
-            let url = format!("{}/chat/completions", ayar.ollama_url.trim_end_matches('/'));
-            openai_dongu(engine, stop, &url, None, &ayar.ollama_model, istem, arac_kullan, iz)
+            openai_dongu(engine, stop, &ollama_openai_url(&ayar.ollama_url), None, &ayar.ollama_model, istem, arac_kullan, true, iz)
         }
         ApiTur::OpenAi => {
-            let taban = ayar.api_taban_url.trim().trim_end_matches('/');
-            if taban.is_empty() {
-                return Son::Olmadi("ayarlar.json içinde `api_taban_url` tanımlı değil.".into());
-            }
-            let url = if taban.ends_with("/chat/completions") {
-                taban.to_string()
-            } else {
-                format!("{taban}/chat/completions")
+            let (url, anahtar) = match openai_hedef(ayar) {
+                Ok(x) => x,
+                Err(e) => return Son::Olmadi(e),
             };
-            let anahtar = ayar
-                .api_anahtar
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_string)
-                .or_else(|| std::env::var("OPENAI_API_KEY").ok().filter(|s| !s.trim().is_empty()));
-            openai_dongu(engine, stop, &url, anahtar.as_deref(), &ayar.api_model, istem, arac_kullan, iz)
+            openai_dongu(engine, stop, &url, anahtar.as_deref(), &ayar.api_model, istem, arac_kullan, false, iz)
         }
         ApiTur::GeminiApi => {
             let anahtar = ayar
@@ -153,9 +154,47 @@ pub(crate) fn yurut_api(
                     "Gemini API anahtarı yok. `ayarlar.json` içine `gemini_api_anahtar` ekle ya da GEMINI_API_KEY tanımla.".into(),
                 );
             };
-            gemini_dongu(engine, stop, &anahtar, &ayar.gemini_api_model, istem, iz)
+            gemini_dongu(engine, stop, &anahtar, &ayar.gemini_api_model, istem, arac_kullan, iz)
         }
     }
+}
+
+/// Adres ve varsa anahtar.
+fn openai_hedef(ayar: &Ayarlar) -> Result<(String, Option<String>), String> {
+    let taban = ayar.api_taban_url.trim().trim_end_matches('/');
+    if taban.is_empty() {
+        return Err("ayarlar.json içinde `api_taban_url` tanımlı değil.".into());
+    }
+    let url = if taban.ends_with("/chat/completions") { taban.to_string() } else { format!("{taban}/chat/completions") };
+    let anahtar = ayar
+        .api_anahtar
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| std::env::var("OPENAI_API_KEY").ok().filter(|s| !s.trim().is_empty()));
+    Ok((url, anahtar))
+}
+
+fn openai_basliklar(anahtar: Option<&str>) -> Vec<(String, String)> {
+    let mut b = vec![("Content-Type".to_string(), "application/json".to_string())];
+    if let Some(k) = anahtar {
+        b.push(("Authorization".into(), format!("Bearer {k}")));
+    }
+    b
+}
+
+/// Aracsiz tek istek; cevap kisaltilmaz, `SORU:`/`KOMUT:` gibi satirlar yorumlanmaz.
+pub(crate) fn openai_duz(stop: &StopToken, ayar: &Ayarlar, sistem: &str, istem: &str) -> Result<String, String> {
+    let (url, anahtar) = openai_hedef(ayar)?;
+    let mesajlar = [json!({"role": "system", "content": sistem}), json!({"role": "user", "content": istem})];
+    let govde = openai_govde(&ayar.api_model, &mesajlar, None, url.contains("11434").then(|| crate::akis::baglam_boyu(sistem.len() + istem.chars().count())));
+    let yanit = http_post_json(stop, &url, &openai_basliklar(anahtar.as_deref()), &govde)?;
+    if let Some(e) = yanit.get("error") {
+        return Err(format!("API hatası: {}", e["message"].as_str().or(e.as_str()).unwrap_or("bilinmiyor")));
+    }
+    let m = yanit["choices"][0]["message"]["content"].as_str().unwrap_or_default();
+    let m = m.split_once("</think>").map_or(m, |(_, arka)| arka).trim();
+    if m.is_empty() { Err("Model boş cevap verdi.".into()) } else { Ok(m.into()) }
 }
 
 /// NOCA model_compat.py ilhamiyla: yerel/kucuk modeller (Ollama Qwen vb.) icin arac semalarini sadeleştirir,
@@ -372,7 +411,8 @@ fn arac_icerigi(sonuc: &Value) -> (String, Option<(String, String)>) {
     (metin, goruntu)
 }
 
-fn openai_govde(model: &str, mesajlar: &[Value], araclar: Option<&Value>, yerel_mi: bool) -> Value {
+/// `yerel`: Ollama'ya giden istekte token penceresi.
+fn openai_govde(model: &str, mesajlar: &[Value], araclar: Option<&Value>, yerel: Option<usize>) -> Value {
     let mut govde = json!({
         "model": model,
         "messages": mesajlar,
@@ -381,11 +421,11 @@ fn openai_govde(model: &str, mesajlar: &[Value], araclar: Option<&Value>, yerel_
         govde["tools"] = a.clone();
         govde["tool_choice"] = json!("auto");
     }
-    if yerel_mi {
+    if let Some(pencere) = yerel {
         govde["think"] = json!(false);
         govde["keep_alive"] = json!(OLLAMA_KEEP_ALIVE);
         govde["options"] = json!({
-            "num_ctx": 4096,
+            "num_ctx": pencere,
             "temperature": if araclar.is_some() { 0.2 } else { 0.3 }
         });
     }
@@ -401,34 +441,34 @@ fn openai_dongu(
     model: &str,
     istem: &str,
     arac_kullan: bool,
+    yerel_mi: bool,
     iz: &crate::model::Iz,
 ) -> Son {
-    let yerel_mi = url.contains("11434");
     let araclar = if arac_kullan { Some(openai_araclar(yerel_mi)) } else { None };
     let sistem = if arac_kullan {
         "Windows masaüstünde iş yapan yardımcısın. Yalnız verilen araçları kullan. \
          KANIT KURALI: Güncel ekranı/çıkış kodunu görmeden 'yaptım' deme; belirsiz kalan eylemi tekrarlamadan önce durumu doğrula. \
-         Bitince kısa ve net Türkçe yaz; yapamayacağın kadar karmaşıksa yalnız DEVRET yaz."
+         Bitince kısa ve net Türkçe yaz; yapamıyorsan nedenini yaz."
     } else {
-        "Türkçe konuşan yardımcı masaüstü asistanısın. Kısa, net ve doğrudan Türkçe yanıt ver."
+        SOHBET_SISTEMI
     };
     let mut mesajlar = vec![
         json!({"role": "system", "content": sistem}),
         json!({"role": "user", "content": istem}),
     ];
-    let mut basliklar = vec![("Content-Type".to_string(), "application/json".to_string())];
-    if let Some(k) = anahtar {
-        basliklar.push(("Authorization".into(), format!("Bearer {k}")));
-    }
+    let basliklar = openai_basliklar(anahtar);
     let esik = if yerel_mi { 12_000 } else { 45_000 };
-    let mut arac_calisti = false;
+    // Pencere is boyunca ayni kalir: degisince Ollama modeli yeniden yukler.
+    let arac_boyu = araclar.as_ref().map_or(0, |a| a.to_string().len() + esik);
+    let pencere = yerel_mi.then(|| crate::akis::baglam_boyu(sistem.len() + istem.chars().count() + arac_boyu));
+    let (mut arac_calisti, mut goren) = (false, None);
 
     for _ in 0..EN_COK_ADIM {
         if stop.state() == GuardState::Stopped {
             return Son::Durduruldu;
         }
         baglam_sikistir(&mut mesajlar, esik);
-        let govde = openai_govde(model, &mesajlar, araclar.as_ref(), yerel_mi);
+        let govde = openai_govde(model, &mesajlar, araclar.as_ref(), pencere);
         let yanit = match http_post_json(stop, url, &basliklar, &govde) {
             Ok(v) => v,
             Err(_) if stop.state() == GuardState::Stopped => return Son::Durduruldu,
@@ -443,38 +483,91 @@ fn openai_dongu(
         };
         let cagrilar = mesaj["tool_calls"].as_array().cloned().unwrap_or_default();
         if cagrilar.is_empty() {
-            return metni_sona_cevir(mesaj["content"].as_str().unwrap_or_default(), arac_calisti);
+            return devirsiz(metni_sona_cevir(mesaj["content"].as_str().unwrap_or_default(), arac_calisti));
         }
         mesajlar.push(mesaj);
         let mut sonuclar = Vec::new();
-        for c in cagrilar {
+        for (i, c) in cagrilar.into_iter().enumerate() {
             if stop.state() == GuardState::Stopped {
                 return Son::Durduruldu;
             }
-            let id = c["id"].as_str().unwrap_or("call_1");
+            let id = c["id"].as_str().map_or_else(|| format!("call_{i}"), String::from);
             let ad = c["function"]["name"].as_str().unwrap_or_default();
-            let ham_arg = c["function"]["arguments"].as_str().unwrap_or("{}");
-            let args: Map<String, Value> = serde_json::from_str(ham_arg).unwrap_or_default();
+            let args = match arac_argumanlari(&c["function"]["arguments"]) {
+                Ok(a) => a,
+                Err(e) => {
+                    sonuclar.push((id, e));
+                    continue;
+                }
+            };
             iz.basladi(ad, &Value::Object(args.clone()), &|n| engine.element_name(n));
-            let sonuc = arac_calistir(engine, stop, ad, args);
-            // Kullanici elini cekse de is kendiliginden surmez.
+            let sonuc = arac_calistir(engine, stop, ad, args, &mut goren);
             if let Some(son) = iz.bitti(stop, sonuc["isError"] == true) {
                 return son;
             }
             arac_calisti = true;
-            sonuclar.push((id.to_string(), sonuc));
+            sonuclar.push((id, sonuc));
         }
         openai_sonuclari_ekle(&mut mesajlar, sonuclar);
     }
     Son::Olmadi("Model çok fazla adım attı, iş bırakıldı.".into())
 }
 
+/// Argumanlar OpenAI'de JSON dizgisi, kimi yerel sunucuda dogrudan nesnedir. Bozuksa arac calismaz, modele soylenir.
+fn arac_argumanlari(v: &Value) -> Result<Map<String, Value>, Value> {
+    match v {
+        Value::Object(m) => Some(m.clone()),
+        Value::Null => Some(Map::new()),
+        Value::String(s) if s.trim().is_empty() => Some(Map::new()),
+        Value::String(s) => serde_json::from_str(s).ok(),
+        _ => None,
+    }
+    .ok_or_else(|| json!({"content":[{"type":"text","text":"HATA: araç argümanları geçerli JSON değil; çalıştırılmadı, yeniden çağır"}],"isError":true}))
+}
+
+/// Bu yolda isi devralacak baska model yok: `DEVRET` cevap olarak gosterilmez.
+fn devirsiz(son: Son) -> Son {
+    match son {
+        Son::Tamam(m) if m.starts_with("DEVRET") => Son::Olmadi("Bu model işi yapamadı; ayarlardan daha güçlü bir model seçebilirsin.".into()),
+        s => s,
+    }
+}
+
+/// Yalniz son turun ekran goruntusu kalir; eskileri her istekte yeniden gonderilmez.
+fn gemini_eski_goruntuleri_at(icerik: &mut [Value]) {
+    let goruntulu = |t: &Value| t["parts"].as_array().is_some_and(|p| p.iter().any(|p| p.get("inlineData").is_some()));
+    let Some(son) = icerik.iter().rposition(goruntulu) else { return };
+    for t in &mut icerik[..son] {
+        if let Some(p) = t["parts"].as_array_mut() {
+            p.retain(|p| p.get("inlineData").is_none());
+        }
+    }
+}
+
+fn gemini_govde(icerik: &[Value], arac_kullan: bool) -> Value {
+    let sistem = if arac_kullan {
+        "Windows masaüstünde iş yapan yardımcısın. Yalnız verilen araçları kullan, bitince kısa Türkçe tek cümle yaz."
+    } else {
+        SOHBET_SISTEMI
+    };
+    let mut govde = json!({
+        "systemInstruction": {"parts": [{"text": sistem}]},
+        "contents": icerik,
+    });
+    if arac_kullan {
+        govde["tools"] = gemini_araclar();
+    }
+    govde
+}
+
+#[allow(clippy::too_many_arguments)]
 fn gemini_dongu(
     engine: &Engine,
     stop: &StopToken,
     anahtar: &str,
     model: &str,
     istem: &str,
+    arac_kullan: bool,
     iz: &crate::model::Iz,
 ) -> Son {
     let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
@@ -482,19 +575,15 @@ fn gemini_dongu(
         ("Content-Type".to_string(), "application/json".to_string()),
         ("x-goog-api-key".to_string(), anahtar.to_string()),
     ];
-    let araclar = gemini_araclar();
     let mut icerik = vec![json!({"role": "user", "parts": [{"text": istem}]})];
-    let mut arac_calisti = false;
+    let (mut arac_calisti, mut goren) = (false, None);
 
     for _ in 0..EN_COK_ADIM {
         if stop.state() == GuardState::Stopped {
             return Son::Durduruldu;
         }
-        let govde = json!({
-            "systemInstruction": {"parts": [{"text": "Windows masaüstünde iş yapan yardımcısın. Yalnız verilen araçları kullan, bitince kısa Türkçe tek cümle yaz."}]},
-            "contents": icerik,
-            "tools": araclar
-        });
+        gemini_eski_goruntuleri_at(&mut icerik);
+        let govde = gemini_govde(&icerik, arac_kullan);
         let yanit = match http_post_json(stop, &url, &basliklar, &govde) {
             Ok(v) => v,
             Err(_) if stop.state() == GuardState::Stopped => return Son::Durduruldu,
@@ -515,7 +604,7 @@ fn gemini_dongu(
                 .filter_map(|p| p["text"].as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            return metni_sona_cevir(&metin, arac_calisti);
+            return devirsiz(metni_sona_cevir(&metin, arac_calisti));
         }
         icerik.push(model_icerik.clone());
         let mut sonuclar = Vec::new();
@@ -527,7 +616,7 @@ fn gemini_dongu(
             let ad = fc["name"].as_str().unwrap_or_default();
             let args = fc["args"].as_object().cloned().unwrap_or_default();
             iz.basladi(ad, &Value::Object(args.clone()), &|n| engine.element_name(n));
-            let sonuc = arac_calistir(engine, stop, ad, args);
+            let sonuc = arac_calistir(engine, stop, ad, args, &mut goren);
             // Kullanici elini cekse de is kendiliginden surmez.
             if let Some(son) = iz.bitti(stop, sonuc["isError"] == true) {
                 return son;
@@ -591,10 +680,10 @@ fn http_post_json(stop: &StopToken, url: &str, basliklar: &[(String, String)], g
 }
 
 /// Araci calistirir; gorev kesilirse suren arac da iptal edilir.
-fn arac_calistir(engine: &Engine, stop: &StopToken, ad: &str, args: Map<String, Value>) -> Value {
+fn arac_calistir(engine: &Engine, stop: &StopToken, ad: &str, args: Map<String, Value>, goren: &mut Option<u64>) -> Value {
     let cancel = Cancel::default();
     std::thread::scope(|s| {
-        let is = s.spawn(|| motor::mcp::call_direct(engine, ad, args, &cancel));
+        let is = s.spawn(|| motor::mcp::call_gorerek(engine, ad, args, goren, &cancel));
         while !is.is_finished() {
             if stop.state() == GuardState::Stopped {
                 cancel.cancel();
@@ -725,13 +814,76 @@ mod tests {
         assert_eq!(p[2]["inlineData"]["data"], "AAA");
     }
 
+    /// Not ve PDF metni veri sayilir; uzun ya da "KOMUT:" ile baslayan cevap oldugu gibi doner.
+    #[cfg(windows)]
+    #[test]
+    fn duz_istek_sistemi_gonderir_cevabi_bozmaz() {
+        use std::io::{Read, Write};
+        let d = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ayar = Ayarlar { api_taban_url: format!("http://{}/v1", d.local_addr().unwrap()), ..Ayarlar::default() };
+        let cevap = format!("KOMUT: bir\nDUZELTME: a => b\n{}", "uzun ".repeat(4_000).trim_end());
+        let govde = json!({"choices": [{"message": {"content": cevap}}]}).to_string();
+        let sunucu = std::thread::spawn(move || {
+            let (mut s, _) = d.accept().unwrap();
+            let (mut gelen, mut b) = (Vec::new(), [0u8; 4096]);
+            while !String::from_utf8_lossy(&gelen).contains("SONU") {
+                let n = s.read(&mut b).unwrap();
+                gelen.extend_from_slice(&b[..n]);
+            }
+            write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{govde}", govde.len()).unwrap();
+            String::from_utf8_lossy(&gelen).into_owned()
+        });
+        let r = openai_duz(&StopToken::new(), &ayar, "SISTEMIM", "metin SONU");
+        assert_eq!(r.as_deref(), Ok(cevap.as_str()));
+        assert!(sunucu.join().unwrap().contains("SISTEMIM"));
+    }
+
     #[test]
     fn keep_alive_yalniz_yerel_modele_gider() {
-        let g = openai_govde("m", &[], None, true);
+        let g = openai_govde("m", &[], None, Some(8192));
         assert_eq!((&g["keep_alive"], &g["options"]["temperature"]), (&json!("5m"), &json!(0.3)));
-        let g = openai_govde("m", &[], Some(&json!([])), false);
+        assert_eq!(g["options"]["num_ctx"], 8192);
+        let g = openai_govde("m", &[], Some(&json!([])), None);
         assert!(g.get("keep_alive").is_none() && g.get("options").is_none());
         assert_eq!(g["tool_choice"], "auto");
+    }
+
+    #[test]
+    fn ollama_adresi_v1_ile_de_onsuz_da_ayni_uca_gider() {
+        for u in ["http://127.0.0.1:11434", "http://127.0.0.1:11434/", " http://127.0.0.1:11434/v1 ", "http://127.0.0.1:11434/v1/"] {
+            assert_eq!(ollama_openai_url(u), "http://127.0.0.1:11434/v1/chat/completions", "{u}");
+        }
+        assert!(https_mi(" HTTPS://a.b/v1") && !https_mi("http://a.b") && !https_mi("şşşşş"));
+    }
+
+    #[test]
+    fn arac_argumani_nesne_ya_da_dizgi_olabilir_bozuksa_calismaz() {
+        for v in [json!({"no": 5}), json!("{\"no\": 5}")] {
+            assert_eq!(arac_argumanlari(&v).unwrap()["no"], 5);
+        }
+        for v in [json!(null), json!(""), json!("{}")] {
+            assert!(arac_argumanlari(&v).unwrap().is_empty());
+        }
+        for v in [json!("{\"no\": "), json!("[1]"), json!(3)] {
+            assert_eq!(arac_argumanlari(&v).unwrap_err()["isError"], true, "{v}");
+        }
+    }
+
+    #[test]
+    fn devret_cevap_diye_gosterilmez() {
+        assert!(matches!(devirsiz(Son::Tamam("DEVRET".into())), Son::Olmadi(_)));
+        assert_eq!(devirsiz(Son::Tamam("Bitti.".into())), Son::Tamam("Bitti.".into()));
+    }
+
+    #[test]
+    fn gemini_aracsiz_soruda_arac_almaz_ve_eski_goruntuyu_tasimaz() {
+        assert!(gemini_govde(&[], false).get("tools").is_none());
+        assert!(gemini_govde(&[], true)["tools"][0]["functionDeclarations"].is_array());
+        let tur = |d: &str| json!({"role":"user","parts":[{"functionResponse":{"name":"tikla"}},{"inlineData":{"mimeType":"image/jpeg","data":d}}]});
+        let mut m = vec![json!({"role":"user","parts":[{"text":"g"}]}), tur("A"), json!({"role":"model","parts":[]}), tur("B")];
+        gemini_eski_goruntuleri_at(&mut m);
+        assert_eq!(m[1]["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(m[3], tur("B"));
     }
 
     /// Acilista sunucuya yalniz baglanilir; model yukleten istek gitmez.

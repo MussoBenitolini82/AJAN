@@ -96,6 +96,7 @@ fn yurut<T: Send + 'static>(
     std::thread::Builder::new()
         .name("solidworks".into())
         .spawn(move || {
+            super::com::birakma_bagla(d.clone());
             let r = Com::ac().and_then(|_com| is(&d, &gonder));
             drop(kilit);
             *yaz.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
@@ -483,15 +484,21 @@ impl<'a> Belge<'a> {
 
     /// Kullanici baska belgeye gecmisse eskiz komutlari oraya gitmesin.
     fn one_al(&self) -> Result<(), String> {
-        let etkin = self.app.nesne_varsa("ActiveDoc", vec![])?;
-        if etkin.map(|e| e.metin("GetTitle", vec![])).transpose()?.as_deref() == Some(&self.baslik) {
+        // Uzantilar gizliyken kayitli "Parça1.SLDPRT" de ayni basligi tasir: yol da karsilastirilir.
+        let yol = self.doc.metin("GetPathName", vec![])?;
+        let onde = || -> Result<bool, String> {
+            let Some(e) = self.app.nesne_varsa("ActiveDoc", vec![])? else { return Ok(false) };
+            Ok(e.metin("GetTitle", vec![])? == self.baslik && e.metin("GetPathName", vec![])? == yol)
+        };
+        if onde()? {
             return Ok(());
         }
         if !tek_baslik(self.app, &self.baslik)? {
             return Err("Aynı adlı başka bir SolidWorks belgesi açık.".into());
         }
         let mut h = 0;
-        self.app.cagir("ActivateDoc3", vec![Y(&self.baslik), M(false), T(1), CikisT(&mut h)]).map(drop)
+        self.app.cagir("ActivateDoc3", vec![Y(&self.baslik), M(false), T(1), CikisT(&mut h)])?;
+        if onde()? { Ok(()) } else { Err("SolidWorks çizilen parçayı öne alamadı.".into()) }
     }
 }
 

@@ -249,7 +249,12 @@ fn coz(arg: &str) -> Result<(Kosul, Eylem), String> {
 
 /// `/` yazilmadan da beklemeye cevrilebilecek kadar acik mi: bilinen kosul, baglac ve eylem.
 pub fn net_mi(metin: &str) -> bool {
-    fold(metin).split_whitespace().any(|k| [BITIS, KAPANIS, INIS].iter().any(|t| t.contains(&k))) && coz(metin).is_ok()
+    let f = fold(metin);
+    // "hata çıkınca", "sonuçlar çıkınca": cikan sey program degildir.
+    if f.contains(" cikinca") && !f.split_whitespace().any(|k| k.starts_with("program") || k.starts_with("uygulama") || k.contains(".exe")) {
+        return false;
+    }
+    f.split_whitespace().any(|k| [BITIS, KAPANIS, INIS, DUSUS, OLUSUM].iter().any(|t| t.contains(&k))) && coz(metin).is_ok()
 }
 
 fn tek_ad(k: &[&str]) -> Result<String, String> {
@@ -295,8 +300,21 @@ fn eslesir(yarim: &str, asil: &str) -> bool {
     let (yarim, asil) = (yarim.to_lowercase(), asil.to_lowercase());
     let (govde, uzanti) = yarim.rsplit_once('.').unwrap_or((&yarim, ""));
     // Firefox .part adina rastgele harf katar; geriye uzanti kalir.
-    govde == asil
-        || uzanti == "part" && matches!((govde.rsplit_once('.'), asil.rsplit_once('.')), (Some(a), Some(b)) if a.1 == b.1)
+    govde == asil || uzanti == "part" && son_uzanti(govde) == son_uzanti(&asil)
+}
+
+fn son_uzanti(ad: &str) -> Option<&str> {
+    ad.rsplit_once('.').map(|(_, u)| u)
+}
+
+/// Rastgele adli `.part` yalniz uzantisiyla eslesir: ayni uzantidan biten sayisi inenden coksa biri iptal edilmistir.
+fn eksik_part<'a>(biten: &'a [(String, Duration)], inen: &[&str]) -> Option<&'a (String, Duration)> {
+    let part = |ad: &str| ad.to_lowercase().strip_suffix(".part").map(|g| son_uzanti(g).map(String::from));
+    biten.iter().find(|b| {
+        let Some(u) = part(&b.0) else { return false };
+        let ayni: HashSet<&str> = biten.iter().filter(|x| part(&x.0).as_ref() == Some(&u)).map(|x| x.0.as_str()).collect();
+        ayni.len() > inen.iter().filter(|i| son_uzanti(&i.to_lowercase()) == u.as_deref()).count()
+    })
 }
 
 struct Indirme {
@@ -434,7 +452,8 @@ impl Indirme {
         let kayip = self
             .biten
             .iter()
-            .find(|b| !inen.iter().any(|i| self.eslesir_biten(b, i)) && !(gecici_ad(&b.0) && !sonuc.is_empty()));
+            .find(|b| !inen.iter().any(|i| self.eslesir_biten(b, i)) && !(b.0.to_lowercase().ends_with(".tmp") && !sonuc.is_empty()))
+            .or_else(|| eksik_part(&self.biten, &inen));
         if let Some((kayip, _)) = kayip.cloned() {
             if !doldu(&mut self.bos, simdi, INDIRME_PAY) {
                 return Hal::Suruyor;
@@ -672,17 +691,23 @@ struct Dosya {
     son: Option<Damga>,
     sabit: Option<Duration>,
     yok: Option<Duration>,
+    /// Son yoklama ani; ara uzadiysa bilgisayar uyumustur.
+    son_an: Duration,
 }
 
 impl Dosya {
     fn yeni(o: &dyn Ortam, yol: PathBuf) -> Self {
         let ilk = o.dosya(&yol);
         let degisti = ilk.is_some() && o.yazan_var(&yol);
-        Dosya { yol, bas: o.simdi(), ilk, degisti, son: None, sabit: None, yok: None }
+        let bas = o.simdi();
+        Dosya { yol, bas, ilk, degisti, son: None, sabit: None, yok: None, son_an: bas }
     }
 
     fn yokla(&mut self, o: &dyn Ortam) -> Hal {
         let simdi = o.simdi();
+        if simdi.saturating_sub(std::mem::replace(&mut self.son_an, simdi)) >= KOPUKLUK {
+            (self.sabit, self.yok) = (None, None);
+        }
         let Some(d) = o.dosya(&self.yol) else {
             if self.ilk.take().is_some() && !self.degisti {
                 // Eski surum silindi, yenisi bekleniyor.
@@ -871,6 +896,8 @@ struct Kayit {
     tanim: String,
     eylem: Eylem,
     asama: Asama,
+    /// Izlerken baska bir uyutma/kapatma beklemesi belirsiz bitti: kosul tamamlaninca eylem yapilmaz.
+    engelli: bool,
     iptal: Arc<AtomicBool>,
 }
 
@@ -899,8 +926,14 @@ impl Is {
     fn siradakileri_engelle(&self) {
         let mut l = kilit(&self.liste);
         for k in l.iter_mut() {
-            if !Arc::ptr_eq(&k.iptal, &self.iptal) && k.asama == Asama::Sirada {
-                k.asama = Asama::Engellendi;
+            if Arc::ptr_eq(&k.iptal, &self.iptal) {
+                continue;
+            }
+            match k.asama {
+                Asama::Sirada => k.asama = Asama::Engellendi,
+                // Hangisi once biterse bitsin sonuc ayni olsun.
+                Asama::Izliyor => k.engelli |= self.eylem != Eylem::Haber,
+                _ => {}
             }
         }
     }
@@ -930,9 +963,8 @@ impl Is {
         if self.eylem == Eylem::Haber {
             return (self.bildir)(&ileti);
         }
-        if self.sira_bekle(&ileti, bas) {
-            self.geri_say(&ileti);
-        }
+        // Geri sayarken yeni bekleme kurulduysa yeniden siraya girilir.
+        while self.sira_bekle(&ileti, bas) && self.geri_say(&ileti) {}
     }
 
     /// Baska bekleme surerken uyutmak/kapatmak onun isini yarida keser. false: is burada bitti.
@@ -944,7 +976,7 @@ impl Is {
             }
             {
                 let mut l = kilit(&self.liste);
-                if l.iter().any(|k| Arc::ptr_eq(&k.iptal, &self.iptal) && k.asama == Asama::Engellendi) {
+                if l.iter().any(|k| Arc::ptr_eq(&k.iptal, &self.iptal) && (k.engelli || k.asama == Asama::Engellendi)) {
                     drop(l);
                     (self.bildir)(&format!("{ileti} Öteki bekleme tamamlanamadı.{}", self.eylem.olumsuz()));
                     return false;
@@ -978,9 +1010,14 @@ impl Is {
         }
     }
 
-    fn geri_say(self, ileti: &str) {
+    /// `true`: sayarken yeni bir bekleme kuruldu, eylem onun bitmesini beklemeli.
+    fn geri_say(&self, ileti: &str) -> bool {
         let o = self.ortam.clone();
-        let vazgec = |neden: &str| (self.bildir)(&format!("{neden}{}", self.eylem.olumsuz()));
+        let vazgec = |neden: &str| {
+            (self.bildir)(&format!("{neden}{}", self.eylem.olumsuz()));
+            false
+        };
+        let izleyen_var = |l: &[Kayit]| l.iter().any(|k| k.asama == Asama::Izliyor);
         let bas = o.simdi();
         (self.bildir)(&format!(
             "{ileti} 60 saniye sonra {}. Vazgeçmek için `/bekle iptal` yaz ya da fareyi oynat.",
@@ -989,7 +1026,10 @@ impl Is {
         let mut son = bas;
         loop {
             if self.iptal_mi() {
-                return;
+                return false;
+            }
+            if izleyen_var(&kilit(&self.liste)) {
+                return true;
             }
             let simdi = o.simdi();
             let gecen = simdi.saturating_sub(bas);
@@ -1011,13 +1051,17 @@ impl Is {
             // `iptal` da ayni kilidi alir: ya burada gorulur ya da artik bekleme bulamaz.
             let mut l = kilit(&self.liste);
             if self.iptal_mi() {
-                return;
+                return false;
+            }
+            if izleyen_var(&l) {
+                return true;
             }
             l.retain(|k| !Arc::ptr_eq(&k.iptal, &self.iptal));
         }
         if let Err(e) = o.eylem(self.eylem) {
             (self.bildir)(&format!("{ileti} Ama {} başarısız: {e}", if self.eylem == Eylem::Uyut { "uyutma" } else { "kapatma" }));
         }
+        false
     }
 }
 
@@ -1099,7 +1143,7 @@ impl Bekle {
             let mut l = kilit(&self.ic.liste);
             let no = (1..=EN_COK).find(|n| l.iter().all(|k| k.no != *n));
             if let Some(no) = no {
-                l.push(Kayit { no, tanim: tanim.clone(), eylem, asama: Asama::Izliyor, iptal: is.iptal.clone() });
+                l.push(Kayit { no, tanim: tanim.clone(), eylem, asama: Asama::Izliyor, engelli: false, iptal: is.iptal.clone() });
             }
             no
         };
@@ -1543,7 +1587,7 @@ mod testler {
             eylem,
             bildir: Arc::new(move |s| kilit(&v2).push(s.to_string())),
         };
-        kilit(&is.liste).push(Kayit { no: 1, tanim: String::new(), eylem, asama: Asama::Izliyor, iptal: is.iptal.clone() });
+        kilit(&is.liste).push(Kayit { no: 1, tanim: String::new(), eylem, asama: Asama::Izliyor, engelli: false, iptal: is.iptal.clone() });
         is.calis(izle);
         let d = kilit(&o.d);
         let v = kilit(&v).clone();
@@ -1901,6 +1945,90 @@ mod testler {
         bekle_ki(|| Arc::strong_count(&o) == 2);
         assert!(kilit(&o.d).eylemler.is_empty(), "kardes belirsiz bittiyse kapatilmamali");
         assert!(kilit(&v).iter().any(|s| s.contains("tamamlanamadı") && s.contains("kapatmadım")), "{:?}", *kilit(&v));
+    }
+
+    #[test]
+    fn once_coken_kardes_izleyen_kapatmayi_da_engeller() {
+        let (b, o, bildir, v) = canli_bekle(|d| {
+            d.surec_ekle(10, 1, "opera.exe", 0.1);
+            d.surec_ekle(20, 1, "blender.exe", 0.1);
+        });
+        b.komut_isle("opera kapanınca kapat", bildir.clone());
+        b.komut_isle("blender kapanınca kapat", bildir);
+        kilit(&o.d).surec_bitir(20, 0xC000_0005);
+        bekle_ki(|| kilit(&v).iter().any(|s| s.contains("0xC0000005")));
+        kilit(&o.d).surec_bitir(10, 0);
+        bekle_ki(|| Arc::strong_count(&o) == 2);
+        assert!(kilit(&o.d).eylemler.is_empty(), "{:?}", *kilit(&v));
+    }
+
+    #[test]
+    fn geri_sayarken_kurulan_bekleme_beklenir() {
+        let (b, o, bildir, v) = canli_bekle(|d| {
+            d.surec_ekle(10, 1, "opera.exe", 0.1);
+            d.surec_ekle(20, 1, "blender.exe", 0.1);
+        });
+        b.komut_isle("opera kapanınca kapat", bildir.clone());
+        kilit(&o.d).surec_bitir(10, 0);
+        bekle_ki(|| kilit(&v).iter().any(|s| s.contains("60 saniye")));
+        b.komut_isle("blender kapanınca haber ver", bildir);
+        bekle_ki(|| kilit(&v).iter().any(|s| s.contains("Öteki beklemeler")));
+        assert!(kilit(&o.d).eylemler.is_empty());
+        kilit(&o.d).surec_bitir(20, 0);
+        bekle_ki(|| Arc::strong_count(&o) == 2);
+        assert_eq!(kilit(&o.d).eylemler, [Eylem::Kapat]);
+    }
+
+    #[test]
+    fn iki_indirmeden_biri_iptalse_kapatilmaz() {
+        for (a, b) in [("x1.zip.part", "y2.zip.part"), ("a.zip.crdownload", "Unconfirmed 999.crdownload")] {
+            let (v, e, _) = oynat("indirme bitince kapat", |_| {}, move |d| match d.t {
+                5 => {
+                    d.yaz(a, 10);
+                    d.yaz(b, 10);
+                }
+                20 => {
+                    d.dosya.remove(a);
+                    d.yaz("a.zip", 50);
+                }
+                30 => drop(d.dosya.remove(b)),
+                _ => {}
+            });
+            assert!(v.len() == 1 && v[0].contains("iptal edilmiş"), "{a} {v:?}");
+            assert!(e.is_empty());
+        }
+        // Ikisi de biterse sorun yok; uzantisiz dosya da eslesir.
+        let (_, e, _) = oynat("indirme bitince kapat", |_| {}, |d| match d.t {
+            5 => ["x1.zip.part", "y2.zip.part", "z3.part"].iter().for_each(|a| d.yaz(a, 10)),
+            20 => {
+                d.dosya.clear();
+                ["a.zip", "b.zip", "Makefile"].iter().for_each(|a| d.yaz(a, 50));
+            }
+            _ => {}
+        });
+        assert_eq!(e, [Eylem::Kapat]);
+    }
+
+    /// Uykudan uyaninca gecen sure "dosya degismiyor" sayilmaz.
+    #[test]
+    fn uyku_dosyayi_hazir_saydirmaz() {
+        let o = Sahte { d: Mutex::default(), senaryo: Mutex::new(Box::new(|_| {})), gercek_uyku: false };
+        let mut x = Dosya::yeni(&o, "a.mp4".into());
+        kilit(&o.d).yaz("a.mp4", 5);
+        assert_eq!(x.yokla(&o), Hal::Suruyor);
+        kilit(&o.d).t += 600;
+        assert_eq!(x.yokla(&o), Hal::Suruyor);
+        for _ in 0..5 {
+            kilit(&o.d).t += 2;
+            x.yokla(&o);
+        }
+        assert!(matches!(x.yokla(&o), Hal::Tamam(_)));
+    }
+
+    #[test]
+    fn net_cumlede_dusus_ve_olusum() {
+        assert!(net_mi("işlemci düşünce uyut"));
+        assert!(!net_mi("bunu düşününce üzülüyorum") && !net_mi("ahmet gelince haber ver"));
     }
 
     #[test]

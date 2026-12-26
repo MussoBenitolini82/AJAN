@@ -131,39 +131,58 @@ mod win {
         Ok(Some(gizli))
     }
 
-    pub(super) fn sor_ve_yaz(kimlik: &str, baslik: &str, aciklama: &str) -> Result<Option<Gizli>, String> {
-        let baslik_w = genis(baslik);
-        let aciklama_w = genis(aciklama);
-        let kullanici_w = genis("Ajan");
-        let bos_w = [0u16];
-
-        // Varsayilan kullanici adini doldurmak icin istege bagli giris tamponu.
-        let mut in_buf = Vec::<u8>::new();
-        let mut in_len = 0u32;
+    /// Olmazsa bos.
+    pub(super) fn paketle(kullanici: &str, parola: &str) -> Vec<u8> {
+        let (kullanici, mut parola) = (genis(kullanici), genis(parola));
+        let (mut b, mut n) = (Vec::<u8>::new(), 0u32);
+        let (k, p) = (PCWSTR(kullanici.as_ptr()), PCWSTR(parola.as_ptr()));
         unsafe {
-            let _ = CredPackAuthenticationBufferW(
-                CRED_PACK_GENERIC_CREDENTIALS,
-                PCWSTR(kullanici_w.as_ptr()),
-                PCWSTR(bos_w.as_ptr()),
-                None,
-                &mut in_len,
-            );
-            if in_len > 0 && in_len < 65_536 {
-                in_buf.resize(in_len as usize, 0);
-                if CredPackAuthenticationBufferW(
-                    CRED_PACK_GENERIC_CREDENTIALS,
-                    PCWSTR(kullanici_w.as_ptr()),
-                    PCWSTR(bos_w.as_ptr()),
-                    Some(in_buf.as_mut_ptr()),
-                    &mut in_len,
-                )
-                .is_err()
-                {
-                    in_buf.clear();
-                    in_len = 0;
+            let _ = CredPackAuthenticationBufferW(CRED_PACK_GENERIC_CREDENTIALS, k, p, None, &mut n);
+            if n > 0 && n < 65_536 {
+                b.resize(n as usize, 0);
+                if CredPackAuthenticationBufferW(CRED_PACK_GENERIC_CREDENTIALS, k, p, Some(b.as_mut_ptr()), &mut n).is_err() {
+                    b.clear();
                 }
             }
         }
+        sifirla_u16(&mut parola);
+        b
+    }
+
+    /// Paketteki parolayi verir; paketi sifirlar.
+    pub(super) fn coz(paket: &mut [u8]) -> Result<Gizli, String> {
+        // CREDUI sinirlari: kullanici adi 513, parola 256 karakter ve son sifir.
+        let (mut user, mut domain, mut pass) = (vec![0u16; 514], vec![0u16; 514], vec![0u16; 258]);
+        let (mut user_len, mut domain_len, mut pass_len) = (user.len() as u32, domain.len() as u32, pass.len() as u32);
+        let r = unsafe {
+            CredUnPackAuthenticationBufferW(
+                CRED_PACK_GENERIC_CREDENTIALS,
+                paket.as_ptr().cast(),
+                paket.len() as u32,
+                PWSTR(user.as_mut_ptr()),
+                &mut user_len,
+                PWSTR(domain.as_mut_ptr()),
+                Some(&mut domain_len),
+                PWSTR(pass.as_mut_ptr()),
+                &mut pass_len,
+            )
+        };
+        unsafe { sifirla_u8(paket) };
+        sifirla_u16(&mut user);
+        sifirla_u16(&mut domain);
+        if r.is_err() {
+            sifirla_u16(&mut pass);
+            return Err("Girilen parola çözülemedi.".into());
+        }
+        Ok(Gizli::yeni(pass))
+    }
+
+    pub(super) fn sor_ve_yaz(kimlik: &str, baslik: &str, aciklama: &str) -> Result<Option<Gizli>, String> {
+        let baslik_w = genis(baslik);
+        let aciklama_w = genis(aciklama);
+        // Varsayilan kullanici adini doldurmak icin istege bagli giris tamponu.
+        let mut in_buf = paketle("Ajan", "");
+        let in_len = in_buf.len() as u32;
 
         let info = CREDUI_INFOW {
             cbSize: size_of::<CREDUI_INFOW>() as u32,
@@ -201,39 +220,12 @@ mod win {
             return Ok(None);
         }
 
-        let mut user = vec![0u16; 256];
-        let mut user_len = user.len() as u32;
-        let mut domain = vec![0u16; 256];
-        let mut domain_len = domain.len() as u32;
-        let mut pass = vec![0u16; 258];
-        let mut pass_len = pass.len() as u32;
-
-        let unpack = unsafe {
-            CredUnPackAuthenticationBufferW(
-                CRED_PACK_GENERIC_CREDENTIALS,
-                out_buf,
-                out_len,
-                PWSTR(user.as_mut_ptr()),
-                &mut user_len,
-                PWSTR(domain.as_mut_ptr()),
-                Some(&mut domain_len),
-                PWSTR(pass.as_mut_ptr()),
-                &mut pass_len,
-            )
-        };
-        // Cikti tamponunu hemen sifirla ve serbest birak.
-        unsafe {
-            sifirla_u8(std::slice::from_raw_parts_mut(out_buf.cast::<u8>(), out_len as usize));
+        // Cikti tamponu sifirlanir ve serbest birakilir.
+        let gizli = unsafe {
+            let r = coz(std::slice::from_raw_parts_mut(out_buf.cast::<u8>(), out_len as usize));
             CoTaskMemFree(Some(out_buf));
-        }
-        sifirla_u16(&mut user);
-        sifirla_u16(&mut domain);
-
-        if unpack.is_err() {
-            sifirla_u16(&mut pass);
-            return Err("Girilen parola çözülemedi.".into());
-        }
-        let gizli = Gizli::yeni(pass);
+            r?
+        };
         if gizli.0.is_empty() {
             return Ok(None);
         }
@@ -279,6 +271,16 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pencere acmadan: Windows'un paketledigi parola geri cozulur.
+    #[cfg(windows)]
+    #[test]
+    fn paketlenen_parola_cozulur() {
+        for p in ["TrŞifre123!".to_string(), "x".repeat(256)] {
+            let mut b = win::paketle("Ajan", &p);
+            assert!(win::coz(&mut b).unwrap().ile_str(|s| s == p));
+        }
+    }
 
     #[test]
     fn gizli_utf16_donusur_ve_sifirlanir() {

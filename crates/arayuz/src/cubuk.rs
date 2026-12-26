@@ -541,6 +541,7 @@ impl Bar {
         obj.entry("onaysiz_calis").or_insert_with(|| serde_json::json!(false));
         obj.entry("gorunum").or_insert_with(|| serde_json::json!("ada"));
         obj.entry("ada_hap").or_insert_with(|| serde_json::json!(false));
+        obj.entry("cam_kenar").or_insert_with(|| serde_json::json!(true));
         let val = serde_json::Value::Object(obj);
         let _ = web.view.evaluate_script(&format!("window.ajanSettings && window.ajanSettings({val});"));
     }
@@ -552,6 +553,9 @@ impl Bar {
                 self.push_web_say("Ayarlar kaydedildi (sonraki komutta geçerli).", true);
                 if let (Some(g), Some(h)) = (patch.get("gorunum").and_then(|g| g.as_str()), patch.get("ada_hap").and_then(|h| h.as_bool())) {
                     app.gorunum(g, h);
+                }
+                if let Some(k) = patch.get("cam_kenar").and_then(|k| k.as_bool()) {
+                    app.cam_kenar(k);
                 }
             }
             Err(e) => self.push_web_say(&format!("Ayarlar kaydedilmedi: {e}."), true),

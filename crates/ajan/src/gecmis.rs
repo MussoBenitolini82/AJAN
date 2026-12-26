@@ -127,9 +127,14 @@ fn gizli_metin(a: &Action) -> bool {
 }
 
 pub(crate) fn gizli_mi(s: &str) -> bool {
-    let kucuk = s.to_lowercase();
-    ["şifre", "sifre", "parola", "password", "api_key", "apikey", "sk-ant-", "aiza"].iter().any(|k| kucuk.contains(k))
-        || s.split_whitespace().any(crate::panolar::sifre_benzeri_mi)
+    let kucuk = guvenlik::fold(s);
+    let anahtar = |k: &str| {
+        let k = k.trim_matches(|c: char| "\"'`“”‘’()[]{},;.".contains(c));
+        // "token:sk-..." ve "sifre=..."; adresler bolunmez.
+        crate::panolar::sifre_benzeri_mi(k) || !k.contains("://") && k.split([':', '=']).skip(1).any(crate::panolar::sifre_benzeri_mi)
+    };
+    ["sifre", "parola", "password", "api_key", "apikey", "sk-ant-", "aiza"].iter().any(|k| kucuk.contains(k))
+        || s.split_whitespace().any(anahtar)
 }
 
 fn temizle(s: &str, sinir: usize) -> String {
@@ -147,6 +152,14 @@ fn temizle(s: &str, sinir: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gizli_sozler_yakalanir() {
+        for m in ["ŞİFREM 12345 yaz", "SİFRE 12345", "\"ghp_1234567890abcdef\" yaz", "token:sk-abc123456DEF789 yaz"] {
+            assert!(gizli_mi(m), "{m}");
+        }
+        assert!(!gizli_mi("https://www.youtube.com/watch?v=dQw4w9WgXcQ aç") && !gizli_mi("saat 10:30 toplantı"));
+    }
 
     #[test]
     fn kaydet_listele_ve_gizle() {

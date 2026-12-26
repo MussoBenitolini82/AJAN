@@ -355,7 +355,6 @@ pub(crate) struct Dib {
     pub dc: HDC,
     pub bitmap: HBITMAP,
     old: HGDIOBJ,
-    #[cfg_attr(not(test), allow(dead_code))]
     bits: *mut u8,
     pub w: i32,
     pub h: i32,
@@ -393,6 +392,12 @@ impl Dib {
                     Err(os_err("CreateDIBSection", e))
                 }
             }
+        }
+    }
+    pub(crate) fn pixels_mut(&mut self) -> &mut [u8] {
+        unsafe {
+            let _ = GdiFlush();
+            std::slice::from_raw_parts_mut(self.bits, (self.w * self.h * 4) as usize)
         }
     }
     #[cfg(test)]
@@ -446,6 +451,10 @@ impl Layer {
     }
     pub(crate) fn set(&mut self, image: Dib) {
         self.image = Some(image);
+    }
+    /// Gosterilen goruntunun pikselleri; degisiklik sonraki `show` ile ekrana gider.
+    pub(crate) fn piksel(&mut self) -> Option<&mut [u8]> {
+        self.image.as_mut().map(Dib::pixels_mut)
     }
     /// `below`: onay karti aciksa onun hemen altinda kalir; kartin ustu asla cizilmez.
     pub(crate) fn show(&mut self, x: i32, y: i32, alpha: f32, below: Option<HWND>) {

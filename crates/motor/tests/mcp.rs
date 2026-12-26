@@ -524,3 +524,146 @@ mod git_deposu {
         d.elle_calisiyor(&["status"]);
     }
 }
+
+// ---- kullanici araya girince ----
+
+/// Her gonderimde degil, yalniz ilkinde: kullanici dokunur ve `ms` sonra elini ceker.
+fn dokun(k: &Kit, ms: u64, sirada: impl Fn(&StopToken) + Send + 'static) {
+    let s = k.stop.clone();
+    let mut ilk = true;
+    k.fake.with(|w| {
+        w.on_send = Some(Box::new(move |_| {
+            if std::mem::take(&mut ilk) {
+                s.pause();
+                sirada(&s);
+                let s = s.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(ms));
+                    s.clear_pause();
+                });
+            }
+        }))
+    });
+}
+fn arac(k: &Kit, ad: &str, a: Value) -> (String, bool) {
+    let r = motor::mcp::call_direct(&k.engine, ad, a.as_object().unwrap().clone(), &Default::default());
+    (r["content"][0]["text"].as_str().unwrap().to_string(), r["isError"] == true)
+}
+fn ikili(k: &Kit) -> Value {
+    json!({"ekran_id": k.look().id, "adimlar": [{"tur":"tikla","no":1}, {"tur":"tus","tuslar":"tab"}]})
+}
+
+#[test]
+fn kisa_dokunustan_sonra_yeni_ekranla_surer() {
+    let k = kit(Mode::Drive);
+    let a = ikili(&k);
+    dokun(&k, 150, |_| ());
+    let t = Instant::now();
+    let (m, hata) = arac(&k, "adimlar", a);
+    assert!(hata && t.elapsed() >= Duration::from_millis(150), "el cekilene dek beklenir");
+    assert!(m.contains("1. tikla: tamam") && m.contains("2. tus: HATA") && m.contains("elini çekti") && m.contains("ekran_id"), "{m}");
+    assert!(!m.contains("Yeni ekran alınamadı"), "{m}");
+    assert_eq!(k.fake.sent().len(), 1, "yarim kalan adim kendiliginden gitmez");
+    // Verilen yeni ekranla is surer.
+    let id = k.engine.status().latest_id.unwrap();
+    let (m, hata) = arac(&k, "tus", json!({"ekran_id": id, "tuslar": "tab"}));
+    assert!(!hata, "{m}");
+}
+
+#[test]
+fn son_adimdan_sonra_dokunulunca_hata_sayilmaz() {
+    let k = kit(Mode::Drive);
+    let id = k.look().id;
+    dokun(&k, 100, |_| ());
+    let (m, hata) = arac(&k, "tikla", json!({"ekran_id": id, "no": 1}));
+    assert!(!hata && m.contains("1. tikla: tamam") && m.contains("ekran_id"), "{m}");
+}
+
+#[test]
+fn duraklamisken_gelen_adim_eski_ekrana_yapilmaz() {
+    let k = kit(Mode::Drive);
+    let id = k.look().id;
+    k.stop.pause();
+    let s = k.stop.clone();
+    let i = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        s.clear_pause();
+    });
+    let (m, hata) = arac(&k, "yaz", json!({"ekran_id": id, "metin": "gizli"}));
+    i.join().unwrap();
+    assert!(hata && m.contains("Hiçbir adım yapılmadı") && m.contains("ekran_id"), "{m}");
+    assert!(k.fake.sent().is_empty(), "kullanicinin yazdigi yere yazilmaz");
+}
+
+#[test]
+fn iki_esc_ve_esc_beklemeyi_hemen_bitirir() {
+    let k = kit(Mode::Drive);
+    let a = ikili(&k);
+    dokun(&k, 3000, |s| s.stop());
+    let t = Instant::now();
+    let (m, hata) = arac(&k, "adimlar", a);
+    assert!(hata && !m.contains("elini çekti") && t.elapsed() < Duration::from_millis(1000), "{m}");
+    assert_eq!((k.stop.state(), k.fake.sent().len()), (GuardState::Stopped, 1));
+    let k = kit(Mode::Drive);
+    let a = ikili(&k);
+    dokun(&k, 3000, |s| s.esc_basildi());
+    let t = Instant::now();
+    let (m, hata) = arac(&k, "adimlar", a);
+    assert!(hata && !m.contains("elini çekti") && t.elapsed() < Duration::from_millis(1000), "{m}");
+    assert_eq!((k.stop.state(), k.fake.sent().len()), (GuardState::Paused, 1));
+}
+
+#[test]
+fn beklerken_durdurma_ve_uzun_kullanim() {
+    let k = kit(Mode::Drive);
+    let a = ikili(&k);
+    dokun(&k, 60_000, |s| {
+        let s = s.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            s.stop();
+        });
+    });
+    let t = Instant::now();
+    assert!(arac(&k, "adimlar", a).1 && t.elapsed() < Duration::from_millis(1500));
+    // Sure siniri (testte 1 sn): el cekilmezse hata doner ve duraklama surer.
+    let k = kit_cfg(motor::Config { confirm_timeout: Duration::from_secs(1), ..config(Mode::Drive) });
+    let a = ikili(&k);
+    dokun(&k, 60_000, |_| ());
+    let t = Instant::now();
+    let (m, hata) = arac(&k, "adimlar", a);
+    assert!(hata && !m.contains("elini çekti") && t.elapsed() < Duration::from_millis(3000), "{m}");
+    assert_eq!(k.stop.state(), GuardState::Paused);
+}
+
+#[test]
+fn beklerken_kip_degisimi_kilitlenmez() {
+    let k = kit(Mode::Drive);
+    let a = ikili(&k);
+    let e = k.engine.clone();
+    dokun(&k, 60_000, move |_| {
+        let e = e.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            e.set_mode(Mode::DryRun);
+        });
+    });
+    let t = Instant::now();
+    let (m, hata) = arac(&k, "adimlar", a);
+    assert!(hata && t.elapsed() < Duration::from_millis(2000), "{m}");
+    assert_eq!(k.fake.sent().len(), 1);
+}
+
+#[test]
+fn tus_adedi_her_basisi_ayri_adim_yapar() {
+    let k = kit(Mode::Drive);
+    let (m, hata) = arac(&k, "tus", json!({"ekran_id": k.look().id, "tuslar": "tab", "adet": 5}));
+    assert!(!hata, "{m}");
+    assert_eq!(k.fake.sent(), ["tus tab"; 5]);
+    let id = k.look().id;
+    let toplu = |a: u32, b: u32| json!({"ekran_id": id, "adimlar": [{"tur":"tus","tuslar":"left","adet":a}, {"tur":"tus","tuslar":"space","adet":b}]});
+    for a in [toplu(15, 6), toplu(0, 1), toplu(1, 255)] {
+        assert!(arac(&k, "adimlar", a.clone()).1, "{a}");
+    }
+    assert_eq!(k.fake.sent().len(), 5, "sinir asilirsa hicbiri gitmez");
+}

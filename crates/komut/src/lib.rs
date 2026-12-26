@@ -1770,6 +1770,12 @@ fn parse_open(cleaned: &str, tokens: &[Token]) -> Option<Parsed> {
     };
 
     let target = raw_target.trim();
+    // "ders programını aç": cizelge, uygulama degil.
+    if n >= 3 && tokens[n - 2].norm == "programini"
+        && matches!(tokens[n - 3].norm.as_str(), "ders" | "sinav" | "calisma" | "haftalik" | "gunluk" | "tv" | "televizyon" | "yayin" | "diyet" | "antrenman")
+    {
+        return None;
+    }
     if target.is_empty() {
         return None;
     }
@@ -1865,10 +1871,29 @@ fn plain_app_name(name: &str, turkish: bool) -> Option<String> {
     ];
     const AS_LAST: &[&str] = &[
         "sekme", "pencere", "dosya", "klasor", "belge", "sayfa", "link", "baglanti", "ses", "isik", "video",
-        "muzik", "sarki", "film", "ekran", "mod", "bluetooth", "mikrofon", "resim", "file", "files", "folder",
+        "muzik", "sarki", "film", "oyun", "delik", "ekran", "mod", "bluetooth", "mikrofon", "resim", "file", "files", "folder",
         "window", "tab", "page", "menu", "document", "email", "message", "door", "image", "picture", "everything",
     ];
+    // "sesi biraz aç", "yarın sabah chrome'u aç": nesne, olcu ya da zaman; yalniz baslarina ad olabilirler.
+    const IN_PHRASE: &[&str] = &[
+        "sesi", "muzigi", "sarkiyi", "videoyu", "ekrani", "isigi", "parlakligi", "dosyayi", "sayfayi", "biraz", "daha", "kadar", "iyice",
+        "tamamen", "yarin", "bugun", "aksam", "aksama", "sabah", "gece", "oglen", "ogle", "haftaya", "her", "artik", "acilen", "degil", "yerine", "evet", "hayir", "tamam", "peki", "olur", "otuzda", "bucukta", "kirkta", "ellide", "yirmide",
+    ];
     let last = words.last()?;
+    // "youtube tarkan aç" bir aramadir.
+    if turkish && matches!(words[..], ["youtube" | "yutub" | "spotify", ikinci, ..] if !matches!(ikinci, "music" | "muzik" | "kids" | "tv" | "studio")) {
+        return None;
+    }
+    if turkish && (words[0] == "de" || words[0] == "da") {
+        // "bir de youtube'u aç"
+        return None;
+    }
+    if turkish && matches!(joined.as_str(), "evet" | "hayir" | "tamam" | "peki" | "olur") {
+        return None;
+    }
+    if turkish && words.len() > 1 && words.iter().any(|w| IN_PHRASE.contains(w)) {
+        return None;
+    }
     if words.iter().any(|w| ANYWHERE.contains(w)) || AS_LAST.contains(last) {
         return None;
     }
@@ -2984,6 +3009,19 @@ mod tests {
     fn numara_sanilan_sozcukler() {
         for s in ["ona tıkla", "tıkla ona", "click on", "right click on", "double click on", "on iki'ye tıkla"] {
             assert_eq!(bir(s), Parsed::NotInstant, "{s}");
+        }
+    }
+
+    #[test]
+    fn olcu_zaman_ve_nesne_uygulama_adi_degildir() {
+        for s in [
+            "sesi biraz aç", "sesi sonuna kadar aç", "sesi biraz daha aç", "yarın sabah chrome'u aç", "akşam youtube'u aç", "chrome değil opera aç", "chrome yerine opera aç",
+            "evet aç", "tamam aç", "ders programını aç", "ortasına 8 mm delik aç", "youtube tarkan aç", "oyun aç", "on sekiz otuzda chrome'u aç", "acilen youtube'u aç",
+        ] {
+            assert_eq!(bir(s), Parsed::NotInstant, "{s}");
+        }
+        for (s, ad) in [("sabah aç", "sabah"), ("youtube music aç", "youtube music"), ("opera programını aç", "opera"), ("minecraft aç", "minecraft"), ("tetris'i aç", "tetris")] {
+            assert_eq!(bir(s), uygulama(ad), "{s}");
         }
     }
 

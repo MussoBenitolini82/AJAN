@@ -134,7 +134,8 @@ pub fn esle(aranan: &str, adlar: &[String]) -> Eslesme {
         return Eslesme::Tek(i);
     }
     let kelimeler: Vec<&str> = aranan.split(' ').filter(|k| !k.is_empty()).collect();
-    if kelimeler.is_empty() {
+    // Tek harf ("d'yi aç") yalniz tam adla eslesir; yoksa d ile baslayan tek program acilirdi.
+    if kelimeler.is_empty() || aranan.chars().count() < 2 {
         return Eslesme::Yok;
     }
     let mut v: Vec<usize> = Vec::new();
@@ -283,6 +284,10 @@ mod tests {
         assert_eq!(esle("visual studio", &v), Eslesme::Cok(vec![v[0].clone(), v[1].clone()]));
         assert_eq!(esle("yok", &v), Eslesme::Yok);
         assert_eq!(esle("", &v), Eslesme::Yok);
+        for tek in ["s", "m", "f", "2"] {
+            assert_eq!(esle(tek, &v), Eslesme::Yok, "{tek}");
+        }
+        assert_eq!(esle("x", &["X".to_string(), "Xbox".into()]), Eslesme::Tek(0));
     }
 
     #[test]

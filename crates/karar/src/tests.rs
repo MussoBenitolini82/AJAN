@@ -104,3 +104,67 @@ fn kisa_taninmayan_is_once_hizli_modele() {
         assert!(matches!(karar_ver(m), Karar::Model { seviye: Seviye::Zor, .. }), "{m}: {:?}", karar_ver(m));
     }
 }
+
+fn sabit(m: &str) -> Option<&'static str> {
+    match karar_ver(m) {
+        Karar::Sor(c) if !c.ends_with('?') => Some(c),
+        _ => None,
+    }
+}
+
+#[test]
+fn anlamsiz_soz_ve_selam_modele_gitmez() {
+    for m in ["Ne?", "ne", "NE", "Ne ne?", "Efendim?", "Hı?", "Ha?", "Hmm...", "hmmmm", "Eee?", "Ajan", "hey ajan", "alo?", "Altyazı M.K.", "İzlediğiniz için teşekkürler.", "aaaaaa"] {
+        assert_eq!(sabit(m), Some("Buradayım. Ne yapacağımı söyle, yapayım."), "{m}");
+    }
+    for m in ["Merhaba", "selam ajan", "Günaydın!", "Teşekkür ederim.", "sağ ol", "Teşekkürler Ajan", "iyi geceler"] {
+        assert!(sabit(m).is_some(), "{m}");
+    }
+    // Anlamli kisa soru ve selam iceren is modele gider.
+    for m in ["Neden?", "Ne zaman?", "Nasıl?", "ne yapıyorsun", "bu ne", "ne dedin", "anlamadım", "sen kimsin", "neler yapabilirsin", "Ahmet'e merhaba yaz", "merhaba ne demek", "teşekkür maili yaz"] {
+        assert!(matches!(karar_ver(m), Karar::Model { .. }), "{m}");
+    }
+}
+
+#[test]
+fn olumsuz_istek_yapilmaz() {
+    for m in [
+        "chrome'u kapatma", "Chrome’u açma!", "sakın kapatma", "müziği sakın durdurma lütfen", "bu mesajı gönderme", "WhatsApp'tan Ahmet'e selam yazma",
+        "hiçbir şeye dokunma", "dosyayı silmeyin", "youtube'u açmak istemiyorum", "yapma", "enter'a basma",
+    ] {
+        assert_eq!(sabit(m), Some("Tamam, yapmıyorum."), "{m}");
+    }
+    // Ikinci bir is, ad olan "-ma" ya da baska zamanin isi: hazir cevap yanlis olurdu.
+    for m in [
+        "chrome'u kapat ama spotify'ı kapatma", "chrome'u açma opera'yı aç", "google'da arama", "dondurma", "Ahmet'e \"kapatma\" yaz", "her gün 9'da haberleri açma",
+        "indirme bitince bilgisayarı kapatma", "10 dakika sonra sesi kapatma", "arama kutusuna tıkla", "kapatma tuşuna bas", "kaydırma çubuğunu göster",
+    ] {
+        assert_ne!(sabit(m), Some("Tamam, yapmıyorum."), "{m}");
+    }
+}
+
+#[test]
+fn taninan_fiil_soru_dogurmaz() {
+    for m in [
+        "tetrisi oyna", "tetris oynayalım", "satranç oynar mısın", "bilgisayarı uyut", "parlaklığı artır", "sayfayı yazdır", "chrome'dan çık", "chrome'u kapatabilir misin",
+        "chrome'u kapatabilirmisin", "whatsapp açılsın", "tamam'a bas", "videoyu beğen",
+    ] {
+        assert_eq!(s(m), "kolay", "{m}");
+    }
+    for m in ["önbelleği temizle", "Chrome açık mı", "sesi açtın mı", "ahmete 500 lira gönder", "kart numaramı gir", "100 dolar gönder", "hata varsa söyle"] {
+        assert_eq!(s(m), "zor", "{m}");
+    }
+    for m in ["oyna", "devam et", "devam", "chrome", "tamam aç"] {
+        assert_eq!(s(m), "sor", "{m}");
+    }
+}
+
+#[test]
+fn bos_soz_yalniz_anlamsiz_sestir() {
+    for m in ["Ne?", "Hı?", "efendim", "Altyazı M.K."] {
+        assert!(bos_soz(m), "{m}");
+    }
+    for m in ["", "evet", "ikincisi", "Neden?", "Merhaba", "kapatma", "Ahmet'e", "o"] {
+        assert!(!bos_soz(m), "{m}");
+    }
+}

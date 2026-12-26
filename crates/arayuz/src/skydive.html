@@ -732,6 +732,10 @@
           <input id="sIslandPill" type="checkbox" />
         </div>
         <div class="srow">
+          <label for="sGlassEdge">Cam kenar (ekrana bakarken)</label>
+          <input id="sGlassEdge" type="checkbox" />
+        </div>
+        <div class="srow">
           <label for="sScreenHear">Ekrana göre dinleme (düğme adlarını düzelt)</label>
           <input id="sScreenHear" type="checkbox" />
         </div>
@@ -744,7 +748,7 @@
           <input id="sOllama" type="text" placeholder="qwen3:4b" />
         </div>
         <div class="srow">
-          <label for="sAutoApprove">Sıradan işlemlerde onay sorma (ödeme, banka, silme, kurulum ve terminal yine sorulur)</label>
+          <label for="sAutoApprove">Onaysız çalış (ödeme, banka, silme, kurulum, yayınlama ve riskli terminal komutları yine sorulur)</label>
           <input id="sAutoApprove" type="checkbox" />
         </div>
         <div class="sactions">
@@ -944,7 +948,9 @@ const SLASH_CMDS = [
   { cmd: "/sesnot", desc: "Sesli not kaydet → özetle → not dosyasına ekle" },
   { cmd: "/goster", desc: "Göster (Rehber) modu — ekranda işaretle" },
   { cmd: "/yap", desc: "Yap (Sürüş) modu — doğrudan uygula" },
-  { cmd: "/sohbet", desc: "Eller serbest sürekli dinleme" },
+  { cmd: "/sohbet", desc: "Canlı konuşma: sürekli dinler, sesli cevap verir" },
+  { cmd: "/seslicevap", desc: "Canlı konuşmada sesli cevap (aç | kapat)" },
+  { cmd: "/izle", desc: "Ekranı izle: hata | <koşul> | bırak" },
   { cmd: "/gecmis", desc: "Son görevler ve tek tıkla tekrarla" },
   { cmd: "/pano", desc: "Panodaki metni özetle" },
   { cmd: "/ayarlar", desc: "Model, hız ve uyandırma ayarları" },
@@ -1306,6 +1312,7 @@ $("btnSettingsSave").addEventListener("click", () => {
       ekrana_gore: $("sScreenHear").checked,
       gorunum: $("sLook").value,
       ada_hap: $("sIslandPill").checked,
+      cam_kenar: $("sGlassEdge").checked,
       uyandirma: wake ? wake : null,
       ollama_model: ollama,
       onaysiz_calis: $("sAutoApprove").checked,
@@ -1537,6 +1544,7 @@ window.ajanSettings = function(a) {
   $("sScreenHear").checked = !!a.ekrana_gore;
   $("sLook").value = ["cam", "cubuk"].includes(a.gorunum) ? a.gorunum : "ada";
   $("sIslandPill").checked = !!a.ada_hap;
+  $("sGlassEdge").checked = a.cam_kenar !== false;
   $("sWake").value = a.uyandirma || "";
   $("sOllama").value = a.ollama_model || "qwen3:4b";
   $("sAutoApprove").checked = !!a.onaysiz_calis;

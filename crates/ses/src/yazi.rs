@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(windows)]
 use windows::core::{s, HSTRING};
 #[cfg(windows)]
@@ -100,6 +100,13 @@ pub struct Yazici {
 }
 // whisper baglami ayni anda tek is parcacigindan kullanilir; &mut self bunu saglar.
 unsafe impl Send for Yazici {}
+
+static ACIK: AtomicUsize = AtomicUsize::new(0);
+
+/// Bu surecte su an yuklu model sayisi.
+pub fn yuklu_sayisi() -> usize {
+    ACIK.load(Ordering::SeqCst)
+}
 
 /// DLL programin yaninda, model `modeller` klasorunde (ya da AJAN_WHISPER_MODEL).
 pub fn bul() -> Option<(PathBuf, PathBuf)> {
@@ -196,6 +203,7 @@ impl Yazici {
             return Err("ses modeli açılamadı".into());
         }
         let is = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)) as c_int;
+        ACIK.fetch_add(1, Ordering::SeqCst);
         Ok(Yazici { model: model.to_path_buf(), dll: h, ctx, yaziya, ipucu, iptalli, ders, olculu, birak, is })
     }
 
@@ -238,6 +246,7 @@ impl Yazici {
             return Err("ses modeli acilamadi".into());
         }
         let is = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)) as c_int;
+        ACIK.fetch_add(1, Ordering::SeqCst);
         Ok(Yazici { model: model.to_path_buf(), dll: h, ctx, yaziya, ipucu, iptalli, ders, olculu, birak, is })
     }
 
@@ -480,6 +489,7 @@ impl Drop for Yazici {
     fn drop(&mut self) {
         // Kutuphane bellekten atilmaz: OpenMP / Metal is parcaciklari kapanista hala onda calisir.
         unsafe { (self.birak)(self.ctx) };
+        ACIK.fetch_sub(1, Ordering::SeqCst);
         let _ = self.dll;
     }
 }

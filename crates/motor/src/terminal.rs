@@ -55,6 +55,53 @@ pub(crate) fn komut_sinifla(komut: &str, dizin: Option<&str>) -> KomutRisk {
     salt_okunur(t, dizin).map_or(KomutRisk::OnayGerekli, KomutRisk::SaltOkunur)
 }
 
+/// Onay isteyen komut "onaysiz calis" acikken sorulmadan gecebilir mi? Yalniz klasor acan, bilgi okuyan ya da
+/// bir belgeyi/uygulamayi acan duz komutlar; silen, kuran, ayar degistiren, betik calistiran her sey sorulur.
+fn olagan_komut(t: &str, dizin: Option<&str>) -> bool {
+    if t.contains(['\n', '\r']) || dizin.is_some_and(ag_yolu) {
+        return false;
+    }
+    let mut parcalar = t.split('|').map(str::trim);
+    let Some(bas) = parcalar.next() else { return false };
+    let kalan: Vec<&str> = parcalar.collect();
+    if !kalan.is_empty() {
+        // Depo ayari program baslatabilir; git sorgusu boruyla gecmez.
+        let git = bas.to_lowercase().starts_with("git");
+        return !git && salt_okunur(bas, dizin).is_some() && kalan.iter().all(|p| suzgec(p));
+    }
+    let guvenli = |c: char| c.is_alphanumeric() || " -_.:\\/,".contains(c);
+    if !t.chars().all(guvenli) {
+        return false;
+    }
+    let s: Vec<&str> = t.split_whitespace().collect();
+    let Some(ad) = s.first().map(|a| a.to_lowercase()) else { return false };
+    let arg = &s[1..];
+    // `..` ile gizli klasore cikilmasin; `hassas_hedef` yolu calisilan klasorle birlikte bakar.
+    let yol = |a: &str| okunur_yol(a) && !a.starts_with(['-', '/']) && !hassas_hedef(a, dizin);
+    match ad.as_str() {
+        "mkdir" | "md" => !arg.is_empty() && arg.iter().all(|a| yol(a)),
+        "get-date" | "ipconfig" | "systeminfo" | "tasklist" | "get-service" | "get-volume" | "get-psdrive" => arg.is_empty(),
+        "test-path" => arg.len() == 1 && yol(arg[0]),
+        "notepad" | "notepad.exe" | "explorer" | "explorer.exe" => {
+            // Gezgin'e verilen dosya calistirilir: yalniz uzantisiz yol (klasor) gecer.
+            let klasor = |a: &str| !a.rsplit(['\\', '/']).next().unwrap_or(a).contains('.');
+            arg.is_empty() || arg.len() == 1 && yol(arg[0]) && (ad.starts_with("notepad") || klasor(arg[0]))
+        }
+        _ => false,
+    }
+}
+
+/// Borunun sag tarafinda yalniz siralayan, secen, sayan komutlar; dosya yolu ve betik blogu gecmez.
+fn suzgec(p: &str) -> bool {
+    let mut s = p.split_whitespace();
+    let ad = s.next().unwrap_or("").to_lowercase();
+    matches!(
+        ad.as_str(),
+        "sort" | "sort-object" | "select" | "select-object" | "measure" | "measure-object" | "ft" | "format-table" | "fl"
+            | "format-list" | "group" | "group-object" | "out-string"
+    ) && s.all(|a| a.chars().all(|c| c.is_alphanumeric() || "-_,*".contains(c)))
+}
+
 /// Yalniz bilinen, tek ve duz bir sorgu onaysiz gecer. Emin olunmayan her sey onaya gider:
 /// PowerShell'de satir sonu, parantez, `$`, tirnak ve benzeri isaretler ikinci bir komut tasiyabilir.
 fn salt_okunur(t: &str, dizin: Option<&str>) -> Option<String> {
@@ -223,7 +270,8 @@ pub(crate) fn calistir(engine: &Engine, args: &Map<String, Value>, cancel: &Canc
             (komut.to_string(), true)
         }
     };
-    engine.confirm_shell("Terminal komutu çalıştırılsın mı?", &metin, onayli, cancel)?;
+    let siradan = matches!(komut_sinifla(komut, dizin), KomutRisk::OnayGerekli) && olagan_komut(komut, dizin);
+    engine.confirm_komut("Terminal komutu çalıştırılsın mı?", &metin, onayli, siradan, cancel)?;
     if let Some(d) = bastan_yok.or_else(klasor_yok) {
         return Err(Error::NotFound(format!("klasör yok: {}", escape(d, 200))));
     }
@@ -459,6 +507,30 @@ mod tests {
         ] {
             assert_eq!(komut_sinifla(k, None), KomutRisk::OnayGerekli, "{k:?}");
         }
+    }
+
+    #[test]
+    fn olagan_komut_ayrimi() {
+        for k in [
+            "mkdir yeni", "md D:\\Projeler\\deneme", "Get-Date", "ipconfig", "tasklist", "notepad notlar.txt",
+            "explorer D:\\Projeler", "Get-Process | Sort-Object CPU -Descending | Select-Object -First 5", "dir | measure", "Test-Path a.txt",
+        ] {
+            assert!(olagan_komut(k, None), "{k}");
+            assert_eq!(komut_sinifla(k, None), KomutRisk::OnayGerekli, "ayar kapalıyken yine sorulur: {k}");
+        }
+        for k in [
+            "del a.txt", "rm -r x", "Remove-Item x", "rd /s x", "Clear-RecycleBin", "Move-Item a b", "Copy-Item a b", "ren a b",
+            "winget install x", "npm install", "pip install x", "reg add HKCU\\x", "sc stop x", "taskkill /im a.exe",
+            "Stop-Process -Id 3", "Set-ExecutionPolicy Bypass", "net user a b", "python x.py", "git push", "git reset --hard",
+            "git log | sort", "cargo build", "curl a.com", "start x.exe", "explorer x.exe", "explorer a.lnk", "ipconfig /release",
+            "mkdir a; rm b", "mkdir a\nrm b", "mkdir $(rm b)", "mkdir a & rm b", "mkdir \\\\sunucu\\a", "dir | rm", "dir | % { rm }",
+            "dir | Remove-Item", "dir | sort | Remove-Item", "dir | select > a", "rm x | sort", "type .env | sort",
+            "notepad .env", "notepad C:\\Users\\a\\.ssh\\id_rsa", "dir | sort {rm x}", "", "|", "dir |",
+        ] {
+            assert!(!olagan_komut(k, None), "{k:?}");
+        }
+        assert!(!olagan_komut("mkdir a", Some("\\\\sunucu\\pay")));
+        assert!(!olagan_komut("notepad config", Some("C:\\Users\\a\\.ssh")));
     }
 
     #[test]

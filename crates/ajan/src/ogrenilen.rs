@@ -423,7 +423,7 @@ fn itiraz(metin: &str) -> bool {
 /// Parola ya da kart, kimlik, telefon numarasi olabilecek uzun rakam dizisi.
 fn gizli(s: &str) -> bool {
     const KOK: [&str; 7] = ["parola", "sifre", "password", "passwd", "cvv", "iban", "pin"];
-    if sozcukler(s).iter().any(|w| KOK.iter().any(|k| if *k == "pin" { w == k } else { w.starts_with(k) })) {
+    if sozcukler(s).iter().any(|w| KOK.iter().any(|k| if *k == "pin" { matches!(w.as_str(), "pin" | "pini" | "pinim" | "pinimi" | "pinimiz" | "pinin" | "pinkodu") } else { w.starts_with(k) })) {
         return true;
     }
     let (mut bitisik, mut toplam) = (0, 0);
@@ -433,7 +433,7 @@ fn gizli(s: &str) -> bool {
             toplam += 1;
         } else {
             bitisik = 0;
-            if !matches!(c, ' ' | '-' | '.' | '/') {
+            if !matches!(c, ' ' | '-' | '.' | '/' | '(' | ')' | '+') {
                 toplam = 0;
             }
         }

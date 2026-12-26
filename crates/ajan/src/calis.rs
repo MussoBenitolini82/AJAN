@@ -17,6 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type Sor<'a> = &'a dyn Fn(&str) -> Result<String, String>;
 
 const VARSAYILAN_ADET: usize = 10;
+/// Bu sayiya kadar yalin sayi soru adedi degil ders numarasidir ("matematik 1").
+const DERS_NO: usize = 3;
 const EN_COK_ADET: usize = 20;
 const OTURUM_SURESI_SN: u64 = 30 * 60;
 const EN_COK_KAYNAK: usize = 2_000_000;
@@ -703,9 +705,14 @@ fn arguman_coz(arg: &str) -> Result<(PathBuf, usize), String> {
         (arg.to_string(), String::new())
     } else {
         // Tirnaksiz bosluklu yol: sondaki sayi (ve "soru") adettir.
-        let govde = arg.strip_suffix("soru").map_or(arg, str::trim_end);
+        let (govde, acik) = match arg.rsplit_once(char::is_whitespace) {
+            Some((g, s)) if matches!(fold(s).as_str(), "soru" | "tane") => (g.trim_end(), true),
+            _ => (arg, arg.contains(['/', '\\', '.'])),
+        };
+        // "matematik 1", "fizik 101": yalin sayi dersin adindandir.
+        let ders_no = |n: &str| !acik && n.parse::<usize>().is_ok_and(|n| (1..=DERS_NO).contains(&n) || n > 100);
         match govde.rsplit_once(char::is_whitespace) {
-            Some((y, n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => (y.trim().to_string(), n.to_string()),
+            Some((y, n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() && !ders_no(n) => (y.trim().to_string(), n.to_string()),
             _ => (arg.to_string(), String::new()),
         }
     };
@@ -734,7 +741,8 @@ fn kaynak_oku(yol: &Path) -> Result<String, String> {
     let dolu = |m: &str| m.chars().filter(|c| c.is_alphanumeric()).count();
     let metin = if tur == DosyaTuru::Pdf {
         let (m, sayfa) = pdf::metin_cikar(&bayt, EN_COK_KAYNAK)?;
-        if dolu(&m) < 25 * sayfa {
+        // Yalniz ustbilgisi okunan taranmis belge de goruntuden okunur.
+        if dolu(&m) < (25 * sayfa).max(EN_AZ_KAYNAK) {
             return Err(TARANMIS.into());
         }
         m
@@ -864,7 +872,9 @@ fn json_nesneleri(yanit: &str, anahtar: &str) -> Vec<Value> {
             _ => {}
         }
     }
-    let s = kacis_onar(yanit.rsplit_once("</think>").map_or(yanit, |(_, s)| s));
+    // Kaynagin ya da cevabin icinde gecen etiket JSON'u bolmesin.
+    let dusunce = yanit.trim_start().starts_with("<think>").then(|| yanit.split_once("</think>")).flatten();
+    let s = kacis_onar(dusunce.map_or(yanit, |(_, s)| s));
     let mut sonuc = Vec::new();
     let mut i = 0;
     // Her basarisiz '{' kalanin tamamini taratabilir: deneme sayisi sinirli.
@@ -1035,7 +1045,9 @@ fn tohum() -> u64 {
 
 /// Siklari karistirir; "hepsi/hicbiri" yerinde kalir, aciklamadaki sik harfleri yeni yere cevrilir.
 fn karistir(k: &mut Kart, mut tohum: u64) {
-    let yerler: Vec<usize> = (0..k.siklar.len()).filter(|i| !hepsi_mi(&k.siklar[*i])).collect();
+    // Siklarin kendisi harfse ("A", "B"...) yer degistirince harf ile metin karisir.
+    let harfli = k.siklar.iter().any(|s| matches!(s.as_bytes(), [b'A'..=b'E' | b'a'..=b'e']));
+    let yerler: Vec<usize> = (0..k.siklar.len()).filter(|i| !harfli && !hepsi_mi(&k.siklar[*i])).collect();
     let eski = k.siklar.clone();
     for i in (1..yerler.len()).rev() {
         // splitmix64

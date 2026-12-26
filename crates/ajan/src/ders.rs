@@ -490,6 +490,9 @@ impl Ders {
             return Err(format!("Derste anlaşılır konuşma yakalanmadı.{ek}"));
         }
         let (not, eksik) = not_cikar(&dokum, sor, &|| iptal() || o.iptal.load(Ordering::SeqCst), &*o.durum);
+        if o.iptal.load(Ordering::SeqCst) {
+            return Err(format!("Ders bitirme iptal edildi. Döküm: {yer}"));
+        }
         if not.is_empty() {
             let e = eksik.unwrap_or_default();
             return Ok(format!("Döküm kaydedildi: {yer}\nNot çıkarılamadı: {e}{ek}"));
@@ -568,6 +571,9 @@ fn not_cikar(
             return Err("iptal edildi".into());
         }
         let c = sor(i)?;
+        if iptal() {
+            return Err("iptal edildi".into());
+        }
         let c = c.rsplit_once("</think>").map_or(c.as_str(), |(_, s)| s).trim();
         if c.is_empty() { Err("model boş cevap verdi".into()) } else { Ok(c.to_string()) }
     };

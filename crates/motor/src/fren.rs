@@ -771,6 +771,11 @@ impl Engine {
         lock(&self.fren).yeni_gorev(tekrar);
     }
 
+    /// Kullanici yeni bir sey istedi: onceki "hayir" bu istegi baglamaz. Modelsiz isler gorev numarasini artirmaz.
+    pub fn yeni_istek(&self) {
+        *lock(&self.ret) = None;
+    }
+
     /// Bu gorevdeki her gonderim, siradan olsa bile kullaniciya sorulur. `yeni_gorev` kaldirir.
     pub fn gonderimi_sor(&self, sor: bool) {
         lock(&self.fren).emin_degil = sor;

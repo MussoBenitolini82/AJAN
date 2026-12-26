@@ -20,9 +20,9 @@ const KOPYA_ARALIK: Duration = Duration::from_millis(15);
 /// Odaktaki pencerede secili metni guvenle alir; yeni kopyalama gerceklesmezse panoda
 /// zaten kopyalanmis olan metni okur. Onceki pano metni varsa islem sonunda geri yukler.
 pub fn secili_metni_al(engine: &Engine) -> Result<String, String> {
-    let onceki_sira = pano_sira_no();
     let kopyala = || {
         let Ok(obs) = engine.observe(&ObserveOptions { image: false, ..Default::default() }) else { return false };
+        let onceki_sira = pano_sira_no();
         let sonuc = engine.act_with(
             Some(obs.id),
             vec![Action::Key { combo: "ctrl+c".into() }],
@@ -31,6 +31,8 @@ pub fn secili_metni_al(engine: &Engine) -> Result<String, String> {
         sonuc.ok() && pano_degisimini_bekle(onceki_sira, KOPYA_BEKLEME)
     };
     let basilabilir = matches!(engine.mode(), Mode::Drive | Mode::Background);
+    // Gecici kopya pano gecmisine yazilmasin.
+    let _kaydetme = basilabilir.then(crate::panolar::kaydetme);
     // Word/Excel kopyasinin bicimi de geri konur, yalniz duz metni degil.
     let ek = if basilabilir { crate::panolar::pano_ek_bicimler() } else { Vec::new() };
     metni_sec(basilabilir, &pano_icerigi, &kopyala, &|m, gizli| pano_geri_koy(m, gizli, &ek))
@@ -57,14 +59,16 @@ fn metni_sec(
             PanoIcerigi::Bos | PanoIcerigi::Metin { .. } => {}
         }
         if kopyala() {
-            let yeni = match oku() {
-                PanoIcerigi::Metin { metin, .. } => metin,
-                _ => String::new(),
+            let (yeni, yeni_gizli) = match oku() {
+                PanoIcerigi::Metin { metin, gizli } => (metin, gizli),
+                _ => (String::new(), false),
             };
             if let PanoIcerigi::Metin { ref metin, gizli } = onceki {
-                if *metin != yeni || gizli {
-                    let _ = geri_koy(metin, gizli);
-                }
+                // Metin ayni olsa da bicimi gitmistir.
+                let _ = geri_koy(metin, gizli);
+            }
+            if yeni_gizli {
+                return Err("Seçili metin parola olarak işaretli; modele gönderilmedi.".into());
             }
             let temiz = yeni.trim();
             if !temiz.is_empty() {
@@ -197,6 +201,21 @@ mod tests {
             // Tus basilmayan kiplerde de.
             assert!(metni_sec(false, &|| p.clone(), &|| panic!(), &|_, _| panic!()).is_err());
         }
+    }
+
+    #[test]
+    fn gizli_isaretli_secim_modele_gitmez() {
+        let pano = RefCell::new(metin("eski", false));
+        let kopyala = || {
+            pano.replace(metin("kasadaki", true));
+            true
+        };
+        let geri = |m: &str, g: bool| {
+            pano.replace(metin(m, g));
+            true
+        };
+        assert!(metni_sec(true, &|| pano.borrow().clone(), &kopyala, &geri).unwrap_err().contains("parola"));
+        assert_eq!(*pano.borrow(), metin("eski", false));
     }
 
     #[test]

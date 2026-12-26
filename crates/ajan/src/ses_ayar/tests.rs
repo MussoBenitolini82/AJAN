@@ -80,6 +80,30 @@ fn anlam_komutu_karsilastirir() {
 }
 
 #[test]
+fn cok_atlanirsa_atlananlar_yeniden_sorulur() {
+    let d = std::env::temp_dir().join(format!("ajan-ses-atla-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    for i in 0..CUMLELER.len() {
+        atla(&d, i).unwrap();
+    }
+    assert_eq!(siradaki(&d), None);
+    atlananlari_ac(&d);
+    assert_eq!(siradaki(&d), Some(0));
+    atla(&d, 0).unwrap();
+    atlananlari_ac(&d);
+    assert_eq!(siradaki(&d), Some(1), "sorulacak varken atlanan korunur");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn olumsuz_ve_gecmis_soz_ayari_baslatmaz() {
+    for m in ["sesimi ayarlama", "sesimi ayarladım"] {
+        assert_eq!(cumle_durumla(m, false), None, "{m}");
+    }
+    assert_eq!(cumle_durumla("sesimi ayarlan", false), Some(""));
+}
+
+#[test]
 fn okunan_cumleler_ipucunda_yok() {
     for b in IPUCU_BICIMLERI {
         let ip = fold(&crate::sesli::ses_ipucu(b).unwrap_or_default());

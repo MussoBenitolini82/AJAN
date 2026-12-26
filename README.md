@@ -45,6 +45,7 @@ Ayarlar → Görünüm: **siyah ada**, **cam ada** ya da **eski çubuk**.
 - Rust (stable, `2021` edition)
 - İsteğe bağlı: Yerel modeller için [Ollama](https://ollama.com)
 - İsteğe bağlı: Ses tanıma için `whisper.cpp` modeli (`ggml-large-v3-turbo.bin` veya `ggml-large-v3-turbo-q5_0.bin`)
+- İsteğe bağlı: Doğal Türkçe ses için `modeller/ema`: [EMA Lightning](https://huggingface.co/canberkkkkkk/ema-lightning) dosyaları (`ema.pt`, `decoder.pt`), `cmudict.dict` ve içinde `ema-lightning` kurulu bir Python ortamı (`ortam`)
 
 ### Windows Derleme
 
@@ -92,6 +93,8 @@ Ayarlar `%LOCALAPPDATA%\Ajan\ayarlar.json` dosyasında tutulur (`ajan ayarlar` i
 - API anahtarları için ortam değişkenleri: `OPENAI_API_KEY`, `GEMINI_API_KEY`
 - Özel not klasörü (isteğe bağlı): `AJAN_NOT_KLASORU`
 - Özel Whisper model yolu (isteğe bağlı): `AJAN_WHISPER_MODEL`
+- Özel EMA klasörü (isteğe bağlı): `AJAN_EMA`
+- Ses modelinin boşta bırakılma süresi: ayarlarda `ses_bosta_dk` (dakika, varsayılan 10; 0 hiç bırakmaz)
 - Özel Ollama model dizini (isteğe bağlı): `OLLAMA_MODELS`
 
 ## Mimari

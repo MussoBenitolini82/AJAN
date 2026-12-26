@@ -2,6 +2,8 @@
 
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, IUnknown, BSTR, GUID, HRESULT, HSTRING, PCWSTR, VARIANT};
 use windows::Win32::System::Com::{
@@ -291,13 +293,42 @@ fn sinif(progid: &str) -> Result<GUID, String> {
     unsafe { CLSIDFromProgID(&genis) }.map_err(|_| "Bu bilgisayarda SolidWorks kurulu görünmüyor.".to_string())
 }
 
+thread_local! {
+    /// Isin birakildigini soyler; birakilan is SolidWorks'un bosalmasini bekleyip sonradan calismaz.
+    static BIRAKILDI: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn birakma_bagla(dur: Arc<AtomicBool>) {
+    BIRAKILDI.with(|b| *b.borrow_mut() = Some(dur));
+}
+
+fn birakildi() -> bool {
+    BIRAKILDI.with(|b| b.borrow().as_ref().is_some_and(|d| d.load(Ordering::Relaxed)))
+}
+
 /// SolidWorks mesgulken cagri reddedilir; reddedilen cagri islenmemistir, yinelemek guvenli.
 fn tekrarla<T>(mut f: impl FnMut() -> windows::core::Result<T>) -> windows::core::Result<T> {
     let bas = Instant::now();
     loop {
         match f() {
-            Err(e) if MESGUL.contains(&e.code()) && bas.elapsed() < MESGUL_SURE => std::thread::sleep(MESGUL_ARA),
+            Err(e) if MESGUL.contains(&e.code()) && bas.elapsed() < MESGUL_SURE && !birakildi() => std::thread::sleep(MESGUL_ARA),
             r => return r,
         }
+    }
+}
+
+#[cfg(test)]
+mod testler {
+    use super::*;
+
+    #[test]
+    fn birakilan_is_mesgul_programi_beklemez() {
+        birakma_bagla(Arc::new(AtomicBool::new(true)));
+        let mut n = 0;
+        let r: windows::core::Result<()> = tekrarla(|| {
+            n += 1;
+            Err(MESGUL[0].into())
+        });
+        assert!(r.is_err() && n == 1);
     }
 }

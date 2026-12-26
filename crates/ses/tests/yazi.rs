@@ -39,3 +39,61 @@ fn dosyadan_yaziya() {
         assert!(!y.yaziya(&ses).unwrap().is_empty(), "iptalden sonra calisir");
     }
 }
+
+/// Birakilan model bellegi geri veriyor mu? AJAN_BELLEK_OLC=1, AJAN_SES_DLL ve AJAN_WHISPER_MODEL verilirse calisir.
+/// Ses olarak sentetik ton verilir; mikrofon ve hoparlor kullanilmaz.
+#[cfg(windows)]
+#[test]
+fn birakilan_model_bellegi_geri_verir() {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Sayac {
+        cb: u32,
+        hata: u32,
+        // en yuksek calisma kumesi, calisma kumesi, 4 havuz sayaci, ayrilan, en yuksek ayrilan
+        deger: [usize; 8],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(surec: isize, sayac: *mut Sayac, cb: u32) -> i32;
+    }
+    if std::env::var_os("AJAN_BELLEK_OLC").is_none() {
+        return;
+    }
+    let yol = |ad| std::env::var_os(ad).map(std::path::PathBuf::from).unwrap();
+    let (dll, model) = (yol("AJAN_SES_DLL"), yol("AJAN_WHISPER_MODEL"));
+    // (calisma kumesi, ayrilan, ekran kartinda kullanilan) MB
+    let olc = |ne: &str| {
+        let cb = std::mem::size_of::<Sayac>() as u32;
+        let mut s = Sayac { cb, ..Default::default() };
+        assert_ne!(unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut s, cb) }, 0);
+        let vram = std::process::Command::new("nvidia-smi").args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"]).output();
+        let vram = vram.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<usize>().ok());
+        let (ram, ayrilan) = (s.deger[1] >> 20, s.deger[6] >> 20);
+        println!("{ne}: RAM {ram} MB, ayrilan {ayrilan} MB, ekran karti {vram:?} MB");
+        (ayrilan, vram)
+    };
+    let ses: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.08).sin() * 0.2).collect();
+    olc("basta");
+    let mut bos = Vec::new();
+    for tur in 1..=3 {
+        let t = Instant::now();
+        let mut y = ses::yazi::Yazici::yukle(&dll, &model).unwrap();
+        println!("{tur}. yukleme {} ms", t.elapsed().as_millis());
+        assert_eq!(ses::yazi::yuklu_sayisi(), 1);
+        let t = Instant::now();
+        y.yaziya(&ses).unwrap();
+        println!("ceviri {} ms", t.elapsed().as_millis());
+        let dolu = olc("yuklu");
+        let t = Instant::now();
+        drop(y);
+        println!("birakma {} ms", t.elapsed().as_millis());
+        assert_eq!(ses::yazi::yuklu_sayisi(), 0);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let b = olc("birakildi");
+        assert!(b.0 + 500 < dolu.0, "ayrilan bellek geri verilmedi");
+        bos.push(b.0);
+    }
+    assert!(bos[2] < bos[0] + 100, "her turda bellek sizdi: {bos:?}");
+}

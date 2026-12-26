@@ -235,7 +235,9 @@ pub fn ana_ol() {
 /// Hatirlatma, pano gecmisi ve dosya izleme tek surecte yurur: masaustu ornegi aciksa onda,
 /// degilse calisan surecte.
 pub fn arka_plan_gorevlisi() -> bool {
-    ANA.load(std::sync::atomic::Ordering::SeqCst) || !imp::sahipli_mi(VARSAYILAN_AD)
+    // `ajan oku` gibi hemen kapanan komut, vadesi gelen hatirlatmayi alip gostermeden giderdi.
+    let kisa = std::env::args().nth(1).is_some_and(|a| matches!(a.as_str(), "gorev" | "oku" | "gor" | "sekmeler" | "tani" | "tekrar"));
+    ANA.load(std::sync::atomic::Ordering::SeqCst) || !kisa && !imp::sahipli_mi(VARSAYILAN_AD)
 }
 
 /// Acik duran masaustu ornegi bu surec mi?

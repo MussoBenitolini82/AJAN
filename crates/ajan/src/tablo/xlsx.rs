@@ -63,7 +63,7 @@ fn xhhhh(b: &[u8]) -> bool {
 fn sayfa_adi(ad: &str, no: usize, kullanilan: &mut HashSet<String>) -> String {
     let temiz: String = ad.chars().map(|c| if c.is_control() || "[]:*?/\\".contains(c) { ' ' } else { c }).collect();
     let temiz = temiz.split_whitespace().collect::<Vec<_>>().join(" ");
-    let temiz = temiz.trim_matches('\'').trim();
+    let temiz = temiz.trim_matches(['\'', ' ']);
     let taban = if temiz.is_empty() || temiz.eq_ignore_ascii_case("history") { format!("Tablo {no}") } else { temiz.to_string() };
     let kirp = |n: usize| {
         let mut boy = 0;

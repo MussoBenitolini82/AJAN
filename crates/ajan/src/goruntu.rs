@@ -4,7 +4,7 @@
 use crate::ayarlar::Ayarlar;
 use motor::{Engine, ObserveOptions};
 use serde_json::{json, Value};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 #[cfg(windows)]
 use windows::Graphics::Imaging::BitmapDecoder;
@@ -22,7 +22,8 @@ const OCR_ZAMAN_ASIMI: Duration = Duration::from_secs(15);
 #[cfg(windows)]
 type OcrIstek = (Vec<u8>, mpsc::Sender<Result<String, String>>);
 #[cfg(windows)]
-static OCR_ISCI: OnceLock<mpsc::Sender<OcrIstek>> = OnceLock::new();
+/// Takilan ya da olen isci birakilir, sonraki istek yenisini acar.
+static OCR_ISCI: Mutex<Option<mpsc::Sender<OcrIstek>>> = Mutex::new(None);
 
 /// Akilli ekran onbellegi (Delta Vision / OCR): ayni ekran goruntusu + ayni soru 20 sn icinde tekrarlanirsa
 /// modeli veya OCR'i yeniden calistirmadan 0 ms'de yanit doner.
@@ -65,9 +66,10 @@ pub fn ekran_ocr(engine: &Engine) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn ocr_isci_kanali() -> Result<&'static mpsc::Sender<OcrIstek>, String> {
-    if let Some(tx) = OCR_ISCI.get() {
-        return Ok(tx);
+fn ocr_isci_kanali() -> Result<mpsc::Sender<OcrIstek>, String> {
+    let mut yer = OCR_ISCI.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tx) = &*yer {
+        return Ok(tx.clone());
     }
     let (tx, rx) = mpsc::channel::<OcrIstek>();
     std::thread::Builder::new()
@@ -83,8 +85,8 @@ fn ocr_isci_kanali() -> Result<&'static mpsc::Sender<OcrIstek>, String> {
             }
         })
         .map_err(|e| format!("OCR iş parçacığı başlatılamadı: {e}"))?;
-    let _ = OCR_ISCI.set(tx);
-    OCR_ISCI.get().ok_or_else(|| "OCR kanalı başlatılamadı.".into())
+    *yer = Some(tx.clone());
+    Ok(tx)
 }
 
 #[cfg(windows)]
@@ -163,15 +165,16 @@ pub fn ekran_ocr_jpeg(jpeg: &[u8]) -> Result<String, String> {
     let metin = {
         let tx = ocr_isci_kanali()?;
         let (cevap_tx, cevap_rx) = mpsc::channel();
-        tx.send((jpeg.to_vec(), cevap_tx))
-            .map_err(|_| "OCR iş parçacığına ulaşılamadı.".to_string())?;
-        cevap_rx
-            .recv_timeout(OCR_ZAMAN_ASIMI)
-            .map_err(|_| "Yerel OCR zaman aşımına uğradı.".to_string())??
+        let birak = |m: &str| {
+            *OCR_ISCI.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            m.to_string()
+        };
+        tx.send((jpeg.to_vec(), cevap_tx)).map_err(|_| birak("OCR iş parçacığına ulaşılamadı."))?;
+        cevap_rx.recv_timeout(OCR_ZAMAN_ASIMI).map_err(|_| birak("Yerel OCR zaman aşımına uğradı."))??
     };
     #[cfg(target_os = "macos")]
     let metin = {
-        let _ = (mpsc::channel::<u8>, OnceLock::<u8>::new);
+        let _ = mpsc::channel::<u8>;
         let yol = std::env::temp_dir().join(format!("ajan_ocr_{}.jpg", std::process::id()));
         std::fs::write(&yol, jpeg).map_err(|e| format!("Geçici görüntü yazılamadı: {e}"))?;
         let swift = r#"
@@ -214,7 +217,7 @@ print(lines.joined(separator: "\n"))
     };
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let metin: String = {
-        let _ = (mpsc::channel::<u8>, OnceLock::<u8>::new);
+        let _ = mpsc::channel::<u8>;
         return Err("Bu platformda yerel OCR desteklenmiyor.".into());
     };
     let sonuc = if metin.is_empty() {

@@ -152,7 +152,35 @@ fn ezmeden_tasi(eski: &Path, yeni: &Path) -> std::io::Result<()> {
     if fs::symlink_metadata(yeni).is_ok() {
         return Err(std::io::ErrorKind::AlreadyExists.into());
     }
+    adini_degistir(eski, yeni)
+}
+
+/// Denetimle tasima arasinda beliren dosyayi da ezmez.
+#[cfg(windows)]
+fn adini_degistir(eski: &Path, yeni: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVE_FILE_FLAGS};
+    // Uzun yol oneki yalniz tam yolda gecerlidir.
+    let genis = |p: &Path| -> std::io::Result<Vec<u16>> {
+        let p = std::path::absolute(p)?;
+        let v: Vec<u16> = p.as_os_str().encode_wide().collect();
+        let on = if v.len() < 248 || v.starts_with(&[92, 92]) { "" } else { r"\\?\" };
+        Ok(on.encode_utf16().chain(v).chain([0]).collect())
+    };
+    let (a, b) = (genis(eski)?, genis(yeni)?);
+    unsafe { MoveFileExW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr()), MOVE_FILE_FLAGS(0)) }
+        .map_err(|_| std::io::Error::last_os_error())
+}
+
+#[cfg(not(windows))]
+fn adini_degistir(eski: &Path, yeni: &Path) -> std::io::Result<()> {
     fs::rename(eski, yeni)
+}
+
+/// Kırık sembolik bağlantı da yeri doldurur; `exists` onu boş sanır.
+fn bos_mu(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_err()
 }
 
 /// Hedef klasörde isim çakışması varsa `_1`, `_2`, ... ekleyerek güvenli hedef yol üretir.
@@ -160,7 +188,7 @@ pub(crate) fn benzersiz_hedef_yol(hedef_klasor: &Path, dosya_adi: &str, ayrilanl
     let ilk = hedef_klasor.join(dosya_adi);
     // Windows'ta `A.txt` ile `a.txt` ayni dosyadir.
     let ayrildi = |p: &Path| ayrilanlar.contains(&kucuk_yol(p));
-    if !ilk.exists() && !ayrildi(&ilk) {
+    if bos_mu(&ilk) && !ayrildi(&ilk) {
         return ilk;
     }
 
@@ -178,7 +206,7 @@ pub(crate) fn benzersiz_hedef_yol(hedef_klasor: &Path, dosya_adi: &str, ayrilanl
             _ => format!("{stem}_{i}"),
         };
         let aday = hedef_klasor.join(aday_ad);
-        if !aday.exists() && !ayrildi(&aday) {
+        if bos_mu(&aday) && !ayrildi(&aday) {
             return aday;
         }
         i += 1;
@@ -258,7 +286,7 @@ fn sorarak_duzenle_gunlukle(klasor: &Path, onayla: &dyn Fn(&str) -> bool, gunluk
 pub fn gorsel_bul(ad: &str) -> Result<PathBuf, String> {
     let ad = tirnak_temizle(ad);
     let yol = PathBuf::from(ad);
-    if yol.is_absolute() {
+    if yol.is_absolute() || yol.is_file() {
         return Ok(yol);
     }
     let kokler: Vec<PathBuf> =
@@ -270,11 +298,11 @@ fn gorsel_ara(kokler: &[PathBuf], ad: &str) -> Result<PathBuf, String> {
     let aranan = guvenlik::fold(ad);
     let (mut sira, mut bulunan): (Vec<(PathBuf, u8)>, Vec<PathBuf>) = (kokler.iter().map(|k| (k.clone(), 0)).collect(), vec![]);
     let mut bakilan = 0;
-    while let Some((k, derinlik)) = sira.pop() {
+    'ara: while let Some((k, derinlik)) = sira.pop() {
         for g in fs::read_dir(&k).into_iter().flatten().flatten() {
             bakilan += 1;
             if bakilan > 50_000 {
-                break;
+                break 'ara;
             }
             let Ok(t) = g.file_type() else { continue };
             if t.is_dir() && derinlik < 3 {
@@ -299,21 +327,18 @@ fn gorsel_ara(kokler: &[PathBuf], ad: &str) -> Result<PathBuf, String> {
 pub fn duzenle_komut_isle(arg: &str) -> String {
     let mut trim = arg.trim();
     if let Some((ilk, kalan)) = trim.split_once(char::is_whitespace) {
-        let ilk_low = ilk.to_lowercase();
-        if ilk_low == "/duzenle" || ilk_low == "/düzenle" {
+        if guvenlik::fold(ilk) == "/duzenle" {
             trim = kalan.trim();
         }
-    } else {
-        let low = trim.to_lowercase();
-        if low == "/duzenle" || low == "/düzenle" {
-            trim = "";
-        }
+    } else if guvenlik::fold(trim) == "/duzenle" {
+        trim = "";
     }
     if trim.is_empty() {
         return DUZENLE_KULLANIM.into();
     }
-    let low = trim.to_lowercase();
-    if low == "yardim" || low == "yardım" || low == "-h" || low == "--help" {
+    // `to_lowercase` "İ"yi iki karaktere boler.
+    let low = guvenlik::fold(trim);
+    if matches!(low.as_str(), "yardim" | "-h" | "--help") {
         return DUZENLE_KULLANIM.into();
     }
     if low == "geri-al" || low == "gerial" || low == "geri al" {
@@ -324,13 +349,12 @@ pub fn duzenle_komut_isle(arg: &str) -> String {
     }
 
     let (onizle, ham_yol) = if let Some((ilk, kalan)) = trim.split_once(char::is_whitespace) {
-        let ilk_low = ilk.to_lowercase();
-        if ilk_low == "onizle" || ilk_low == "önizle" {
+        if guvenlik::fold(ilk) == "onizle" {
             (true, kalan)
         } else {
             (false, trim)
         }
-    } else if low == "onizle" || low == "önizle" {
+    } else if low == "onizle" {
         return "Önizleme için klasör yolu gerekli. Örnek: `/duzenle onizle C:\\Users\\Kullanici\\Downloads`".into();
     } else {
         (false, trim)
@@ -341,7 +365,9 @@ pub fn duzenle_komut_isle(arg: &str) -> String {
         return DUZENLE_KULLANIM.into();
     }
 
-    match klasor_duzenle(Path::new(yol_str), onizle) {
+    let yol = Path::new(yol_str);
+    let klasor = if yol.is_dir() { None } else { bilinen_klasor(&guvenlik::fold(yol_str)) }.unwrap_or_else(|| yol.to_path_buf());
+    match klasor_duzenle(&klasor, onizle) {
         Ok(m) => m,
         Err(e) => format!("Düzenleme hatası: {e}"),
     }
@@ -400,6 +426,8 @@ fn duzenlenecek_yok(klasor: &Path) -> String {
 }
 
 fn duzen_plani(klasor: &Path) -> Result<Plan, String> {
+    // Günlük başka klasörden de geri alınır.
+    let klasor = &std::path::absolute(klasor).map_err(|e| format!("Klasör yolu çözülemedi: {e}"))?;
     if !klasor.exists() {
         return Err(format!("Klasör bulunamadı: `{}`", klasor.display()));
     }
@@ -475,6 +503,7 @@ fn plani_uygula(
     gunluk: &Path,
     tasi: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<String, String> {
+    let _k = crate::dosya::kilitle(gunluk);
     // Plan taşımadan önce günlüğe girer: iş ortada kesilirse taşınanlar yine geri alınabilir.
     let onceki_gunluk = match fs::read(gunluk) {
         Ok(b) => Some((b, degisim_ani(gunluk))),
@@ -555,6 +584,7 @@ fn geri_al_gunlukten(gunluk: &Path) -> Result<String, String> {
     if !gunluk.exists() {
         return Err("Geri alınacak düzenleme kaydı bulunamadı.".into());
     }
+    let _k = crate::dosya::kilitle(gunluk);
 
     let is_ani = degisim_ani(gunluk);
     let icerik = fs::read_to_string(gunluk)
@@ -656,21 +686,16 @@ pub enum GorselIslem {
 pub fn gorsel_komut_isle(arg: &str) -> String {
     let mut trim = arg.trim();
     if let Some((ilk, kalan)) = trim.split_once(char::is_whitespace) {
-        let ilk_low = ilk.to_lowercase();
-        if ilk_low == "/gorsel" || ilk_low == "/görsel" {
+        if guvenlik::fold(ilk) == "/gorsel" {
             trim = kalan.trim();
         }
-    } else {
-        let low = trim.to_lowercase();
-        if low == "/gorsel" || low == "/görsel" {
-            trim = "";
-        }
+    } else if guvenlik::fold(trim) == "/gorsel" {
+        trim = "";
     }
     if trim.is_empty() {
         return GORSEL_KULLANIM.into();
     }
-    let low = trim.to_lowercase();
-    if low == "yardim" || low == "yardım" || low == "-h" || low == "--help" {
+    if matches!(guvenlik::fold(trim).as_str(), "yardim" | "-h" | "--help") {
         return GORSEL_KULLANIM.into();
     }
 
@@ -693,10 +718,10 @@ fn gorsel_arguman_ayir(arg: &str) -> Result<(GorselIslem, String), String> {
         return Err("Dosya yolu gerekli.".into());
     }
 
-    match komut.to_lowercase().as_str() {
+    match guvenlik::fold(komut).as_str() {
         "png" => Ok((GorselIslem::Png, tirnak_temizle(kalan).to_string())),
         "jpg" | "jpeg" => Ok((GorselIslem::Jpg, tirnak_temizle(kalan).to_string())),
-        "kucult" | "küçült" => {
+        "kucult" => {
             let (dosya, genislik) = if let Some(ic) = kalan.strip_prefix('"') {
                 let Some((yol, sonrasi)) = ic.split_once('"') else {
                     return Err("Kapanmamış tırnak işareti.".into());
@@ -1048,6 +1073,32 @@ mod tests {
         assert!(!dir.join("Görseller").exists());
         assert!(!dir.join("Belgeler").exists());
         assert!(!gunluk.exists());
+    }
+
+    #[test]
+    fn var_olan_dosya_ezilmez_ve_bagil_klasor_tam_yola_cevrilir() {
+        let d = std::env::temp_dir().join(format!("ajan-arac-tasi-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let (a, b) = (d.join("a.txt"), d.join("ö b.txt"));
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        // Denetim gectikten sonra beliren dosya.
+        assert!(adini_degistir(&a, &b).is_err() || cfg!(not(windows)));
+        assert!(cfg!(not(windows)) || fs::read_to_string(&b).unwrap() == "b" && a.exists());
+        fs::remove_file(&b).unwrap();
+        ezmeden_tasi(&a, &b).unwrap();
+        assert!(b.exists() && !a.exists());
+        let _ = fs::remove_dir_all(&d);
+        // Testin calisma klasoru paketin kendisidir; yalniz plan cikar.
+        assert!(duzen_plani(Path::new(".")).unwrap().iter().all(|(e, y, _)| e.is_absolute() && y.is_absolute()));
+    }
+
+    #[test]
+    fn buyuk_turkce_harfli_alt_komut_taninir() {
+        assert!(duzenle_komut_isle("ÖNİZLE").starts_with("Önizleme için"));
+        assert!(duzenle_komut_isle("/DÜZENLE").contains(DUZENLE_KULLANIM));
+        assert_eq!(gorsel_arguman_ayir("KÜÇÜLT a.png 200").unwrap(), (GorselIslem::Kucult(200), "a.png".into()));
     }
 
     #[test]

@@ -115,6 +115,20 @@ fn karistirma_dogruyu_korur() {
 }
 
 #[test]
+fn harf_siklar_yer_degistirmez() {
+    let mut k = kart_coz(&json_nesneleri(r#"{"tur":"test","soru":"Hangi vitamin?","siklar":["A","B","C","D"],"dogru":"C","aciklama":"x","dayanak":"y"}"#, "soru")[0]).unwrap();
+    karistir(&mut k, 7);
+    assert_eq!(k.siklar, ["A", "B", "C", "D"]);
+}
+
+#[test]
+fn dusunce_etiketi_icerikte_gecince_bolunmez() {
+    let y = r#"{"puan":"dogru","gerekce":"</think> etiketi doğru"}"#;
+    assert_eq!(puan_ayikla(y).unwrap().0, Puan::Dogru);
+    assert_eq!(puan_ayikla(&format!("<think>{{\"puan\":\"yanlis\"}}</think>{y}")).unwrap().0, Puan::Dogru);
+}
+
+#[test]
 fn dayanak_denetimi() {
     let k = harfler("Kuvvet  integ-\nrali x² + y₁ olarak YAZILIR; ısı akışı İŞ değildir.");
     for d in ["kuvvet integrali x^2 + y_1", "olarak yazılır ısı akışı iş", "Kuvvet integrali … ısı akışı iş değildir"] {
@@ -355,6 +369,12 @@ fn kaynak_hatalari() {
     assert!(o.modelsiz("/calis yok.pdf 5").contains("bulunamadı"));
     assert!(o.modelsiz("/calis \"a.pdf\" çok").contains("1-20"));
     assert_eq!(arguman_coz("C:/a b/x.pdf 50").unwrap(), (PathBuf::from("C:/a b/x.pdf"), 20));
+    for (a, y, n) in [
+        ("matematik 1", "matematik 1", 10), ("matematik 1 7", "matematik 1", 7), ("fizik 101", "fizik 101", 10), ("fizik 5 Soru", "fizik", 5),
+        ("fizik 2 soru", "fizik", 2), ("lineer 5", "lineer", 5), ("C:/a.pdf 2", "C:/a.pdf", 2),
+    ] {
+        assert_eq!(arguman_coz(a).unwrap(), (PathBuf::from(y), n), "{a}");
+    }
     assert_eq!(metin_coz(&[0xFD, 0xFE, 0xF0, b'a']), "ışğa");
     assert_eq!(metin_coz(&[0xFF, 0xFE, 0x31, 0x01]), "ı");
 }
@@ -438,6 +458,7 @@ fn duz_cumle_calisma_istegine_cevrilir() {
         ("fizikten 90 soru sor", "/calis fizikten 20"),
         ("beni çalıştır", "/calis ders"),
         ("yanlışlarımı tekrar sor", "/calis tekrar"),
+        ("fizikten 3 soru sor", "/calis fizikten 3 soru"),
     ] {
         assert_eq!(bul::niyet(m).as_deref(), Some(k), "{m}");
     }
@@ -445,6 +466,8 @@ fn duz_cumle_calisma_istegine_cevrilir() {
         "programı çalıştır", "excel dosyasını çalıştır", "bu sayfadan 5 soru sor", "ekrandan soru çıkar", "chrome'u aç",
         "fizikten 5 soru sor ve word'e yaz", "ahmet'e soru sor", "projede çalışalım", "B", "bilmiyorum", "joule", "/calis tekrar",
         "beni ara", "sunumu hazırla", "C:\\a.pdf'ten soru sor", "10'dan 5 çıkar", "lineer finali ne zaman",
+        "bu ekrandaki yanlışları sor", "projedeki yanlışları sor", "yarın ofiste çalışalım", "evden çalışmak istiyorum", "birlikte çalışalım",
+        "vscode'da çalışmak istiyorum", "yeniden soru sor", "ChatGPT'den bir soru sor", "koddan test yap", "baştan test yap",
     ] {
         assert_eq!(bul::niyet(m), None, "{m}");
     }

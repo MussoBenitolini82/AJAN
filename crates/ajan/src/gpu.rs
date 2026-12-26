@@ -270,6 +270,9 @@ pub(crate) fn sureli_cikti(mut cmd: Command, sure: Duration) -> Option<String> {
     let v = rx.recv_timeout(sure).ok();
     if v.is_none() {
         let _ = surec.kill();
+        // Surucu cagrisinda takilan surec hemen olmeyebilir; cagiran beklemesin.
+        std::thread::spawn(move || surec.wait());
+        return None;
     }
     let durum = surec.wait().ok()?;
     v.filter(|_| durum.success()).map(|v| String::from_utf8_lossy(&v).into_owned())

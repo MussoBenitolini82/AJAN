@@ -217,9 +217,14 @@ fn sozu_var(metin: &str, soz: &[&str]) -> bool {
 /// Modelin sectigi `/ciz` degeri istekten mi geliyor: sayilari orada, geri alma, kaydetme ve adim acikca cizim icin.
 pub fn sayilari_istekte(tarif: &str, istek: &str) -> bool {
     if adim_mi(tarif) {
-        return sozu_var(istek, &["solid", "sketch", "eskiz", "duzlem", "plane"]) || adim::Ortam::oku().onde;
+        return guvenlik::fold(istek).split(|c: char| !c.is_alphanumeric()).any(|k| {
+            // "solid state disk", "planet", "SketchUp" cizim adimi istemez.
+            matches!(k, "sketch" | "plane") || ["solidworks", "eskiz", "duzlem"].iter().any(|s| k.starts_with(s))
+        }) || adim::Ortam::oku().onde;
     }
-    tarif::sayilari_gecer(tarif, istek) && (duzenle::niyet(tarif).is_none() || cizim_sozu(istek))
+    // Sayisiz duzenleme ("delikleri kaldır") istekte cizim gecmiyorsa modelin uydurmasi olabilir.
+    let acik = duzenle::niyet(tarif).is_none() && !tarif::tek_tek(tarif).is_empty();
+    tarif::sayilari_gecer(tarif, istek) && (acik || cizim_sozu(istek))
 }
 
 /// `sor`: aracsiz dil modeli; `onayla`: ozete evet/hayir; `durum`: ilerleme satiri.
@@ -361,7 +366,8 @@ fn kaydet(
     let k = s.kaydet(belge, &yol, iptal)?;
     let mut h = kilit(hafiza);
     if h.belge == *belge {
-        h.belge = k;
+        // Kaydettikten sonra da "kalınlığını 15 yap" son cizimi anlatir.
+        h.isle(k);
     }
     Ok(format!("Kaydedildi: {}", yol.display()))
 }
@@ -424,6 +430,13 @@ fn rapor(p: &Parca, r: &Sonuc) -> Result<String, String> {
 
 #[cfg(test)]
 mod testler {
+    #[test]
+    fn cizim_istemeyen_istekte_modelin_duzenlemesi_sorulur() {
+        assert!(!super::sayilari_istekte("delikleri kaldır", "ekrandaki yazıyı sil"));
+        assert!(super::sayilari_istekte("delikleri kaldır", "parçadaki delikleri kaldır"));
+        assert!(super::sayilari_istekte("kalınlığını 20 yap", "kalınlığı 20 olsun"));
+    }
+
     use super::parca::*;
     use super::*;
     use std::cell::{Cell, RefCell};

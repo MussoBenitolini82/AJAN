@@ -860,6 +860,10 @@ pub fn cumle(metin: &str) -> Option<String> {
     // Zaman ortadaysa ("indirilenleri her cuma 18:00'de düzenle") yalnız "her ..." kabul edilir.
     let i = if zaman_coz(&t, bas).is_some() { bas } else { (bas + 1..t.len().min(bas + 7)).find(|i| t[*i] == "her")? };
     let z = zaman_coz(&t, i)?;
+    // "bir de youtube'u aç" saat bir degildir.
+    if matches!(t[i..], ["bir", "de", ..]) {
+        return None;
+    }
     let mut son = t.len();
     while son > 0 && t[son - 1] == "lutfen" {
         son -= 1;

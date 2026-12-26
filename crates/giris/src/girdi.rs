@@ -25,6 +25,8 @@ pub struct InputConfig {
     pub real_keys: bool,
     /// Tus ve fare dugmesinin basili kalma suresi.
     pub hold: Duration,
+    /// Tek tus ve kisayolun basili kalma suresi: oyunlar klavyeye kare basina bir kez (30-60/sn) bakar.
+    pub key_hold: Duration,
     /// Coklu tiklamada ve cark adimlarinda ara.
     pub step_gap: Duration,
     /// Kullanici degistirici tusu birakmazsa Paused donmeden once beklenen sure.
@@ -37,7 +39,7 @@ pub struct InputConfig {
 impl Default for InputConfig {
     fn default() -> Self {
         let ms = Duration::from_millis;
-        Self { char_gap: ms(25), packet_gap: ms(30), real_keys: true, hold: ms(10), step_gap: ms(15), modifier_wait: ms(400), drag_time: ms(300), paste: true }
+        Self { char_gap: ms(25), packet_gap: ms(30), real_keys: true, hold: ms(10), key_hold: ms(35), step_gap: ms(15), modifier_wait: ms(400), drag_time: ms(300), paste: true }
     }
 }
 
@@ -344,7 +346,8 @@ impl SendInputDevice {
         for &k in &keys {
             self.down(w, k)?;
         }
-        w.sleep(self.cfg.hold)?;
+        // Basis uygulamaya ulasti: simdi dokunulsa da is yapilmistir, "duraklatildi" denirse ikinci kez basilir.
+        let _ = w.sleep(self.cfg.key_hold);
         keys.iter().rev().try_for_each(|&k| self.up(k))
     }
 
@@ -563,7 +566,8 @@ impl Input for SendInputDevice {
                     w.sleep(self.cfg.step_gap)?;
                 }
                 self.down(w, b)?;
-                w.sleep(self.cfg.hold)?;
+                // Tik ulasti: bkz. `press`.
+                let _ = w.sleep(self.cfg.hold);
                 self.up(b)?;
             }
             Ok(())
@@ -797,7 +801,7 @@ mod tests {
     fn pasting(fake: Fake, board: sahte::Board, paste: bool) -> (Arc<Fake>, SendInputDevice) {
         let f = Arc::new(fake);
         let ms = Duration::from_millis;
-        let cfg = InputConfig { char_gap: ms(0), packet_gap: ms(0), real_keys: true, hold: ms(0), step_gap: ms(0), modifier_wait: ms(20), drag_time: ms(0), paste };
+        let cfg = InputConfig { char_gap: ms(0), packet_gap: ms(0), real_keys: true, hold: ms(0), key_hold: ms(0), step_gap: ms(0), modifier_wait: ms(20), drag_time: ms(0), paste };
         let mut d = SendInputDevice::with_os(cfg, Box::new(f.clone()), Box::new(board));
         d.render_wait = ms(30);
         (f, d)
@@ -868,6 +872,20 @@ mod tests {
         let (f, d) = device(Fake { stop_after: Some((2, t.clone())), ..Default::default() });
         assert_eq!(d.key(&t, "win+ctrl+a"), Err(Error::Stopped));
         assert_eq!(log(&f), "+5B +A2 +E8 -E8 -A2 -5B", "Win tek basina birakilip Baslat acilmaz");
+        assert!(lock(&d.held).is_empty());
+    }
+
+    /// Basis ulastiktan sonra dokunulursa "yapilmadi" denmez: surdurulen is ayni tusa ya da dugmeye yeniden basardi.
+    #[test]
+    fn basis_ulastiktan_sonraki_dokunus_yapilmis_sayilir() {
+        let t = StopToken::new();
+        let (f, d) = device(Fake { stop_after: Some((1, t.clone())), ..Default::default() });
+        assert_eq!(d.key(&t, "enter"), Ok(()));
+        assert_eq!(log(&f).split(' ').count(), 2, "{}", log(&f));
+        let t = StopToken::new();
+        let (f, d) = device(Fake { stop_after: Some((2, t.clone())), ..Default::default() });
+        assert_eq!(d.click(&t, 5, 5, Button::Left, 1), Ok(()));
+        assert!(log(&f).ends_with("f2:0 f4:0") || log(&f).contains("f4"), "{}", log(&f));
         assert!(lock(&d.held).is_empty());
     }
 

@@ -71,6 +71,9 @@ impl Calis {
 
         let eski = okunan.clone();
         let (toplam, resimler) = (self.ciz)(yol, &|toplam| sec(toplam, &eski, TUR_SAYFA))?;
+        if iptal() {
+            return Err("Soru hazırlığı bırakıldı.".into());
+        }
         if !resimler.is_empty() {
             durum(&format!("Taranmış sayfalar okunuyor ({}/{toplam})… İlk sefer biraz sürer.", okunan.len() + resimler.len()));
             let gor = &self.gor;

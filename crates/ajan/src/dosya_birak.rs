@@ -161,6 +161,7 @@ fn gorsel_incele(
     };
 
     if crate::api::ollama_hazir(&ayar.ollama_url) {
+        crate::goruntu::vram_hazirla_vision(&ayar.ollama_url, &ayar.ollama_vision_model);
         match ollama_vision_sor(&ayar.ollama_url, &ayar.ollama_vision_model, &bayt, istem) {
             Ok(cevap) if !cevap.is_empty() => {
                 return Ok(format!(

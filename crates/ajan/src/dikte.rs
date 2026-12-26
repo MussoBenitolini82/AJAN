@@ -304,7 +304,12 @@ fn dinleyici(k: &Kulak, kes: &AtomicBool, tx: &Sender<Kayit>) {
     let acilis = Instant::now();
     let son = loop {
         let (grup, bas) = (RefCell::new(Grup::default()), Instant::now());
-        let yenile = || bas.elapsed() > YENILE && grup.borrow().bosta();
+        // Kayit kapanirken soz baslarsa `bosta` geri doner; karar unutulmasin.
+        let yenilendi = std::cell::Cell::new(false);
+        let yenile = || {
+            yenilendi.set(yenilendi.get() || bas.elapsed() > YENILE && grup.borrow().bosta());
+            yenilendi.get()
+        };
         let sonuc = (k.dinle)(
             &ayar,
             &Denetim {
@@ -322,7 +327,8 @@ fn dinleyici(k: &Kulak, kes: &AtomicBool, tx: &Sender<Kayit>) {
         if (k.dur)() || kes.load(Ordering::SeqCst) {
             break Son::Dur;
         }
-        let yenilendi = yenile() || bas.elapsed() > EN_UZUN;
+        // Ses kartinin saati duvar saatinden biraz hizli olabilir.
+        let yenilendi = yenile() || bas.elapsed() > EN_UZUN - Duration::from_secs(5);
         // Kayit bos ya da hatali bitse de o ana kadar verilmeyen parcalar yazilir.
         let (pcm, hata) = match sonuc {
             Ok(p) => (p.unwrap_or_default(), None),

@@ -216,7 +216,7 @@ fn deger_adlari(a: &Anahtar) -> Vec<String> {
 }
 
 /// Gorev Yoneticisi'nde kapatilmis mi? Ilk baytin tek olmasi "devre disi" demektir.
-fn kapali(kok: HKEY, tur: &str, ad: &str) -> bool {
+pub(crate) fn kapali(kok: HKEY, tur: &str, ad: &str) -> bool {
     let yol = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{tur}");
     let mut b = [0u8; 64];
     let mut n = b.len() as u32;
