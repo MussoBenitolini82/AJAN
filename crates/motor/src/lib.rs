@@ -44,6 +44,7 @@ pub struct Engine {
     /// Ayni anda tek is: bakma ve eylem birbirine karismaz.
     run: Mutex<()>,
     busy: AtomicBool,
+    ogretmen: AtomicBool,
     popups: Option<PopupFn>,
     pointer: Option<PointerFn>,
     overlay: Option<OverlayFn>,
@@ -155,6 +156,7 @@ impl Engine {
             bitis: Default::default(),
             run: Mutex::new(()),
             busy: AtomicBool::new(false),
+            ogretmen: AtomicBool::new(false),
             popups: None,
             pointer: None,
             overlay: None,
@@ -245,6 +247,14 @@ impl Engine {
         }
         // Onay beklerken kip degistiyse izin eski kip icindi.
         if self.mode_turn() != turn { Err(Error::Paused) } else { Ok(()) }
+    }
+
+    pub fn ogretmen_ayarla(&self, acik: bool) {
+        self.ogretmen.store(acik, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn ogretmen_mi(&self) -> bool {
+        self.ogretmen.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn mode(&self) -> Mode {

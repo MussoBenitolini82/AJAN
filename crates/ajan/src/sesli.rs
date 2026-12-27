@@ -289,6 +289,137 @@ fn niyet_bul(m: &str, uyandirma: Option<&str>, is_surerken: bool, ornek: usize, 
     }
 }
 
+/// Hoparlorden okunurken kaydedilen soz kimin?
+#[derive(Debug, PartialEq, Eq)]
+enum Karisim {
+    Yanki,
+    /// Kullanici da konustu ama sozu yankidan ayrilamiyor.
+    Karisik,
+    Temiz,
+}
+
+/// Yanki cogu zaman yanlis yazilir ("yağmurlu" -> "yağmur"): yakin sozcukler de okunandan sayilir.
+fn benzer(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().min(b.len()) < 4 {
+        return false;
+    }
+    let mut satir: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut capraz = satir[0];
+        satir[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let yeni = (capraz + usize::from(x != y)).min(satir[j] + 1).min(satir[j + 1] + 1);
+            capraz = std::mem::replace(&mut satir[j + 1], yeni);
+        }
+    }
+    satir[b.len()] * 3 <= a.len().max(b.len())
+}
+
+fn karisim(duyulan: &str, soylenen: &str) -> Karisim {
+    let sozcukler = |s: &str| -> Vec<String> {
+        fold(s).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+    };
+    let (d, s) = (sozcukler(duyulan), sozcukler(soylenen));
+    let yabanci = d.iter().filter(|w| !s.iter().any(|x| benzer(w, x))).count();
+    match () {
+        _ if yabanci < 2 => Karisim::Yanki,
+        _ if yabanci * 4 >= d.len() * 3 => Karisim::Temiz,
+        _ if yabanci * 5 >= d.len() * 2 => Karisim::Karisik,
+        _ => Karisim::Yanki,
+    }
+}
+
+/// Canli modda is surerken "dur" sozun basindaysa da durdurur: "Dur, yanlış oldu". "Durdur, …" ve "iptal, …"
+/// noktalama ister: "Durdur müziği" bir istektir.
+fn canli_dur(m: &str, uy: Option<&str>) -> bool {
+    let k = uyandirma_sonrasi(m, Some(AJAN)).or_else(|| uyandirma_sonrasi(m, uy)).unwrap_or(m);
+    let k = k.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let ilk = k.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
+    let ayri = k[ilk.len()..].chars().next().is_none_or(|c| !c.is_whitespace() && c != '\'' && c != '’');
+    match fold(ilk).as_str() {
+        "dur" => true,
+        "durdur" | "iptal" | "vazgec" | "stop" => ayri,
+        _ => dur_sozu(k),
+    }
+}
+
+/// "Dur, kalınlığı 10 mm yap": durdurmanin ardindan ne yapilacagi da soylendi. Donen: "dur"dan sonrasi.
+/// Emirle bitmeyen her soz ("Dur, yanlış oldu", "Dur, gönderme") yalniz durdurur.
+pub(crate) fn dur_duzeltmesi<'a>(m: &'a str, uy: Option<&str>) -> Option<&'a str> {
+    const EMIR: &[&str] = &[
+        "yap", "ac", "kapat", "yaz", "gonder", "yolla", "sec", "tikla", "bas", "ciz", "sil", "ekle", "koy", "tasi", "degistir", "kaydet",
+        "goster", "git", "olsun", "kullan", "cevir", "kaldir", "yuvarla", "buyut", "kucult", "indir", "cikar", "del", "dondur",
+    ];
+    let k = uyandirma_sonrasi(m, Some(AJAN)).or_else(|| uyandirma_sonrasi(m, uy)).unwrap_or(m);
+    let k = k.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let ilk = k.split(|c: char| !c.is_alphanumeric()).next()?;
+    let kalan = k[ilk.len()..].trim_start_matches(|c: char| !c.is_alphanumeric());
+    let f = fold(kalan);
+    let v: Vec<&str> = f.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    (fold(ilk) == "dur" && v.len() >= 2 && v.last().is_some_and(|s| EMIR.contains(s))).then_some(kalan)
+}
+
+/// Kayit surerken: "dur"dan sonra soz suruyorsa duzeltme olabilir, sonu beklenir.
+fn dur_surer(m: &str, uy: Option<&str>) -> bool {
+    let k = uyandirma_sonrasi(m, Some(AJAN)).or_else(|| uyandirma_sonrasi(m, uy)).unwrap_or(m);
+    let f = fold(k);
+    let mut v = f.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    v.next() == Some("dur") && v.any(|w| w != "dur")
+}
+
+/// Yalniz onay ya da ret: bekleyen izne sesle cevap verilemez, sonraki soruya da kaymasin.
+fn onay_sozu(m: &str) -> bool {
+    const ONAY: &[&str] = &[
+        "evet", "hayir", "tamam", "tamamdir", "olur", "olmaz", "onay", "onayla", "onayliyorum", "izin", "ver", "veriyorum", "kabul", "et",
+        "ediyorum", "aynen", "dogru", "he", "hee", "tabii", "tabi", "elbette", "lutfen", "yes", "ok", "okey", "gonder", "yolla", "devam",
+    ];
+    fold(m).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).all(|w| ONAY.contains(&w))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CanliNiyet {
+    Niyet(Niyet),
+    /// Kullanici konustu ama sozu yarim ya da yankiyla karisik: yanlis is yapmaktansa yeniden sorulur.
+    Tekrar,
+}
+
+/// Canli Kontrol Modunda duyulan soz. Is surerken ve Ajan konusurken cagirma sozcugu istenmez; ayarda ozel
+/// sozcuk varsa o yine aranir. `kesik`: kayit soz bitmeden kapandi.
+fn canli_niyet(m: &str, uy: Option<&str>, siki: bool, kesik: bool, yanki: Option<&str>) -> CanliNiyet {
+    use CanliNiyet::{Niyet as N, Tekrar};
+    if siki && yanki.is_none() && canli_dur(m, uy) {
+        // Yarida kesilen sozun gerisi bilinmez: yalniz durulur.
+        if let Some(k) = dur_duzeltmesi(m, uy).filter(|_| !kesik) {
+            return N(Niyet::Is(format!("Dur, {k}")));
+        }
+        return N(Niyet::Dur);
+    }
+    let temel = niyet_bul(m, uy, siki, 0, yanki);
+    if matches!(temel, Niyet::Dur | Niyet::Kapat) || (!siki && yanki.is_none()) {
+        return N(temel);
+    }
+    let Some(k) = uyandirma_ayikla(m, uy) else { return N(Niyet::Yok) };
+    match yanki.map(|y| karisim(m, y)) {
+        Some(Karisim::Yanki) => return N(Niyet::Yok),
+        Some(Karisim::Karisik) => return Tekrar,
+        Some(Karisim::Temiz) | None => {}
+    }
+    let k = match uyandirma_sonrasi(&k, Some(AJAN)) {
+        Some(s) => s.to_string(),
+        None => k,
+    };
+    // Tek sozcuk cogu zaman gurultudur; bilinen komutsa gecer.
+    let tek = k.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).count() < 2;
+    if onay_sozu(&k) || (tek && !crate::agiz::bitmis_mi(&k) && crate::aninda::sinifla(&k).is_none()) {
+        return N(Niyet::Yok);
+    }
+    if kesik { Tekrar } else { N(Niyet::Is(k)) }
+}
+
 /// Whisper `initial_prompt` icin temel Turkce/Ingilizce bilgisayar komut terimleri.
 const TEMEL_IPUCU_TERIMLERI: &[&str] = &[
     "Ajan", "Riot Games", "Riot Client", "League of Legends", "LoL", "Valorant", "Steam",
@@ -384,6 +515,10 @@ const YANKI_PAYI: Duration = Duration::from_millis(1500);
 const YANKI_SONU: Duration = Duration::from_millis(350);
 /// Hoparlorden okurken kayit kisa tutulur: araya giren "dur" beklemesin.
 const YANKILI_EN_UZUN: Duration = Duration::from_secs(4);
+/// Hoparlorden okurken bu kadar uzun kayit `YANKILI_EN_UZUN` ile kesilmis olabilir (ornek).
+const YANKILI_KESIK: usize = 16_000 * 7 / 2;
+/// Is surerken bu kadar uzun kesintisiz ses istek degil, videodur (ornek).
+const ARKA_KESINTISIZ: usize = 16_000 * 19;
 /// Kulaklikla bu kadar konusulunca (bastaki ~0,3 sn sessizlik dahil) Ajan susar: oksuruk kesmesin.
 const ARAYA_GIRME: Duration = Duration::from_millis(700);
 /// Bitmis gorunen cumlede bu kadar sessizlik yeter.
@@ -604,6 +739,9 @@ pub struct Ses {
     hazirlik: std::sync::OnceLock<Hazirlik>,
     /// Surekli konusmanin sesli cevabi.
     pub agiz: Arc<crate::agiz::Agiz>,
+    /// Testler ortak mod bayragini degistirip birbirini etkilemesin.
+    #[cfg(test)]
+    canli_dene: AtomicBool,
 }
 
 /// `kayit`, `parca`nin sondaki sessizligi kisaltilmis ya da uzamis hali mi? Oyleyse yeniden cevirmek ayni sonucu verir.
@@ -766,7 +904,17 @@ impl Ses {
             onceden: Mutex::default(),
             hazirlik: Default::default(),
             agiz: Arc::default(),
+            #[cfg(test)]
+            canli_dene: AtomicBool::new(false),
         }
+    }
+
+    /// Kullanici Canli Kontrol Modunu acti mi?
+    fn canli(&self) -> bool {
+        #[cfg(test)]
+        return self.canli_dene.load(Ordering::SeqCst);
+        #[cfg(not(test))]
+        crate::canli::acik()
     }
 
     pub fn hazirligi_bagla(&self, f: impl Fn(&str, Weak<()>) -> bool + Send + Sync + 'static) {
@@ -930,7 +1078,7 @@ impl Ses {
                     hata_molasi: Duration::from_secs(2),
                 },
                 soylenen: &|| ses::konus::soylenen(YANKI_PAYI),
-                sustur: &|| s.agiz.sus(),
+                sustur: &|| if s.canli() { s.agiz.araya_gir() } else { s.agiz.sus() },
             };
             s.sohbet_dongusu(no, &u, &stop, &mesgul, &isler, &kulaklar);
         });
@@ -978,7 +1126,12 @@ impl Ses {
             }
             kulak.bayrak.sifirla(false);
             let uy = crate::ayarlar::Ayarlar::yukle().uyandirma.filter(|u| !u.trim().is_empty());
-            let uy = uy.as_deref().or(arka.then_some(AJAN));
+            let canli = self.canli();
+            let uy = uy.as_deref();
+            let ozel_uy = uy;
+            let uy = uy.or((arka && !canli).then_some(AJAN));
+            // Ajan susunca kapanan kayitta kullanicinin sozu yarim kalmis olabilir.
+            let kesik = Cell::new(false);
             let (konustu, ornek, soylenen) = (Cell::new(false), Cell::new(0), RefCell::new(None));
             // Kullanici Ajan konusurken konustu.
             let ustune = Cell::new(false);
@@ -1002,7 +1155,13 @@ impl Ses {
                                 if soylenen.borrow().is_some() { !simdi } else { !konustu.get() && simdi != basta_yankili }
                             },
                             // Is surerken kayit atilmaz: icinde "dur" olabilir.
-                            bitir: &|| (d.bitir)() || (arka && soylenen.borrow().is_some() && !yankili().is_some_and(|s| s.gecen.is_none())),
+                            bitir: &|| {
+                                let sustu = arka && soylenen.borrow().is_some() && !yankili().is_some_and(|s| s.gecen.is_none());
+                                if sustu {
+                                    kesik.set(true);
+                                }
+                                sustu || (d.bitir)()
+                            },
                             izle: &|a| {
                                 if !a.sure.is_zero() {
                                     if !arka && !konustu.replace(true) && !yankili().is_some_and(|s| s.gecen.is_none()) {
@@ -1016,7 +1175,7 @@ impl Ses {
                                         } else {
                                             kulakta.replace(Some(s.metin));
                                             // Sondaki sessizlik konusma degildir.
-                                            if !arka && a.sure.saturating_sub(a.sessiz) >= ARAYA_GIRME {
+                                            if (!arka || canli) && a.sure.saturating_sub(a.sessiz) >= ARAYA_GIRME {
                                                 (kulaklar.sustur)();
                                             }
                                         }
@@ -1046,10 +1205,10 @@ impl Ses {
                 &|m| match uyandirma_sonrasi(m, uy) {
                     // "Ajan…" deyip duraksadi: istegi simdi gelecek.
                     Some("") => uy.is_some(),
-                    Some(k) => devam_bekler(k),
+                    Some(k) => devam_bekler(k) || (canli && uyandirma_sonrasi(k, Some(AJAN)) == Some("")),
                     None => false,
                 },
-                &|m| matches!(niyet_bul(m, uy, false, 0, None), Niyet::Dur | Niyet::Kapat),
+                &|m| matches!(niyet_bul(m, uy, false, 0, None), Niyet::Dur | Niyet::Kapat) || (canli && arka && canli_dur(m, uy) && !dur_surer(m, uy)),
             );
             // Bekleyen duyurular bir sonraki dinlemeyi beklemesin; o hic gelmeyebilir.
             // Mikrofonu dugme aldiysa kullanici konusuyordur.
@@ -1099,11 +1258,29 @@ impl Ses {
             // Yalniz cevap okunuyorken "dur" sesi keser; konusma ve is surer.
             if ustune.get() && susturur_mu(&m, uy, siki, soylenen.borrow().as_deref()) {
                 (kulaklar.sustur)();
+                // Canlida `sustur` yalniz suren sozu keser; "sus" diyen cevabin gerisini de istemiyor.
+                if canli {
+                    self.agiz.sus();
+                }
                 continue;
             }
-            let uy = uy.or(siki.then_some(AJAN));
+            // Mod bu arada kapandiysa cagirma sozcugu yeniden aranir.
+            let canli = canli && self.canli();
+            let uy = if canli { ozel_uy } else { uy.or(siki.then_some(AJAN)) };
             let niyet = match soylenen.borrow().as_deref() {
                 Some(y) if siki && karisik_dur(&m, y) => Niyet::Dur,
+                y if canli => {
+                    let kesik = kesik.get() || (y.is_some() && ornek.get() >= YANKILI_KESIK);
+                    match canli_niyet(&m, uy, siki, kesik, y) {
+                        CanliNiyet::Niyet(Niyet::Is(_)) if arka && ornek.get() >= ARKA_KESINTISIZ => Niyet::Yok,
+                        CanliNiyet::Niyet(n) => n,
+                        CanliNiyet::Tekrar => {
+                            (kulaklar.sustur)();
+                            u.say("Sözünü tam duyamadım, baştan söyler misin?");
+                            continue;
+                        }
+                    }
+                }
                 y => niyet_bul(&m, uy, siki, ornek.get(), y),
             };
             let komut = match niyet {
@@ -1120,10 +1297,15 @@ impl Ses {
                 Niyet::Yok => continue,
                 Niyet::Is(k) => k,
             };
-            self.agiz.yeni_tur();
+            // Duzeltme suren ise de verilebilir: o isin turu kapanmaz, yalniz sesi kesilir.
+            let surene = canli && siki;
+            if surene { self.agiz.araya_gir() } else { self.agiz.yeni_tur() }
             u.say(&format!("Duydum: {komut}"));
             if isler.send((komut, true)).is_err() {
                 break;
+            }
+            if surene {
+                continue;
             }
             // Cubuk is parcaciginin gorevi almasi icin kisa bekleme.
             std::thread::sleep(Duration::from_millis(250));
@@ -1835,7 +2017,12 @@ mod tests {
 
     /// Mesgul iken sirayla `sozler`i duyan oturum. Sozler bitince oturum kapanir. (yuzey, istekler, stop, on kulak sayisi)
     fn iste_dinle(sozler: &[&str], soylenen: Option<&str>, uzun: bool) -> (Vec<String>, Vec<String>, GuardState, usize) {
+        modda_dinle(false, sozler, soylenen, uzun)
+    }
+
+    fn modda_dinle(canli: bool, sozler: &[&str], soylenen: Option<&str>, uzun: bool) -> (Vec<String>, Vec<String>, GuardState, usize) {
         let (ses, u, stop) = (Ses::new(), SahteYuzey::default(), StopToken::new());
+        ses.canli_dene.store(canli, Ordering::SeqCst);
         let (tx, rx) = channel();
         let (sira, on) = (Cell::new(0), Cell::new(0));
         let kulaklar = Kulaklar {
@@ -1885,6 +2072,61 @@ mod tests {
         drop(tx);
         let k = u.0.lock().unwrap().clone();
         (k, rx.iter().map(|(m, sesli)| { assert!(sesli); m }).collect(), stop.state(), on.get())
+    }
+
+    #[test]
+    fn canli_modda_is_surerken_duzeltme_cagirmadan_gider() {
+        let (k, istek, durum, _) = modda_dinle(true, &["Hayır, soldakine tıkla", "Ajan, sesi kıs", "Ajan…", "Chrome'u aç"], None, false);
+        assert_eq!(istek, ["Hayır, soldakine tıkla", "sesi kıs", "Chrome'u aç"], "{k:?}");
+        assert_eq!(durum, GuardState::Ready);
+        // Mod kapaliyken eskisi gibi.
+        assert!(iste_dinle(&["Hayır, soldakine tıkla"], None, false).1.is_empty());
+        // Bekleyen izne sesle cevap verilemez; gurultu istek olmaz.
+        let (_, istek, durum, _) = modda_dinle(true, &["evet", "izin ver", "Tamam, onayla.", "...", "hmm"], None, false);
+        assert!(istek.is_empty() && durum == GuardState::Ready, "{istek:?}");
+    }
+
+    #[test]
+    fn canli_modda_dur_ve_iptal_once_gelir() {
+        for m in ["Dur.", "Ajan, dur", "iptal", "Dur, yanlış oldu", "dur dur dur", "İptal, vazgeçtim", "Vazgeç"] {
+            for uzun in [false, true] {
+                let (_, istek, durum, _) = modda_dinle(true, &[m, "Chrome'u aç"], None, uzun);
+                assert!(istek.is_empty() && durum == GuardState::Stopped, "{m}: {istek:?}");
+            }
+        }
+        // Ne yapilacagi da soylendiyse is durup duzeltmeyle surer.
+        for m in ["Dur, kalınlığı 10 mm yap", "Ajan, dur kalınlığı 10 mm yap."] {
+            let (_, istek, durum, _) = modda_dinle(true, &[m], None, false);
+            assert!(istek.len() == 1 && istek[0].starts_with("Dur, kalınlığı 10 mm yap") && durum == GuardState::Ready, "{m}: {istek:?}");
+        }
+        for m in ["Dur, gönderme", "Dur, yanlış oldu", "dur dur dur", "Durumu değiştir yap", "Dur yap"] {
+            assert!(dur_duzeltmesi(m, None).is_none(), "{m}");
+        }
+        assert!(dur_surer("Dur, kalınlığı", None) && !dur_surer("dur dur", None) && !dur_surer("Ajan, dur.", None));
+        for m in ["Durdur müziği", "Durumu göster", "İptal düğmesine bas"] {
+            assert!(!canli_dur(m, None), "{m}");
+        }
+        let s = Some("Dosyayı açıyorum, biraz sürebilir.");
+        assert_eq!(modda_dinle(true, &["dosyayı açıyorum dur"], s, true).2, GuardState::Stopped);
+    }
+
+    #[test]
+    fn canli_modda_kendi_sesi_istek_olmaz() {
+        let s = "Yarın hava yağmurlu olacak, şemsiye almayı unutma.";
+        let n = |m: &str, kesik| canli_niyet(m, None, true, kesik, Some(s));
+        // Yanlis yazilmis yanki da.
+        for m in ["Yarın hava yağmurlu olacak", "yarım hava yağmur olacak", "şemsiye almayı unut", "hava"] {
+            assert_eq!(n(m, false), CanliNiyet::Niyet(Niyet::Yok), "{m}");
+        }
+        assert_eq!(n("Soldaki pencereyi kapat", false), CanliNiyet::Niyet(Niyet::Is("Soldaki pencereyi kapat".into())));
+        // Yankiyla karisan ya da yarida kesilen soz calistirilmaz.
+        assert_eq!(n("hava yağmurlu soldaki pencereyi", false), CanliNiyet::Tekrar);
+        assert_eq!(n("Soldaki pencereyi kapat", true), CanliNiyet::Tekrar);
+        assert_eq!(canli_niyet("evet onayla", None, false, false, Some(s)), CanliNiyet::Niyet(Niyet::Yok));
+        // Ayardaki ozel sozcuk canlida da aranir.
+        assert_eq!(canli_niyet("Sesi biraz kıs", Some("jarvis"), true, false, None), CanliNiyet::Niyet(Niyet::Yok));
+        assert_eq!(canli_niyet("Jarvis, sesi kıs", Some("jarvis"), true, false, None), CanliNiyet::Niyet(Niyet::Is("sesi kıs".into())));
+        assert_eq!(canli_niyet("Jarvis, dur", Some("jarvis"), true, false, None), CanliNiyet::Niyet(Niyet::Dur));
     }
 
     /// Is yokken Ajan cevabini okurken duyulan soz. (giden istekler, susturma sayisi, oturum acik kaldi mi)

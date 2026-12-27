@@ -220,6 +220,20 @@ pub(crate) fn birakma_olayi(basili: std::time::Duration) -> UiEvent {
     if basili >= BASILI_SAYILIR { UiEvent::MicHoldEnd } else { UiEvent::MicTap }
 }
 
+/// Kapatma ve durum disindaki her `/canli` komutu ve modu anan her soz acma sayilir; fazlasi yalniz gercek tus ister.
+fn canli_acar(komut: &str) -> bool {
+    let k: String = komut.chars().map(|c| match c { 'ı' | 'İ' | 'I' => 'i', 'ö' | 'Ö' => 'o', 'ğ' | 'Ğ' => 'g', c => c.to_ascii_lowercase() }).collect();
+    let k = k.split_whitespace().collect::<Vec<_>>().join(" ");
+    // `canli::komut` bastaki "ajan" sozcugunu atar.
+    let k = k.strip_prefix("ajan").map_or(k.as_str(), |k| k.trim_start_matches([',', ' ']));
+    let anar = k.contains("canli kontrol") || k.contains("canli mod") || k.contains("ogretmen mod");
+    if !k.trim_start().starts_with('/') && anar && !k.contains("kapat") {
+        return true;
+    }
+    let mut s = k.split_whitespace();
+    s.next().is_some_and(|k| k.trim_end_matches(['.', '!', '?']) == "/canli") && !matches!(s.next(), Some("kapat" | "durum"))
+}
+
 /// Imlecten onceki sozcugun basi (Ctrl+Geri).
 fn word_start(s: &[u16], at: usize) -> usize {
     let space = |i: usize| s[i] == 0x20;
@@ -439,6 +453,7 @@ impl Bar {
             "status": status,
             "mode": mode,
             "chat_mode": app.chat_mode.get(),
+            "canli_kip": app.canli.get(),
             "dinleme": app.dinleme.get().is_some(),
             "dark": app.tema().dark,
             "ada": app.ada.get(),
@@ -593,6 +608,11 @@ impl Bar {
             match v["type"].as_str().unwrap_or_default() {
                 "command" => {
                     if let Some(t) = v["text"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        // Ajan kendi cubuguna tiklayip mikrofon ve ekran izlemeyi acamaz.
+                        if canli_acar(t) && !recent_physical() {
+                            self.push_web_say("Canlı Kontrolü yalnız sen açabilirsin: düğmeye kendin bas.", true);
+                            continue;
+                        }
                         self.istendi.set(true);
                         app.emit(UiEvent::Command(t.to_string()));
                     }
@@ -1560,6 +1580,34 @@ window.ajanState({ status: "ready", dinleme: false, yuz: false }); E(!K.contains
 E(el("btnMic").title.startsWith("Konuş"), "konus ipucu");
 durum({ chat_mode: false }); E(el("btnMiniMic").title.includes("yazıya çevir"), "bitir ipucu");
 durum({ chat_mode: true }); E(el("btnMic").title.includes("atla"), "atla ipucu");
+
+// Canli Kontrol: dugmeler komut yolunu kullanir, taslagi korur; gosterge yalniz canliDurum ile degisir.
+window.ajanState({ status: "ready", dinleme: false, chat_mode: false });
+el("btnCollapse").dinle.click();
+E(!K.contains("canli-acik") && el("miniLabel").textContent === "Ajan", "canli baslangicta kapali");
+gonderilen(); el("btnCanli").dinle.click();
+E(el("canliPane").classList.contains("open") && el("drawer").classList.contains("open"), "canli paneli acilir");
+E(!gonderilen().includes("command"), "panel acmak modu acmaz");
+for (const [d, k] of [["canliAc", "ac"], ["canliOgretmen", "ogretmen"], ["canliKapat", "kapat"], ["canliSor", "durum"]]) {
+  giden.length = 0; el("cmd").value = "taslak"; el(d).dinle.click();
+  const g = giden.filter((x) => x.type === "command");
+  E(g.length === 1 && g[0].text === "/canli " + k && el("cmd").value === "taslak", "canli " + k);
+  E(!K.contains("canli-acik"), "tik gostergeyi degistirmez");
+}
+giden.length = 0; el("cmd").value = "/Canlı Öğretmen"; el("cmd").dinle.keydown({ key: "Enter", preventDefault() {} });
+E(giden.some((x) => x.type === "command" && x.text === "/canli ogretmen"), "Turkce yazim");
+giden.length = 0; window.canliDurum(1);
+E(K.contains("canli-acik") && !K.contains("canli-ogretmen") && el("miniLabel").textContent === "Canlı açık", "canli gosterge");
+E(/mikrofon.*ekran/.test(el("canliDurumYazi").textContent) && /mikrofon.*ekran/.test(el("miniBar").title), "mikrofon ve ekran uyarisi");
+window.canliDurum(2);
+E(K.contains("canli-ogretmen") && el("miniLabel").textContent === "Öğretmen" && el("canliOgretmen").classList.contains("secili"), "ogretmen");
+window.ajanState({ status: "ready", dinleme: false });
+E(K.contains("canli-acik") && el("miniLabel").textContent === "Öğretmen", "durum yenilenince gosterge kalir");
+el("btnCollapse").dinle.click(); E(!el("canliPane").classList.contains("open") && K.contains("canli-acik"), "daraltinca gosterge kalir");
+window.canliDurum(0); window.ajanState({ canli_kip: 1 }); E(K.contains("canli-acik"), "durumla gelen kip");
+window.ajanState({ canli_kip: 0 });
+E(!K.contains("canli-acik") && !K.contains("canli-ogretmen") && el("miniLabel").textContent === "Ajan", "canli kapandi");
+E(!giden.some((x) => x.type === "command"), "gosterge komut gondermez");
 process.exit(0);
 "#;
         let yol = std::env::temp_dir().join(format!("ajan-sayfa-{}.js", std::process::id()));
@@ -1568,6 +1616,15 @@ process.exit(0);
         let _ = std::fs::remove_file(&yol);
         let Ok(o) = o else { return };
         assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+    #[test]
+    fn canli_acma_kapatmadan_ayrilir() {
+        for k in ["/canli ac", "/canli ogretmen", "/canli", "/CANLI  ac", "Canlı kontrolü aç", "ajan, öğretmen moduna geç", "ajan /canli ac"] {
+            assert!(canli_acar(k), "{k}");
+        }
+        for k in ["/canli kapat", "/canli durum", "/canlilar", "canli ac", "/vram", "canlı kontrolü kapat", "canlı konuşalım"] {
+            assert!(!canli_acar(k), "{k}");
+        }
     }
     #[test]
     fn kisa_basis_tik_uzun_basis_basili_tutma() {

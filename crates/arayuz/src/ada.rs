@@ -554,7 +554,7 @@ impl Ada {
         let durgun = matches!(h.yuz, Yuz::Cizgi | Yuz::Hap | Yuz::Bitti) && !h.oynuyor() && self.basis.get().is_none();
         let tur = h.ileti.as_ref().map(|i| i.tur);
         let durmus = app.view() == Status::Stopped;
-        let hali = durgun.then_some((h.yuz, tur, durmus, app.ada_cam.get(), app.chat_mode.get(), app.izleme.get(), h.isik, h.ifade));
+        let hali = durgun.then_some((h.yuz, tur, durmus, app.ada_cam.get(), app.chat_mode.get(), app.izleme.get() || app.canli.get() != 0, h.isik, h.ifade));
         if hali.is_some() && h.cizildi == hali {
             return;
         }
@@ -703,7 +703,7 @@ fn ciz(app: &App, p: &Pen, h: &Hal, t: f32, dolum: f32, suren: Option<(u32, f32)
     let (x, y) = ((px(EN, h.dpi) as f32 - en) / 2.0, h.ust.x * u);
     let r = (boy / 2.0).min(if h.genis { 26.0 } else { 23.0 } * u);
     if h.yuz == Yuz::Cizgi {
-        let (dinler, izler) = (app.chat_mode.get(), app.izleme.get());
+        let (dinler, izler) = (app.chat_mode.get(), app.izleme.get() || app.canli.get() != 0);
         p.fill_f((x, y, en, boy), r, if dinler { MOR } else { TURKUAZ }, 0.95);
         if dinler && izler {
             p.fill_f((x + en / 2.0, y, en / 2.0, boy), r, TURKUAZ, 1.0);

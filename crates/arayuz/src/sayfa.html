@@ -641,6 +641,32 @@
   .cbtn.primary.dimmed { background: var(--surface); color: var(--dim); }
   .cbtn.stop-btn { background: var(--primary-bg); color: var(--primary-fg); }
   .cbtn.resume-btn { background: var(--ok); color: #052016; }
+
+  /* Canlı Kontrol: düğme, çekmecedeki şerit ve açıkken kalan uyarı */
+  #btnCanli { gap: 5px; font-family: inherit; font-size: 11.5px; font-weight: 600; }
+  #canliAd { display: none; }
+  .canli-acik #btnCanli { width: auto; height: 28px; padding: 0 9px; border-radius: 999px; background: #BE123C; color: #fff; text-shadow: none; }
+  .canli-acik.canli-ogretmen #btnCanli { background: #6D28D9; }
+  .canli-acik #canliAd { display: inline; }
+  html.canli-acik .mini-dot { display: block; width: 8px; height: 8px; background: var(--stop); }
+  html.canli-acik.canli-ogretmen .mini-dot { background: var(--listen); }
+  .canli-pane { display: none; flex-direction: column; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--border); }
+  .canli-pane.open, .canli-acik .canli-pane { display: flex; }
+  .canli-ust { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .canli-durum { min-width: 0; font-size: 12px; font-weight: 600; }
+  .canli-acik .canli-durum::before {
+    content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--stop);
+  }
+  .canli-acik.canli-ogretmen .canli-durum::before { background: var(--listen); }
+  .canli-dugmeler { display: flex; gap: 5px; flex-shrink: 0; }
+  .canli-dugmeler .qchip { padding: 4px 10px; }
+  .canli-dugmeler .qchip.secili { background: var(--primary-bg); color: var(--primary-fg); text-shadow: none; }
+  .canli-yardim { display: none; font-size: 11.5px; line-height: 1.4; color: var(--dim); }
+  .canli-pane.open .canli-yardim { display: block; }
+  #btnCanli:focus-visible, .canli-dugmeler .qchip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  @media (prefers-reduced-motion: no-preference) {
+    html.canli-acik .mini-dot, .canli-acik .canli-durum::before { animation: breathe 1.6s ease-in-out infinite; }
+  }
 </style>
 </head>
 <body>
@@ -803,6 +829,19 @@
         </div>
       </div>
 
+      <div class="canli-pane" id="canliPane" role="group" aria-label="Canlı Kontrol">
+        <div class="canli-ust">
+          <span class="canli-durum" id="canliDurumYazi" role="status">Canlı Kontrol kapalı</span>
+          <div class="canli-dugmeler">
+            <button class="qchip" id="canliAc" type="button" title="Canlı Kontrolü aç: mikrofon dinler, ekran izlenir">Aç</button>
+            <button class="qchip" id="canliOgretmen" type="button" title="Öğretmen modunu aç: mikrofon dinler, ekran izlenir">Öğretmen</button>
+            <button class="qchip" id="canliKapat" type="button" title="Canlı Kontrolü kapat">Kapat</button>
+            <button class="qchip" id="canliSor" type="button" title="Şu anki durumu sor">Durum</button>
+          </div>
+        </div>
+        <div class="canli-yardim">Açıkken Ajan mikrofonu dinler ve ekranı izler. Aç: sesinle birlikte çalışır. Öğretmen: anlatarak yol gösterir. Onaylar yine sorulur; işi durdurmak için iki kez Esc. “Canlı kontrolü aç”, “öğretmen modunu aç” ya da “canlı kontrolü kapat” demen de yeter.</div>
+      </div>
+
       <div class="slash-menu" id="slashMenu"></div>
     </div>
 
@@ -871,6 +910,12 @@
       </button>
 
       <div class="actions">
+        <button class="cbtn" id="btnCanli" type="button" title="Canlı Kontrol (kapalı)" aria-label="Canlı Kontrol" aria-controls="canliPane" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/>
+          </svg>
+          <span id="canliAd"></span>
+        </button>
         <button class="cbtn" id="btnMic" type="button" title="Konuş (tıkla ya da basılı tut)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
             <rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><line x1="12" y1="18" x2="12" y2="22"/>
@@ -913,6 +958,7 @@ let dinleme = null;          // dinlerken gecen saniye
 let onizleme = "";           // gorunen gecici metin
 let onizlemeKapali = false;  // kullanici balonu kapatti
 let ayarGeldi = false;       // form dosyadaki degerleri gosteriyor
+let canliKip = 0;            // 0 kapali, 1 canli, 2 ogretmen; yalniz canliDurum degistirir
 
 function cancelPendingStatus() {
   if (statusRaf) { cancelAnimationFrame(statusRaf); statusRaf = 0; }
@@ -996,6 +1042,10 @@ const SLASH_CMDS = [
   { cmd: "/goster", desc: "Göster (Rehber) modu — ekranda işaretle" },
   { cmd: "/yap", desc: "Yap (Sürüş) modu — doğrudan uygula" },
   { cmd: "/sohbet", desc: "Canlı konuşma: sürekli dinler, sesli cevap verir" },
+  { cmd: "/canli ac", desc: "Canlı Kontrol: mikrofonu dinler, ekranı izler" },
+  { cmd: "/canli ogretmen", desc: "Öğretmen: dinler, izler, anlatarak yol gösterir" },
+  { cmd: "/canli kapat", desc: "Canlı Kontrolü kapat" },
+  { cmd: "/canli durum", desc: "Canlı Kontrol açık mı?" },
   { cmd: "/seslicevap", desc: "Söyleyerek sorduğuna sesli cevap (aç | kapat)" },
   { cmd: "/izle", desc: "Ekranı izle: hata | <koşul> | bırak" },
   { cmd: "/gecmis", desc: "Son görevler ve tek tıkla tekrarla" },
@@ -1150,6 +1200,7 @@ function setView(mode) {
   $("dragBar").classList.toggle("hidden", mode === "mini");
   $("drawer").classList.toggle("open", mode === "drawer");
   if (mode !== "drawer") {
+    canliPanel(false);
     activeTab = "chat";
     $("settingsPane").classList.remove("open");
     $("histPane").classList.remove("open");
@@ -1171,6 +1222,41 @@ function setView(mode) {
 function setDrawer(open) {
   setView(open ? "drawer" : "mini");
 }
+
+function canliPanel(ac) {
+  $("canliPane").classList.toggle("open", ac);
+  $("btnCanli").setAttribute("aria-expanded", String(ac));
+}
+$("btnCanli").addEventListener("click", () => {
+  const ac = !drawerOpen || !$("canliPane").classList.contains("open");
+  if (!drawerOpen) setDrawer(true);
+  canliPanel(ac);
+});
+for (const [id, komut] of [["canliAc", "ac"], ["canliOgretmen", "ogretmen"], ["canliKapat", "kapat"], ["canliSor", "durum"]]) {
+  $(id).addEventListener("click", () => {
+    // Yazilmakta olan metin korunur.
+    const taslak = $("cmd").value;
+    sendText("/canli " + komut);
+    $("cmd").value = taslak;
+    updateMainBtn();
+  });
+}
+
+// Gosterge tiklamayla degil, yalniz uygulamanin bildirdigi gercek durumla degisir.
+window.canliDurum = function(kip) {
+  canliKip = kip === 1 || kip === 2 ? kip : 0;
+  const ad = ["", "Canlı", "Öğretmen"][canliKip];
+  const kok = document.documentElement.classList;
+  kok.toggle("canli-acik", canliKip > 0);
+  kok.toggle("canli-ogretmen", canliKip === 2);
+  $("canliAd").textContent = ad;
+  $("canliDurumYazi").textContent = ad ? ad + " açık · mikrofon ve ekran" : "Canlı Kontrol kapalı";
+  $("btnCanli").title = ad ? ad + " açık: mikrofon dinleniyor, ekran izleniyor. Ayrıntı için tıkla" : "Canlı Kontrol (kapalı)";
+  $("miniBar").title = ad ? ad + " açık: mikrofon dinleniyor, ekran izleniyor" : "Tıkla: Ajan'a sor";
+  $("canliAc").classList.toggle("secili", canliKip === 1);
+  $("canliOgretmen").classList.toggle("secili", canliKip === 2);
+  miniEtiket();
+};
 
 function updateSlashMenu() {
   const v = sade($("cmd").value.trim());
@@ -1282,6 +1368,8 @@ function sendText(v) {
   if (!v) return;
   $("slashMenu").classList.remove("open");
   const low = sade(v);
+  // "/Canlı Aç" da ayni komuttur.
+  if (/^\/canli(\s|$)/.test(low)) v = low;
   if (low === "/goster") { $("cmd").value = ""; post({ type: "mode", mode: "guide" }); updateMainBtn(); return; }
   if (low === "/yap") { $("cmd").value = ""; post({ type: "mode", mode: "drive" }); updateMainBtn(); return; }
   if (low === "/sohbet") { $("cmd").value = ""; post({ type: "chat_toggle" }); updateMainBtn(); return; }
@@ -1580,6 +1668,7 @@ window.ajanKonusma = (d) => yuz.konus(d);
 window.ajanState = function(s) {
   const dinliyordu = state.status === "listening";
   state = Object.assign(state, s);
+  if (s.canli_kip !== undefined) window.canliDurum(s.canli_kip);
   document.documentElement.setAttribute("data-theme", state.dark ? "dark" : "light");
   document.documentElement.classList.toggle("cam", !!state.ada_cam);
   if (document.documentElement.classList.toggle("ada", !!state.ada) !== adaydi) {
@@ -1667,7 +1756,8 @@ function miniEtiket() {
   $("barSure").textContent = t;
   $("miniLabel").textContent = t ? t :
     state.status === "listening" ? "Dinliyorum…" :
-    state.status === "working" ? "Çalışıyor…" : "Ajan";
+    state.status === "working" ? "Çalışıyor…" :
+    ["Ajan", "Canlı açık", "Öğretmen"][canliKip];
 }
 
 // Dinlerken saniyede ~10 kez gelir: yalniz etiket ve dalga degisir, pencere boyutu degismez.

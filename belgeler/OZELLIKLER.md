@@ -66,6 +66,8 @@ Bu özelliklerin modele giden metni araçsız gönderilir; not, PDF ve ders dök
 - [~] İmleç hızı (`imlec_hizi`): Ayarlar'dan yavaş, normal ya da hızlı
 - [~] Windows’ta ham mikrofon sesi seçeneği sürücü efektlerini atlamayı dener. Desteklenmiyorsa konuşma kipine döner. Sürekli dinlemede değişiklik yeni oturumda uygulanır.
 - [~] Konuşurken hazırlık (`konusurken_ac`, isteğe bağlı): sağ Ctrl ile konuşurken adı geçen WhatsApp, Spotify, Discord ya da Steam, söz bitmeden açılmaya başlar; ekrandaki bir şeyden söz ediliyorsa beklenir
+- [~] Canlı Kontrol (“canlı kontrolü aç”, çubuktaki düğme): Ajan sürekli dinler ve ekranın değiştiğini izler; iş sürerken söylenen düzeltme (“hayır, Mehmet'e gönder”) baştan başlamadan işe katılır, her adımın sonucu ekranda denetlenir, etkisiz tekrar ve art arda hata işi durdurur. Kendiliğinden açılmaz; banka, parola ve yönetici pencerelerinin içeriğine bakmaz
+- [~] Öğretmen modu (“öğretmen modunu aç”): sıradaki adımı ekranda işaretler ve anlatır, tıklamaz ve yazmaz
 - [~] Konuşarak araya girme: iş sürerken “dur” ya da “Ajan, …”
 - [~] Yüz (`yuz`, açık gelir): adada ve sohbette iki göz ile ağız; dinlerken, düşünürken, çalışırken, konuşurken, iş bitince ve olmayınca ifadesi değişir, ağzı sesle oynar, gözleri Ajan'ın imlecini (sohbette fareyi) izler
 - [~] Cam kenar (`cam_kenar`, açık gelir): Ajan ekrana bakarken ekranın dört kenarında cam çerçeve belirir, `/izle` sürerken kalır; tıklamayı geçirir, Ajan'ın aldığı görüntüye girmez

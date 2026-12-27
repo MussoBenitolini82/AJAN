@@ -18,6 +18,8 @@ struct Akis {
     harf: usize,
     /// Kullanici susturdu ya da sinir doldu: bu turda bir sey okunmaz.
     kapali: bool,
+    /// Canli modda araya girildi: suren parcanin gerisi okunmaz, sonraki parca okunur.
+    araya: bool,
     /// Gecerli tur; eskisinden gec gelen metin okunmaz.
     no: u64,
     /// Turun kesin cevabi daha gelmedi.
@@ -38,6 +40,9 @@ impl Akis {
 
     /// `ham`: parcanin simdiye kadarki tamami. Yeni biten cumleler.
     fn akan(&mut self, ham: &str) -> Option<String> {
+        if self.araya {
+            return None;
+        }
         let ham = ham.trim_start();
         let kalan = ham.strip_prefix(self.okunan.as_str())?;
         let son = cumle_sonu(kalan)?;
@@ -49,6 +54,10 @@ impl Akis {
     /// Kesin cevap: akarken okunan yinelenmez.
     fn bitti(&mut self, metin: &str) -> Option<String> {
         let (metin, okunan) = (metin.trim(), std::mem::take(&mut self.okunan));
+        // Kesilen cevabin gerisi susar; duzeltmeden sonra bambaska bir cevap geldiyse okunur.
+        if std::mem::take(&mut self.araya) && metin.starts_with(okunan.trim_end()) {
+            return None;
+        }
         let kalan = metin.strip_prefix(okunan.trim_end()).unwrap_or(metin);
         self.sinirla(kalan)
     }
@@ -330,6 +339,13 @@ impl Agiz {
         self.kes();
     }
 
+    /// Canli modda is surerken araya girildi: ses hemen kesilir ama tur surer; duzeltmeden sonraki sozler okunur.
+    pub fn araya_gir(&self) {
+        let mut a = kilit(&self.akis);
+        a.araya = a.suren && !a.okunan.is_empty();
+        self.kes();
+    }
+
     /// Modelin cevabini okuyacak tur; ses kapaliysa None.
     pub fn tur(self: &Arc<Self>, soylendi: bool) -> Option<Sozcu> {
         self.okunur(soylendi).then(|| Sozcu { no: kilit(&self.akis).yeni_tur(true), agiz: self.clone() })
@@ -404,6 +420,7 @@ impl Sozcu {
     pub fn parca_basi(&self) {
         self.turda(|a| {
             a.okunan.clear();
+            a.araya = false;
             None
         });
     }
@@ -753,6 +770,34 @@ mod testler {
         // Ayni cumle sonradan yeniden haber verilirse okunur.
         g.duyuru("Buldum. Açtım.", false);
         assert_eq!(kilit(&g.giden).len(), 4);
+    }
+
+    /// Canli modda araya girince yalniz suren soz kesilir; duzeltmenin cevabi okunur.
+    #[test]
+    fn araya_girince_tur_surer() {
+        let g = acik_agiz();
+        let t = g.tur(false).unwrap();
+        t.akan("Soldakini açıyorum. Son");
+        g.araya_gir();
+        t.akan("Soldakini açıyorum. Sonra kapatırım. x");
+        t.parca_basi();
+        t.akan("Sağdakini açtım. x");
+        assert_eq!(*kilit(&g.giden), ["Soldakini açıyorum.", KES, "Sağdakini açtım."]);
+        // Ayni cevabin gerisi susar, baska cevap okunur.
+        for (son, okunur) in [("Bir oldu. İki oldu.", false), ("Yeni cevap.", true)] {
+            let t = g.tur(false).unwrap();
+            t.akan("Bir oldu. x");
+            g.araya_gir();
+            t.bitti(son);
+            assert_eq!(kilit(&g.giden).last().unwrap() != KES, okunur, "{son}");
+        }
+        // "Sus" butun turu susturur.
+        let t = g.tur(false).unwrap();
+        t.akan("Üç oldu. x");
+        g.sus();
+        t.parca_basi();
+        t.akan("Dört oldu. x");
+        assert_eq!(kilit(&g.giden).last().unwrap(), KES);
     }
 
     /// Cevap bitip ekrana yazilmadan kullanici yeni bir sey istedi: kesilen cevap bastan okunmaz.

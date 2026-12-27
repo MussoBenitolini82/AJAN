@@ -60,6 +60,7 @@ pub(crate) enum Cmd {
     /// Dinlerken gecen saniye ve ses duzeyi; None: dinleme bitti.
     Dinleme(Option<(u32, f32)>, bool),
     Is(bool),
+    Canli(u8),
     Onizleme(String),
     Mode(Mode),
     /// Yalniz sayfanin yurutebildigi komut (`/ayarlar`, `/gecmis`...).
@@ -96,6 +97,7 @@ pub(crate) struct App {
     pub theme: Cell<Theme>,
     pub mode: Cell<Mode>,
     pub chat_mode: Cell<bool>,
+    pub canli: Cell<u8>,
     /// Ekran izleniyor.
     pub izleme: Cell<bool>,
     pub dinleme: Cell<Option<(u32, f32)>>,
@@ -457,6 +459,7 @@ impl App {
             theme: Cell::new(theme()),
             mode: Cell::new(p.cfg.mode),
             chat_mode: Cell::new(false),
+            canli: Cell::new(0),
             izleme: Cell::new(false),
             dinleme: Cell::new(None),
             konustu: Cell::new(false),
@@ -845,6 +848,15 @@ impl App {
                 }
             }
             Cmd::Is(on) => self.is.set(on),
+            Cmd::Canli(kip) => {
+                self.canli.set(kip);
+                // Canli kontrolde de ekrana bakiliyor: cam kenar gorunur.
+                if !self.izleme.get() {
+                    self.kenar.borrow_mut().izle(kip != 0, None);
+                    self.kenar_kare();
+                }
+                if let Some(b) = self.bar.get() { b.sync_web(self); }
+            }
             Cmd::Say(s) => {
                 self.say(&s);
                 self.ada_soyle(&s, if s.trim_end().ends_with('…') || s.starts_with("Duydum: ") { Tur::Surer } else { Tur::Bilgi });
@@ -895,7 +907,7 @@ impl App {
             }
             Cmd::Izleme(on, pencere) => {
                 self.izleme.set(on);
-                self.kenar.borrow_mut().izle(on, pencere);
+                self.kenar.borrow_mut().izle(on || self.canli.get() != 0, pencere);
                 self.kenar_kare();
                 self.refresh();
             }

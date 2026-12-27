@@ -125,6 +125,9 @@ const BITINCE_SINIRI: usize = 400;
 
 /// Araci calistirir ve sonucunu kanit icin sayar.
 fn saydir(engine: &Engine, name: &str, args: Map<String, Value>, cancel: &Cancel) -> Option<Value> {
+    if engine.ogretmen_mi() && !ogretmen_araci(name) {
+        return Some(text_result("Öğretmen modunda yalnızca ekranı incele ve işaretle.".into(), true));
+    }
     if engine.bitti_mi() {
         return Some(text_result(BITTI.into(), false));
     }
@@ -369,6 +372,19 @@ fn read_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Option<bool>
 }
 
 // ---- araclar ----
+
+fn ogretmen_araci(ad: &str) -> bool {
+    matches!(ad, "durum" | "ekrani_gor" | "ekrana_ciz" | "cizimi_temizle" | "pencereler")
+}
+
+#[test]
+fn ogretmen_yalniz_gozlem_ve_isaretleme() {
+    assert!(ogretmen_araci("ekrana_ciz") && ogretmen_araci("ekrani_gor"));
+    assert_eq!(TOOLS.iter().filter(|ad| ogretmen_araci(ad)).count(), 5);
+    for ad in ["adimlar", "tikla", "yaz", "tarayici", "komut_calistir", "dosya_oku", "yeni_arac"] {
+        assert!(!ogretmen_araci(ad));
+    }
+}
 
 const TOOLS: [&str; 18] = [
     "ekrani_gor", "tikla", "yaz", "tus", "kaydir", "surukle", "uygulama_ac", "adres_ac", "pencere_sec",

@@ -78,6 +78,7 @@ impl Cekirdek {
 }
 impl Drop for Cekirdek {
     fn drop(&mut self) {
+        crate::canli::kapat();
         self.ses.sohbet_kapat(&self.ui);
         // Suren is model oturumunun kilidini tutar; durmazsa cikis onu bekler.
         self.stop.stop();
@@ -438,8 +439,17 @@ fn durum_izle(engine: &Weak<Engine>, ui: &Ui, stop: &StopToken, ses: &Ses, havuz
             GuardState::Ready if e.status().busy => Status::Working,
             GuardState::Ready => Status::Ready,
         };
-        drop(e);
         let is = mesgul.load(Ordering::SeqCst);
+        if crate::canli::acik() && (simdi == Status::Stopped || !ses.sohbet_acik()) {
+            if is && simdi != Status::Stopped { stop.stop(); }
+            crate::canli::kapat();
+            e.clear_overlay();
+            ui.set_canli(0);
+        }
+        if !is && !crate::canli::acik() && e.ogretmen_mi() {
+            e.ogretmen_ayarla(false);
+        }
+        drop(e);
         if is != son_is {
             ui.set_is(is);
             son_is = is;
@@ -570,6 +580,10 @@ struct Cubuk {
     duyma: Option<Vec<(String, f32)>>,
     /// Sorulan soruyla birlikte sonraki goreve tasinan bilgi.
     ek: Arc<Mutex<Option<devam::Ek>>>,
+    /// Suren isin istegi ve adimlari; canli modda soylenen duzeltme bununla birlesir.
+    suren: SurenYeri,
+    /// SolidWorks cizimi suruyor; cizim `mesgul` sayilmaz.
+    cizim: Arc<AtomicBool>,
 }
 
 impl Cubuk {
@@ -606,6 +620,8 @@ impl Cubuk {
             teyit: Arc::default(),
             duyma: None,
             ek: Arc::default(),
+            suren: Arc::default(),
+            cizim: Arc::default(),
         }
     }
 
@@ -618,7 +634,82 @@ impl Cubuk {
         yeni
     }
 
+    fn canli_komut(&mut self, e: &Arc<Engine>, k: crate::canli::Komut) -> String {
+        use crate::canli::{self, Komut};
+        match k {
+            Komut::Durum => return canli::durum(),
+            Komut::Yardim => return "“Canlı kontrolü aç”, “öğretmen modunu aç” ya da “canlı kontrolü kapat” diyebilirsin.".into(),
+            Komut::Kapat => {
+                if canli::acik() {
+                    self.gorev.stop();
+                    canli::kapat();
+                    if let Some(s) = &self.ses { s.sohbet_kapat(&self.ui); s.sus(); }
+                    e.clear_overlay();
+                    if !self.mesgul.load(Ordering::SeqCst) { e.ogretmen_ayarla(false); }
+                    self.sakli.sil();
+                    *kilit(&self.suren) = None;
+                    self.ui.set_canli(0);
+                }
+                return "Canlı Kontrol kapalı.".into();
+            }
+            _ => {}
+        }
+        if self.stop.state() != GuardState::Ready {
+            return "Önce Ajan'ı devam ettir.".into();
+        }
+        if self.mesgul.load(Ordering::SeqCst) || e.status().busy {
+            return "Önce süren işi durdur veya bitmesini bekle.".into();
+        }
+        let Some(s) = &self.ses else { return "Mikrofon hazır değil.".into() };
+        let ogret = k == Komut::Ogretmen;
+        self.sakli.sil();
+        *kilit(&self.yarim) = None;
+        *kilit(&self.ek) = None;
+        *kilit(&self.suren) = None;
+        e.clear_overlay();
+        s.sohbet_baslat(&self.ui, &self.stop, &self.mesgul, &self.isler);
+        if !s.sohbet_acik() { return "Mikrofon açılamadı.".into(); }
+        canli::baslat(ogret);
+        e.ogretmen_ayarla(ogret);
+        self.ui.set_canli(canli::kip());
+        canli::durum()
+    }
+
     pub fn yap_secenekle(&mut self, e: &Arc<Engine>, metin: &str, sesli: bool) -> String {
+        if let Some(k) = crate::canli::komut(metin, sesli) {
+            return self.canli_komut(e, k);
+        }
+        // Mod is surerken degistiyse motorun siniri, eski is tamamen bitince ve yeni is baslamadan esitlenir.
+        if e.ogretmen_mi() != crate::canli::ogretmen() {
+            if let Some(m) = self.yol_ac() {
+                return m;
+            }
+            e.ogretmen_ayarla(crate::canli::ogretmen());
+        }
+        // Ogretmen: dogrudan uygulama acma, makro, dosya ve hizli komut yollarini atla.
+        if crate::canli::ogretmen() && !metin.starts_with(ZAMANLI) {
+            if crate::dogal::komut(metin).is_some_and(|k| matches!(k.as_str(), "/sohbet kapat" | "/izle birak")) {
+                return self.canli_komut(e, crate::canli::Komut::Kapat);
+            }
+            if metin.trim().starts_with('/') {
+                return "Öğretmen açık. İşlem yapmak için önce “öğretmen modunu kapat” de.".into();
+            }
+            if matches!(fold(metin.trim().trim_end_matches(['.', '!'])).as_str(), "dur" | "durdur" | "iptal" | "vazgec" | "sus") {
+                self.gorev.stop();
+                if let Some(s) = &self.ses { s.agiz.sus(); }
+                return "Durdurdum.".into();
+            }
+            if self.stop.state() != GuardState::Ready { return DURDU.into(); }
+            self.zamanlanmis = false;
+            if let Some(m) = self.yol_ac() { return m; }
+            let (y, bitir) = self.gorev_ac(sesli);
+            let e = e.clone();
+            let istek = metin.trim().to_string();
+            let is = baslat("ogretmen", move || {
+                y.model(&e, istek, None, Seviye::Kolay, karar::Ekran::Goruntu, None, bitir);
+            });
+            return is.map_or_else(|x| x.to_string(), |_| String::new());
+        }
         if let Some(is) = metin.strip_prefix(ZAMANLI) {
             self.duyma = None;
             return self.zamanli(e, is.trim());
@@ -633,6 +724,25 @@ impl Cubuk {
         if let Some(yanit) = self.surdur(e, metin).or_else(|| self.teyit_cevabi(e, metin, sesli)).or_else(|| self.dikte(e, metin, sesli)) {
             return yanit;
         }
+        if let Some(yanit) = self.canli_duzelt(e, metin, sesli) {
+            return yanit;
+        }
+        // Birlesecek is yoksa "Dur, …" sozunun yalniz istek kismi islenir.
+        let metin = if crate::canli::acik() { crate::sesli::dur_duzeltmesi(metin, None).unwrap_or(metin) } else { metin };
+        if crate::canli::acik() && self.cizim.load(Ordering::SeqCst) && cizim_duzeltmesi(metin) {
+            // Yarim cizim duzeltilemez: biter bitmez ayni parca uzerinde uygulanir. Durdurma beklemeyi de keser.
+            self.ui.say("Çizim biter bitmez uygulayacağım…");
+            let bas = Instant::now();
+            while self.cizim.load(Ordering::SeqCst) && bas.elapsed() < CIZIM_BEKLE {
+                if self.stop.state() != GuardState::Ready || !crate::canli::acik() {
+                    return DURDU.into();
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            if self.cizim.load(Ordering::SeqCst) {
+                return "Çizim hâlâ sürüyor. Bitince düzeltmeni yeniden söyle.".into();
+            }
+        }
         // Soylenen istek suren isin yaninda fareye ve klavyeye dokunmasin.
         if sesli && self.mesgul.load(Ordering::SeqCst) && isi_keser(metin) {
             if let Some(m) = self.yol_ac() {
@@ -643,6 +753,57 @@ impl Cubuk {
             return yanit;
         }
         self.isle(e, metin, false, sesli)
+    }
+
+    /// Canli modda is surerken verilen duzeltme: eski is kesilir, istegi ve adimlariyla birlesip surer.
+    /// None: duzeltme degil ya da is o sirada bitti; cumle her zamanki yoldan gider.
+    fn canli_duzelt(&mut self, e: &Arc<Engine>, metin: &str, sesli: bool) -> Option<String> {
+        if !crate::canli::acik() || !self.mesgul.load(Ordering::SeqCst) || !duzeltme_mi(metin) {
+            return None;
+        }
+        let once = kilit(&self.suren).clone()?;
+        let teyit = sesli && !emin::emin_mi(self.duyma.as_deref().map(emin::en_zayif), metin);
+        let engel = self.yol_ac();
+        if self.stop.state() == GuardState::Stopped {
+            return Some(engel.unwrap_or_else(|| DURDU.into()));
+        }
+        // Motora verilmis son eylem de bitmeden yenisi baslamaz.
+        let bas = Instant::now();
+        while engel.is_none() && e.status().busy && bas.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if engel.is_some() || e.status().busy {
+            // Duzeltme kaybolmasin; "devam et" birlesik isi surdurur.
+            // Beklerken yapilan adimlar da kayda girsin.
+            let son = kilit(&self.suren).clone().unwrap_or(once);
+            self.sakli.koy(son.duzeltilmis(metin, teyit, sesli));
+            return Some("Önceki işlem henüz durmadı; düzeltmeni sakladım. Birazdan “devam et” de, sürdüreyim.".into());
+        }
+        // Eski is durana dek eklenen adimlar da alinir.
+        let Yarim { istek, kalan, .. } = kilit(&self.suren).take()?.duzeltilmis(metin, teyit, sesli);
+        let Kalan::Model { saglayici, seviye, ekran, adimlar, teyit } = kalan else { return None };
+        yol_yaz("canli-duzeltme");
+        self.istek = istek.clone();
+        *kilit(&self.yarim) = None;
+        *kilit(&self.ek) = None;
+        *kilit(&self.mesaj_sorusu) = None;
+        let (mut y, bitir) = self.gorev_ac(sesli);
+        self.suren_yaz(&istek, saglayici, seviye, ekran, &adimlar, teyit);
+        (y.yapilan, y.teyit) = (Some(adimlar), teyit);
+        self.ui.say("Düzeltmeni aldım, işi sürdürüyorum…");
+        let e = e.clone();
+        let is = baslat("gorev", move || {
+            devam::hazir_bekle(&y.stop, ELINI_CEK);
+            y.model(&e, istek, saglayici, seviye, ekran, None, bitir);
+        });
+        Some(is.map_or_else(|x| x.to_string(), |_| String::new()))
+    }
+
+    /// Zamanlanmis is kullanicinin duzeltmesiyle birlesmez.
+    fn suren_yaz(&self, istek: &str, saglayici: Option<Saglayici>, seviye: Seviye, ekran: karar::Ekran, adimlar: &str, teyit: bool) {
+        if !self.zamanlanmis {
+            *kilit(&self.suren) = Some(Suren { istek: istek.into(), saglayici, seviye, ekran, adimlar: adimlar.into(), teyit });
+        }
     }
 
     /// "Devam et": yarida kalan isi surdurur. Saklanan is yoksa None; cumle her zamanki yoldan gider.
@@ -676,6 +837,7 @@ impl Cubuk {
             Kalan::Mesaj { is, asama, teyit } => self.mesajla(e, &istek, is, sesli, asama, teyit),
             Kalan::Model { saglayici, seviye, ekran, adimlar, teyit } => {
                 let (mut y, bitir) = self.gorev_ac(sesli);
+                self.suren_yaz(&istek, saglayici, seviye, ekran, &adimlar, teyit);
                 (y.yapilan, y.teyit) = (Some(adimlar), teyit);
                 let e = e.clone();
                 let ekran = if ekran == karar::Ekran::Yok { karar::Ekran::Liste } else { ekran };
@@ -888,15 +1050,15 @@ impl Cubuk {
     fn zamanli(&mut self, e: &Arc<Engine>, is: &str) -> String {
         // Durdurulmusken yapilamaz; tek seferlik is listeden silindiginden devam edilmesi beklenir.
         let durdu = |s: &StopToken| s.state() == GuardState::Stopped;
-        if self.mesgul.load(Ordering::SeqCst) || self.ogret.aktif_mi() || durdu(&self.stop) {
+        if self.mesgul.load(Ordering::SeqCst) || self.ogret.aktif_mi() || crate::canli::ogretmen() || durdu(&self.stop) {
             let (mesgul, ogret, isler, ui) = (self.mesgul.clone(), self.ogret.clone(), self.isler.clone(), self.ui.clone());
             let stop = self.stop.clone();
             let is = is.to_string();
             let _ = baslat("zamanli-bekle", move || {
                 let bas = Instant::now();
-                while mesgul.load(Ordering::SeqCst) || ogret.aktif_mi() || durdu(&stop) {
+                while mesgul.load(Ordering::SeqCst) || ogret.aktif_mi() || crate::canli::ogretmen() || durdu(&stop) {
                     if bas.elapsed() > ZAMANLI_BEKLEME {
-                        return ui.notify(&format!("Zamanlanmış iş yapılamadı, Ajan durdurulmuştu ya da başka bir iş sürüyordu: {is}"));
+                        return ui.notify(&format!("Zamanlanmış iş yapılamadı, Ajan durdurulmuştu, öğretmen modu açıktı ya da başka bir iş sürüyordu: {is}"));
                     }
                     std::thread::sleep(Duration::from_secs(1));
                 }
@@ -1099,7 +1261,10 @@ impl Cubuk {
                 self.ui.say("Çizim hazırlanıyor…");
             }
             let (ui, stop) = (self.ui.clone(), self.stop.alt());
+            self.cizim.store(true, Ordering::SeqCst);
+            let suruyor = CizimBitti(self.cizim.clone());
             return self.sorarak(e, "ciz", move |sor, iptal, durum| {
+                let _suruyor = suruyor;
                 let onayla = |o: &str| {
                     let r = ConfirmRequest { title: "SolidWorks'te çizilsin mi?".into(), detail: o.into(), needs_click: false, siradan: true };
                     izin_iste(&ui, &r, &stop, Duration::from_secs(120))
@@ -1484,8 +1649,9 @@ impl Cubuk {
         if self.mesgul.swap(true, Ordering::SeqCst) {
             return MESGUL.into();
         }
-        let bitir = Birak(self.mesgul.clone());
+        *kilit(&self.suren) = None;
         self.gorev = self.stop.alt();
+        let bitir = Birak(self.mesgul.clone(), self.suren.clone(), self.gorev.clone());
         let (stop, genel, ui) = (self.gorev.clone(), self.stop.clone(), self.ui.clone());
         match baslat(ad, move || {
             let m = match f(&stop, &|s| ui.say(s)) {
@@ -1638,7 +1804,7 @@ impl Cubuk {
             self.gorev.stop();
             let bas = Instant::now();
             while self.mesgul.load(Ordering::SeqCst) && bas.elapsed() < Duration::from_secs(3) {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(5));
             }
             if self.mesgul.load(Ordering::SeqCst) {
                 return Some(MESGUL.into());
@@ -1660,6 +1826,7 @@ impl Cubuk {
         self.kayit = None;
         // Onde pencere yoksa model masaustunden baslar.
         let _ = self.one_birak();
+        *kilit(&self.suren) = None;
         self.mesgul.store(true, Ordering::SeqCst);
         self.gorev = self.stop.alt();
         let y = Yurutucu {
@@ -1678,8 +1845,9 @@ impl Cubuk {
             teyit: false,
             cevaplanan: None,
             agiz: self.ses.as_ref().map(|s| s.agiz.clone()),
+            suren: self.suren.clone(),
         };
-        (y, Birak(self.mesgul.clone()))
+        (y, Birak(self.mesgul.clone(), self.suren.clone(), self.gorev.clone()))
     }
 
     /// Kalibi net mesaji ya da yaziyi modelsiz yapar; dogrulayamazsa hicbir sey yazmadan modele birakir.
@@ -1695,7 +1863,7 @@ impl Cubuk {
         }
         let (e, istek, sohbet, sakli, zamanli) = (e.clone(), metin.to_string(), self.sohbet.clone(), self.sakli.clone(), self.zamanlanmis);
         let genel = self.stop.clone();
-        self.uzun_is("hazir", move |stop, durum| {
+        let sonuc = self.uzun_is("hazir", move |stop, durum| {
             devam::hazir_bekle(stop, ELINI_CEK);
             let bas = Instant::now();
             let (r, kesildi) = hazir_yap(&e, stop, &is, durum);
@@ -1717,7 +1885,13 @@ impl Cubuk {
             // "ikincisini ac" gibi devam istekleri icin.
             kilit(&sohbet).ekle(&istek, m);
             r
-        })
+        });
+        self.suren_yaz(metin, None, Seviye::Zor, karar::Ekran::Liste, MODELSIZ_IZ, false);
+        // Is bu arada bittiyse kaydi kalmasin.
+        if !self.mesgul.load(Ordering::SeqCst) {
+            *kilit(&self.suren) = None;
+        }
+        sonuc
     }
 
     /// Ondeki pencereye yapilir; pencere taninmazsa ya da tus ise yaramazsa istek modele gecer.
@@ -1727,6 +1901,7 @@ impl Cubuk {
             *kilit(&self.yarim) = None;
         }
         let (y, bitir) = self.gorev_ac(sesli);
+        self.suren_yaz(metin, None, Seviye::Zor, karar::Ekran::Liste, MODELSIZ_IZ, false);
         let (e, istek) = (e.clone(), metin.to_string());
         let sonuc = baslat("tam-ekran", move || {
             devam::hazir_bekle(&y.stop, ELINI_CEK);
@@ -1775,6 +1950,7 @@ impl Cubuk {
         }
         let (mut y, bitir) = self.gorev_ac(sesli);
         y.teyit = teyit;
+        self.suren_yaz(metin, None, Seviye::Zor, karar::Ekran::Liste, MODELSIZ_IZ, teyit);
         let (e, istek, soru, dogru_mu) = (e.clone(), metin.to_string(), self.mesaj_sorusu.clone(), self.teyit.clone());
         let sonuc = baslat("mesaj", move || {
             use crate::mesaj::Sonuc;
@@ -1897,6 +2073,11 @@ impl Cubuk {
                 } else {
                     vec![]
                 };
+                let mut iz = y.yapilan.clone().unwrap_or_default();
+                if dokun.is_some() || !hatirlanan.is_empty() {
+                    iz.push_str(MODELSIZ_IZ);
+                }
+                self.suren_yaz(&istek, saglayici, seviye, ekran, &iz, teyit);
                 y.cevaplanan = onceki.map(|s| (s, metin.to_string()));
                 // Is hemen bitebilir: ileti cevabin ustune yazilmasin diye once soylenir.
                 self.ui.say(if seviye == Seviye::Kolay { "Hızlı modele verildi." } else { "Güçlü modele verildi." });
@@ -2009,7 +2190,7 @@ fn mesaj_cevabi(s: MesajSorusu, cevap: &str) -> Option<Option<crate::mesaj::Is>>
 /// Kullanici tusla konusurken adi gecen, penceresi olmayan uygulamayi acmaya baslar; istek bitince olagan yol surer.
 fn konusurken_ac(e: &Weak<Engine>, stop: &StopToken, mesgul: &AtomicBool, ad: &'static str, gecerli: impl Fn() -> bool) {
     let Some(e) = e.upgrade() else { return };
-    let uygun = || gecerli() && stop.state() == GuardState::Ready
+    let uygun = || !crate::canli::ogretmen() && gecerli() && stop.state() == GuardState::Ready
         && !mesgul.load(Ordering::SeqCst) && e.mode() == Mode::Drive && e.status().only_app.is_none();
     if !uygun() || !Ayarlar::yukle().konusurken_ac {
         return;
@@ -2052,6 +2233,7 @@ struct Yurutucu {
     /// Bu istek hangi soruya verilen cevapla tamamlandi?
     cevaplanan: Option<(AcikSoru, String)>,
     agiz: Option<Arc<crate::agiz::Agiz>>,
+    suren: SurenYeri,
 }
 impl Yurutucu {
     #[allow(clippy::too_many_arguments)]
@@ -2125,14 +2307,39 @@ impl Yurutucu {
     }
 
     fn model(self, e: &Arc<Engine>, istek: String, saglayici: Option<Saglayici>, seviye: Seviye, ekran: karar::Ekran, bilgi: Option<String>, bitir: Birak) {
-        let Yurutucu { ui, stop, genel, yarim, isler, havuz, sohbet, zamanli, sesli, sakli, ek, yapilan, teyit, cevaplanan, agiz } = self;
+        let Yurutucu { ui, stop, genel, yarim, isler, havuz, sohbet, zamanli, sesli, sakli, ek, yapilan, teyit, cevaplanan, agiz, suren } = self;
+        let ekran = ogretmen_ekrani(ekran, crate::canli::ogretmen());
         let mut gecmis = kilit(&sohbet).baglam_metni();
         if let Some((s, c)) = &cevaplanan {
             gecmis.push_str(&s.istem_notu(c));
         }
         let g = Gorev { istek, gecmis, saglayici, seviye, ekran, akan: true, sesli, bilgi, yapilan, teyit, agiz: agiz.as_ref().filter(|_| !zamanli).and_then(|a| a.tur(ui.soylendi())).map(Arc::new) };
         let bas = Instant::now();
-        let son = model::yurut_havuzla(&havuz, e, &stop, &g, &|m| ui.say(m));
+        if !zamanli {
+            let mut adimlar = g.yapilan.clone().unwrap_or_default();
+            if let Some(b) = &g.bilgi {
+                adimlar.push_str(&format!("- {}\n", b.replace('\n', " ")));
+            }
+            *kilit(&suren) = Some(Suren { istek: g.istek.clone(), saglayici, seviye, ekran, adimlar, teyit });
+        }
+        let izli = std::cell::Cell::new(false);
+        let son = model::yurut_havuzla(&havuz, e, &stop, &g, &|m| {
+            if let (Some(adim), Some(s)) = (canli_adim(m), kilit(&suren).as_mut()) {
+                s.adimlar = devam::iz_birlestir(&s.adimlar, &adim);
+                izli.set(true);
+            }
+            ui.say(m)
+        });
+        // Bazi saglayicilar adimin adini bildirmez.
+        if son == Son::Durduruldu && !izli.get() && e.kanit().arac > 0 {
+            if let Some(s) = kilit(&suren).as_mut() {
+                s.adimlar = devam::iz_birlestir(&s.adimlar, MODEL_IZ);
+            }
+        }
+        // Tam kesilirken biten is duzeltmeyle yeniden baslamasin.
+        if matches!(son, Son::Tamam(_) | Son::Soru(_) | Son::Komut { .. }) {
+            *kilit(&suren) = None;
+        }
         if let Some(k) = veri_klasoru() {
             sonuc_yaz(&k.join("kararlar.jsonl"), &son, bas.elapsed());
         }
@@ -2244,11 +2451,127 @@ enum Dokunus {
     Modele(String),
 }
 
-struct Birak(Arc<AtomicBool>);
+/// Mesgul bayragi, suren isin kaydi ve isin belirteci.
+struct Birak(Arc<AtomicBool>, SurenYeri, StopToken);
 impl Drop for Birak {
+    fn drop(&mut self) {
+        // Kesilen isin kaydi duzeltmeye kalir; kendiliginden bitenin silinir.
+        if self.2.state() != GuardState::Stopped {
+            *kilit(&self.1) = None;
+        }
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+type SurenYeri = Arc<Mutex<Option<Suren>>>;
+
+/// Suren is; adimlarda yazilan metin bulunmaz, diske yazilmaz.
+#[derive(Debug, Clone)]
+struct Suren {
+    istek: String,
+    saglayici: Option<Saglayici>,
+    seviye: Seviye,
+    ekran: karar::Ekran,
+    adimlar: String,
+    teyit: bool,
+}
+impl Suren {
+    /// Duzeltmeyle birlesen is; kalani, yapilani bilen model surdurur.
+    fn duzeltilmis(self, metin: &str, teyit: bool, sesli: bool) -> Yarim {
+        let Suren { istek, saglayici, seviye, ekran, adimlar, teyit: eski } = self;
+        let ekran = ogretmen_ekrani(ekran, true);
+        Yarim {
+            istek: format!("{istek}\nKullanıcının iş sürerken verdiği düzeltme (öncekiyle çelişirse bu geçerli, yapılmış adımlar yinelenmez): {}", metin.trim()),
+            sesli,
+            kalan: Kalan::Model { saglayici, seviye, ekran, adimlar, teyit: eski || teyit },
+        }
+    }
+}
+
+const MODELSIZ_IZ: &str = "- (iş modelsiz başladı; tıklama, yazı ya da mesaj gönderilmiş olabilir, ekrandan doğrula)\n";
+const MODEL_IZ: &str = "- (araçlar kullanıldı, ayrıntısı bilinmiyor; ekrandan doğrula)\n";
+
+/// Ogretmen ekrani gormeden anlatmaz.
+fn ogretmen_ekrani(ekran: karar::Ekran, ogretmen: bool) -> karar::Ekran {
+    if ogretmen && ekran == karar::Ekran::Yok { karar::Ekran::Liste } else { ekran }
+}
+
+/// Modelin durum iletisi ekrana dokunan bir adimsa izi. Iletilerde yazilan metin gecmez.
+fn canli_adim(m: &str) -> Option<String> {
+    const BAKIS: &[&str] = &["Ekrana bakıyor…", "Pencere seçiyor…", "Bekliyor…", "Dosya okuyor…", "Çizimleri temizliyor…"];
+    if !m.ends_with('…') || BAKIS.contains(&m) || m.ends_with(" çalışıyor…") || m.ends_with(" okunuyor…") {
+        return None;
+    }
+    let m = m.trim_end_matches('…').replace('<', "‹").replace('\n', " ");
+    Some(format!("- {m} → başlatıldı, yapılmış olabilir\n"))
+}
+
+/// Cizim nasil biterse bitsin (baslayamasa, cokse de) bayrak iner.
+struct CizimBitti(Arc<AtomicBool>);
+impl Drop for CizimBitti {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
+}
+
+const CIZIM_BEKLE: Duration = Duration::from_secs(45);
+
+/// Olcu ya da parca ogesi anan soz, suren cizimle ilgilidir.
+fn cizim_duzeltmesi(metin: &str) -> bool {
+    const KOK: &[&str] = &["kalinli", "delik", "kose", "kenar", "genisli", "yukseklik", "uzunlu", "boyu", "cap", "yaricap", "mm", "milim", "yuvarla", "cep"];
+    let f = fold(metin);
+    f.split(|c: char| !c.is_alphanumeric()).any(|w| KOK.iter().any(|k| w.starts_with(k)) || w.strip_suffix("mm").is_some_and(|n| n.parse::<u32>().is_ok()))
+}
+
+/// "Notlara süt yerine ayran yaz": "yerine" yazilacak sozun parcasidir. "Ahmet yerine Mehmet'e yaz" ise duzeltmedir.
+fn yazdirir(v: &[&str]) -> bool {
+    v.len() > 4 && matches!(v.last(), Some(&("yaz" | "gonder" | "yolla" | "de" | "soyle")))
+}
+
+/// Soz suren isi mi duzeltiyor? Kendi basina anlamli yeni komut ve durdurma duzeltme degildir.
+fn duzeltme_mi(metin: &str) -> bool {
+    if metin.trim_start().starts_with('/') || model::onek(metin).is_some() || crate::ogrenilen::is_degil(metin) {
+        return false;
+    }
+    let f = fold(metin);
+    let mut v: Vec<&str> = f.split_whitespace().map(|k| k.trim_matches(|c: char| !c.is_alphanumeric())).filter(|k| !k.is_empty()).collect();
+    let soru = f.contains('?') || v.iter().any(|k| matches!(*k, "mi" | "mu" | "misin" | "musun" | "ne" | "nasil" | "neden" | "niye" | "kim" | "kac" | "nerede" | "hangi"));
+    let dolgu = |k: &str| matches!(k, "ajan" | "hey" | "tamam" | "peki" | "lutfen" | "simdi" | "ya");
+    let isaret = |k: &str| matches!(k, "hayir" | "yok" | "yanlis" | "olmadi" | "pardon" | "aslinda" | "dur" | "duzelt" | "duzeltiyorum");
+    // "Yanlış yazımları düzelt" yeni bir istektir: bu sozcukler yalniz ardindan duraklanirsa isaret sayilir.
+    let durakli = |k: &str| {
+        !matches!(k, "yanlis" | "yok" | "duzelt")
+            || f.split_whitespace().find(|h| h.trim_matches(|c: char| !c.is_alphanumeric()) == k).is_some_and(|h| h.ends_with([',', '.', '!', ':', ';', '…']))
+    };
+    let mut isaretli = false;
+    while let Some(k) = v.first().copied().filter(|k| dolgu(k) || isaret(k) && durakli(k)) {
+        isaretli |= isaret(k);
+        v.remove(0);
+    }
+    let kalan = v.join(" ");
+    // Isi birakma ve yeni is sozleri her zamanki yoldan gider.
+    if v.is_empty()
+        || devam::vazgec_mi(&kalan)
+        || matches!(v[0], "vazgec" | "vazgectim" | "bosver" | "birak" | "iptal" | "durdur" | "kes" | "yeter")
+        || matches!(kalan.as_str(), "bunu birak" | "onu birak" | "isi birak")
+        || ["yeni is", "yeni gorev", "yeni bir", "baska bir is", "bos ver"].iter().any(|b| kalan.starts_with(b))
+    {
+        return false;
+    }
+    if isaretli
+        || v.iter().any(|k| matches!(*k, "degil" | "yerine")) && !soru && !komut_gibi(metin) && !yazdirir(&v)
+        || ["bir de ", "ayrica ", "sonra da ", "ardindan "].iter().any(|b| kalan.starts_with(b))
+    {
+        return true;
+    }
+    if soru || !isi_keser(metin) || crate::soru::kesin_mi(metin) || crate::dogal::komut(metin).is_some() {
+        return false;
+    }
+    if matches!(v[0], "onu" | "ona" | "onun" | "bunu" | "buna" | "sunu" | "suna" | "oraya" | "buraya" | "orayi" | "burayi" | "digerini" | "obur" | "oburunu" | "soldaki" | "sagdaki" | "ustteki" | "alttaki" | "daha") {
+        return true;
+    }
+    // Tek basina ne istedigi anlasilmayan kisa parca: "Mehmet'e", "mavi olsun".
+    v.len() <= 4 && !komut_gibi(metin) && !bagimsiz_komut_mu(metin) && matches!(karar_ver(metin), Karar::Sor(s) if s.ends_with('?'))
 }
 
 fn kilit<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -2525,6 +2848,74 @@ mod tests {
         assert!(yerini_aldi(&gorev, &genel));
         genel.stop();
         assert!(!yerini_aldi(&gorev, &genel));
+    }
+
+    fn suren(adimlar: &str) -> Suren {
+        Suren { istek: "Ahmet'e rapor yolla".into(), saglayici: None, seviye: Seviye::Kolay, ekran: karar::Ekran::Yok, adimlar: adimlar.into(), teyit: true }
+    }
+
+    #[test]
+    fn canli_duzeltme_bagimsiz_komuttan_ayrilir() {
+        for m in [
+            "hayır, Mehmet'e gönder", "Yanlış, soldaki düğme", "dur, önce kaydet", "aslında mavi olsun", "Ahmet değil Mehmet",
+            "Ahmet yerine Mehmet'e yaz", "bir de tarihi ekle", "onu sağa taşı",
+        ] {
+            assert!(duzeltme_mi(m), "{m}");
+        }
+        for m in [
+            "Chrome'u aç", "şimdi Chrome'u aç", "sesi kıs", "/canli kapat", "claude: hava nasıl", "dur", "hayır", "hayır, vazgeç", "boşver",
+            "Yanlış yazımları düzelt", "Ahmet'e bugün değil yarın geliyorum yaz", "Notlara süt yerine ayran yaz",
+            "hayır boşver, Chrome'u aç", "yeni görev: Spotify'ı aç", "WhatsApp'ta Ahmet'e geliyorum yaz", "",
+        ] {
+            assert!(!duzeltme_mi(m), "{m}");
+        }
+    }
+
+    #[test]
+    fn cizim_duzeltmesi_baska_istekten_ayrilir() {
+        for m in ["kalınlığı 10 mm yap", "delikleri de 8 mm yap", "köşeleri yuvarla", "boyunu 80mm yap"] {
+            assert!(cizim_duzeltmesi(m), "{m}");
+        }
+        for m in ["Chrome'u aç", "sesi kıs", "Ahmet'e yaz"] {
+            assert!(!cizim_duzeltmesi(m), "{m}");
+        }
+    }
+
+    #[test]
+    fn canli_duzeltme_istegi_adimlari_ve_teyidi_korur() {
+        let y = suren("- “Rapor” tıklanıyor → yapıldı\n").duzeltilmis(" hayır, Mehmet'e ", false, true);
+        assert!(y.istek.starts_with("Ahmet'e rapor yolla\n") && y.istek.ends_with(": hayır, Mehmet'e") && y.sesli);
+        let Kalan::Model { ekran, adimlar, teyit, .. } = y.kalan else { panic!() };
+        assert_eq!((ekran, adimlar.as_str(), teyit), (karar::Ekran::Liste, "- “Rapor” tıklanıyor → yapıldı\n", true));
+    }
+
+    #[test]
+    fn canli_iz_yalniz_dokunan_adimlari_tutar() {
+        assert!(canli_adim("“Gönder” tıklanıyor…").is_some_and(|a| a.contains("“Gönder” tıklanıyor → ") && a.ends_with('\n')));
+        assert!(canli_adim("Komut çalıştırıyor…").is_some());
+        for m in ["Ekrana bakıyor…", "Claude (hızlı) çalışıyor…", "fatura.pdf okunuyor…", "Hızlı model takıldı, iş güçlü modele geçiyor."] {
+            assert!(canli_adim(m).is_none(), "{m}");
+        }
+    }
+
+    #[test]
+    fn kesilen_isin_kaydi_kalir_bitenin_silinir() {
+        for kes in [true, false] {
+            let (mesgul, yer, stop) = (Arc::new(AtomicBool::new(true)), SurenYeri::default(), StopToken::new().alt());
+            *kilit(&yer) = Some(suren(""));
+            let b = Birak(mesgul.clone(), yer.clone(), stop.clone());
+            if kes {
+                stop.stop();
+            }
+            drop(b);
+            assert_eq!((kilit(&yer).is_some(), mesgul.load(Ordering::SeqCst)), (kes, false));
+        }
+    }
+
+    #[test]
+    fn ogretmen_ekransiz_gitmez() {
+        use karar::Ekran::*;
+        assert_eq!((ogretmen_ekrani(Yok, true), ogretmen_ekrani(Yok, false), ogretmen_ekrani(Goruntu, true)), (Liste, Yok, Goruntu));
     }
 
     #[test]

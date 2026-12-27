@@ -15,6 +15,8 @@ mod baslangic;
 mod beceri;
 mod bekle;
 mod calis;
+mod canli;
+mod canli_ekran;
 mod cekirdek;
 mod ders;
 mod devam;

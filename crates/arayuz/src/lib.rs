@@ -398,6 +398,10 @@ impl Ui {
     pub fn onizleme(&self, metin: &str) {
         self.0.send(Cmd::Onizleme(metin.to_owned()));
     }
+    /// Canli kontrol: 0 kapali, 1 acik, 2 ogretmen.
+    pub fn set_canli(&self, kip: u8) {
+        self.0.send(Cmd::Canli(kip));
+    }
     /// Uzun bir is suruyor (model dusunurken de).
     pub fn set_is(&self, on: bool) {
         self.0.send(Cmd::Is(on));
