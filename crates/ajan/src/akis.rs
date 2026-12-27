@@ -411,6 +411,7 @@ pub(crate) fn baglam_boyu(karakter: usize) -> usize {
 pub fn ollama_akis_sor(
     ollama_url: &str,
     model: &str,
+    sure: Value,
     sistem: &str,
     kullanici: &str,
     stop: &StopToken,
@@ -426,7 +427,7 @@ pub fn ollama_akis_sor(
         "model": model,
         "stream": true,
         "think": false,
-        "keep_alive": crate::api::OLLAMA_KEEP_ALIVE,
+        "keep_alive": sure,
         "options": {
             "num_ctx": baglam_boyu(sistem.chars().count() + kullanici.chars().count()),
             "temperature": 0.3
@@ -773,7 +774,7 @@ pub(crate) mod tests {
 
         let stop = StopToken::new();
         let parcalar: Mutex<Vec<String>> = Mutex::new(Vec::new());
-        let sonuc = ollama_akis_sor(&taban, "qwen3:8b", "sistem", "selam", &stop, &|metin| {
+        let sonuc = ollama_akis_sor(&taban, "qwen3:8b", json!("5m"), "sistem", "selam", &stop, &|metin| {
             parcalar.lock().unwrap().push(metin.to_string());
         })
         .expect("chunked akis basarisiz");
@@ -816,6 +817,7 @@ pub(crate) mod tests {
         let r1 = ollama_akis_sor(
             &format!("http://127.0.0.1:{}", a1.port()),
             "test",
+            json!("5m"),
             "s",
             "k",
             &stop1,
@@ -852,6 +854,7 @@ pub(crate) mod tests {
         let err = ollama_akis_sor(
             &format!("http://127.0.0.1:{}", a2.port()),
             "test",
+            json!("5m"),
             "s",
             "k",
             &stop2,

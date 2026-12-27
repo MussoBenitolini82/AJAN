@@ -40,7 +40,7 @@ pub fn ollama_on_yukle(ayar: &Ayarlar) {
         return;
     }
     let govde = json!({
-        "model": model, "messages": [], "stream": false, "keep_alive": OLLAMA_KEEP_ALIVE,
+        "model": model, "messages": [], "stream": false, "keep_alive": ayar.model_suresi(),
         "options": {"num_ctx": crate::akis::baglam_boyu(0)}
     });
     let _ = crate::yerel_http::post_json(&format!("{url}/api/chat"), &govde, Duration::from_secs(120));
@@ -165,21 +165,21 @@ pub(crate) fn yurut_api(
     match tur {
         // Akis istemcisi TLS bilmez; https adresi asagidaki yoldan gider.
         ApiTur::Ollama if !arac_kullan && !https_mi(&ayar.ollama_url) => {
-            match crate::akis::ollama_akis_sor(&ayar.ollama_url, &ayar.ollama_model, SOHBET_SISTEMI, istem, stop, soyle) {
+            match crate::akis::ollama_akis_sor(&ayar.ollama_url, &ayar.ollama_model, ayar.model_suresi(), SOHBET_SISTEMI, istem, stop, soyle) {
                 Ok(m) => metni_sona_cevir(&m, false),
                 Err(_) if stop.state() == GuardState::Stopped => Son::Durduruldu,
                 Err(e) => Son::Olmadi(e),
             }
         }
         ApiTur::Ollama => {
-            openai_dongu(engine, stop, &ollama_openai_url(&ayar.ollama_url), None, &ayar.ollama_model, istem, arac_kullan, true, iz)
+            openai_dongu(engine, stop, &ollama_openai_url(&ayar.ollama_url), None, &ayar.ollama_model, istem, arac_kullan, Some(ayar.model_suresi()), iz)
         }
         ApiTur::OpenAi => {
             let (url, anahtar) = match openai_hedef(ayar) {
                 Ok(x) => x,
                 Err(e) => return Son::Olmadi(e),
             };
-            openai_dongu(engine, stop, &url, anahtar.as_deref(), &ayar.api_model, istem, arac_kullan, false, iz)
+            openai_dongu(engine, stop, &url, anahtar.as_deref(), &ayar.api_model, istem, arac_kullan, None, iz)
         }
         ApiTur::GeminiApi => {
             let anahtar = ayar
@@ -480,9 +480,10 @@ fn openai_dongu(
     model: &str,
     istem: &str,
     arac_kullan: bool,
-    yerel_mi: bool,
+    sure: Option<Value>,
     iz: &crate::model::Iz,
 ) -> Son {
+    let yerel_mi = sure.is_some();
     let araclar = if arac_kullan { Some(openai_araclar(yerel_mi)) } else { None };
     let sistem = if arac_kullan {
         "Windows masaüstünde iş yapan yardımcısın. Yalnız verilen araçları kullan. \
@@ -507,7 +508,10 @@ fn openai_dongu(
             return Son::Durduruldu;
         }
         baglam_sikistir(&mut mesajlar, esik);
-        let govde = openai_govde(model, &mesajlar, araclar.as_ref(), pencere);
+        let mut govde = openai_govde(model, &mesajlar, araclar.as_ref(), pencere);
+        if let Some(sure) = &sure {
+            govde["keep_alive"] = sure.clone();
+        }
         let yanit = match http_post_json(stop, url, &basliklar, &govde) {
             Ok(v) => v,
             Err(_) if stop.state() == GuardState::Stopped => return Son::Durduruldu,
@@ -938,6 +942,16 @@ mod tests {
         for url in ["http://0.0.0.0:11434", "http://192.168.1.2:11434", "https://localhost", "http://localhost:0", ""] {
             assert_eq!(adres(url), None);
         }
+    }
+
+    #[test]
+    fn sicak_tutma_yalniz_yerel_ve_istege_bagli() {
+        let mut a = Ayarlar { ollama_url: "http://127.0.0.1:11584/v1".into(), ..Ayarlar::default() };
+        assert_eq!(a.model_suresi(), json!("5m"));
+        a.ollama_sicak = true;
+        assert_eq!(a.model_suresi(), json!(-1));
+        a.ollama_url = "https://example.com".into();
+        assert_eq!(a.model_suresi(), json!("5m"));
     }
 
     #[test]

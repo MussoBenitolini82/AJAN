@@ -765,7 +765,7 @@ pub fn duz_sor(engine: &Engine, stop: &StopToken, istem: &str) -> Result<String,
     match Saglayici::varsayilan_ayar(&ayar) {
         Saglayici::Claude => claude_duz_sor(ayar_modeli(&ayar), istem, &|| stop.state() == GuardState::Stopped),
         Saglayici::Ollama => {
-            crate::akis::ollama_akis_sor(&ayar.ollama_url, &ayar.ollama_model, DUZ_SISTEM, istem, stop, &|_| {})
+            crate::akis::ollama_akis_sor(&ayar.ollama_url, &ayar.ollama_model, ayar.model_suresi(), DUZ_SISTEM, istem, stop, &|_| {})
         }
         Saglayici::OpenAi => crate::api::openai_duz(stop, &ayar, DUZ_SISTEM, istem),
         Saglayici::GeminiApi => match crate::api::yurut_api(crate::api::ApiTur::GeminiApi, engine, stop, &ayar, istem, false, &|_| {}, &Iz::default()) {

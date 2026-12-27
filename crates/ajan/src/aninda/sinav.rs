@@ -14,6 +14,7 @@ fn yol(m: &str) -> String {
     if let Some(i) = coz(m) {
         return match i {
             Istek::Komut(AnindaKomut::UygulamaAc(a) | AnindaKomut::UrlAc(a, _)) => format!("ac {a}"),
+            Istek::Komut(AnindaKomut::TarayicidaAc(t, a, _)) => format!("ac {t} {a}"),
             Istek::Komut(k) => format!("{k:?}"),
             Istek::Pencere(_) => "pencere".into(),
             i => format!("{i:?}"),

@@ -4,7 +4,7 @@ use crate::okunus::sesler;
 use guvenlik::fold;
 use komut::{Parsed, Parser};
 use ortak::{Action, Button, Desktop, Element, Elements, Mode, Risk, RiskContext};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cozum {
@@ -118,7 +118,8 @@ fn bilinen(metin: &str) -> bool {
 
 /// Ekran okunmadan once bakilir: cogu cumlede ekrana hic bakilmaz.
 pub fn olabilir(metin: &str) -> bool {
-    bol(metin).is_some_and(|b| !uygulama_adi(b.ad)) && !bilinen(metin)
+    // Uc sesten kisa adlar coz() tarafindan zaten elenir. UIA'yi hic cagirma.
+    bol(metin).is_some_and(|b| !uygulama_adi(b.ad) && sesler(&sozcukler(b.ad).join(" ")).len() >= 3) && !bilinen(metin)
 }
 
 /// "Discord'a geç": bilinen uygulama adi, bozuk duyulmus bir dugme degildir.
@@ -278,13 +279,21 @@ fn yakinlik(a: &[char], b: &[char]) -> f32 {
             _ => 1.0,
         }
     };
-    let mut on: Vec<f32> = std::iter::once(0.0).chain(b.iter().enumerate().scan(0.0, |t, (i, c)| { *t += ek(i, *c); Some(*t) })).collect();
+    // Tek satir: her ses icin yeniden bellek ayirma. Sol ust eski hucreyi sakla.
+    let mut on = Vec::with_capacity(b.len() + 1);
+    on.push(0.0_f32);
+    for (j, y) in b.iter().enumerate() {
+        on.push(on[j] + ek(j, *y));
+    }
     for (i, x) in a.iter().enumerate() {
-        let mut s = vec![on[0] + ek(i, *x)];
+        let sil = ek(i, *x);
+        let mut capraz = on[0];
+        on[0] += sil;
         for (j, y) in b.iter().enumerate() {
-            s.push((on[j] + degis(*x, *y)).min(on[j + 1] + ek(i, *x)).min(s[j] + ek(j, *y)));
+            let ust = on[j + 1];
+            on[j + 1] = (capraz + degis(*x, *y)).min(ust + sil).min(on[j] + ek(j, *y));
+            capraz = ust;
         }
-        on = s;
     }
     1.0 - on[b.len()] / a.len().max(b.len()) as f32
 }
@@ -387,12 +396,12 @@ struct Aday<'a> {
     unlu_son: bool,
 }
 
-fn puanla<'a>(ad: &'a str, soz: &[String], duyulan: &[char], b: &Bolum, turkce_ekran: bool) -> Option<Aday<'a>> {
+fn puanla<'a>(ad: &'a str, soz: &[String], sayilar: &str, duyulan: &[char], b: &Bolum, turkce_ekran: bool) -> Option<Aday<'a>> {
     let adin = sozcukler(ad);
     let yabanci = |a: &[String], b: &[String]| {
         a.iter().any(|w| ACIK_SOZ.iter().any(|k| koku_mu(w, k) && !b.iter().any(|x| koku_mu(x, k))))
     };
-    if rakamlar(ad) != rakamlar(&soz.concat()) || yabanci(soz, &adin) {
+    if rakamlar(ad) != sayilar || yabanci(soz, &adin) {
         return None;
     }
     let mut en: Option<Aday> = None;
@@ -401,8 +410,9 @@ fn puanla<'a>(ad: &'a str, soz: &[String], duyulan: &[char], b: &Bolum, turkce_e
         let duyulus = o.iter().any(|w| DUYULUS.iter().any(|(_, d)| d == w));
         // "Biçim Boyacısı'nı", "Sıradaki'ne": "n" yalniz iyelikli ve -ki'li adda.
         let n_alir = o.len() > 1 || o.last().is_some_and(|w| w.ends_with("ki"));
+        let kok = o.join(" ");
         for ek in ekler(b.hal, b.turlu, unlu_son).iter().filter(|e| n_alir || !e.starts_with('n')) {
-            let s = sesler(&format!("{}{ek}", o.join(" ")));
+            let s = sesler(&format!("{kok}{ek}"));
             let mut p = yakinlik(duyulan, &s);
             // Sozcukler bire bir karsiliksa hicbiri ilgisiz olamaz: "sol düzlem" ile "sağ düzlem".
             if o.len() > 1 && o.len() == soz.len() {
@@ -457,13 +467,34 @@ fn unlu_biter(s: &str) -> bool {
     s.ends_with(|c| "aeıioöuü".contains(c)) || s.strip_suffix('y').is_some_and(|k| !k.ends_with(|c| "aeıioöuü".contains(c)))
 }
 
+/// Buyuk arac cubuklarinda iki parcayi ayni anda puanla. Eşit puanlarda
+/// sirayi ve riskli ikinci adaylari koru. Is parcacigi acilamazsa seri devam et.
+fn adaylar<'a>(adlar: &'a [String], puan: impl Fn(&'a str) -> Option<Aday<'a>> + Sync) -> Vec<Aday<'a>> {
+    let hesapla = |parca: &'a [String]| parca.iter().filter_map(|a| puan(a)).collect::<Vec<_>>();
+    if adlar.len() < 96 {
+        return hesapla(adlar);
+    }
+    let (sol, sag) = adlar.split_at(adlar.len() / 2);
+    std::thread::scope(|s| {
+        let Ok(is) = std::thread::Builder::new().name("ekran-adlari".into()).spawn_scoped(s, || hesapla(sag)) else {
+            return hesapla(adlar);
+        };
+        let mut sonuc = hesapla(sol);
+        sonuc.extend(is.join().unwrap_or_else(|_| hesapla(sag)));
+        sonuc
+    })
+}
+
 /// Duyulan komuttaki adi ekrandaki adlarla esler. Saf: ekrana bakmaz, bir sey calistirmaz.
 pub fn coz(metin: &str, adlar: &[String]) -> Cozum {
     let Some(b) = bol(metin).filter(|b| !uygulama_adi(b.ad) && !bilinen(metin)) else { return Cozum::Aynen };
     let soz = sozcukler(b.ad);
     let duyulan = sesler(&soz.join(" "));
     let n = duyulan.len();
-    let mut temiz: Vec<String> = vec![];
+    if n < 3 {
+        return Cozum::Aynen;
+    }
+    let mut temiz = Vec::with_capacity(adlar.len());
     let mut gorulen = std::collections::HashSet::new();
     for ad in adlar.iter().filter_map(|a| ad_temizle(a)) {
         if aynen_var(&soz, &sozcukler(&ad)) {
@@ -473,11 +504,10 @@ pub fn coz(metin: &str, adlar: &[String]) -> Cozum {
             temiz.push(ad);
         }
     }
-    if n < 3 {
-        return Cozum::Aynen;
-    }
     let turkce_ekran = temiz.iter().filter(|a| turkce_harfli(a)).count() * 5 > temiz.len();
-    let mut en: Vec<Aday> = temiz.iter().filter_map(|a| puanla(a, &soz, &duyulan, &b, turkce_ekran)).collect();
+    let sayilar = rakamlar(&soz.concat());
+    let puanlar = |a| puanla(a, &soz, &sayilar, &duyulan, &b, turkce_ekran);
+    let mut en = adaylar(&temiz, puanlar);
     en.sort_by(|x, y| y.puan.total_cmp(&x.puan));
     let Some(ilk) = en.first() else { return Cozum::Aynen };
     // Kisa adda tek ses farki bile baska bir sozcuktur.
@@ -542,14 +572,21 @@ fn adlar_sec(ogeler: &[Element], solidworks: bool) -> Vec<String> {
     if solidworks {
         v.extend(SOLIDWORKS.iter().map(|s| s.to_string()));
     }
-    v.sort_by_key(|a| fold(a));
+    v.sort_by_cached_key(|a| fold(a));
     v.dedup_by(|a, b| fold(a) == fold(b));
     v
 }
 
-/// Ondeki pencerenin adlari ve SolidWorks mu oldugu; okunamazsa, gecikirse ya da pencere korumaliysa None.
-pub fn ekran_adlari(d: &dyn Desktop) -> Option<(Vec<String>, bool)> {
-    static OGELER: std::sync::OnceLock<ogeler::UiaElements> = std::sync::OnceLock::new();
+// Yalniz takilan pencerenin kimligini hatirla. Onceki adlar, metinler ve
+// koordinatlar korunmaz. Ayni HWND baska surece gecerse gecikme uygulanmaz.
+#[derive(PartialEq, Eq, Clone, Copy)]
+struct Kimlik(isize, u32, u64);
+
+fn bekle(son: Option<(Kimlik, Instant)>, kim: Kimlik, simdi: Instant) -> bool {
+    son.is_some_and(|(k, t)| k == kim && simdi.saturating_duration_since(t) < Duration::from_millis(750))
+}
+
+fn hedef(d: &dyn Desktop) -> Option<ortak::WindowInfo> {
     let ben = std::process::id();
     // Ajan'in kendi cubugu ondeyse arkasindaki pencere kastedilir.
     let w = match d.foreground().ok()? {
@@ -559,10 +596,30 @@ pub fn ekran_adlari(d: &dyn Desktop) -> Option<(Vec<String>, bool)> {
     if w.elevated || guvenlik::is_blocked_window(&w) || guvenlik::is_banking_or_checkout(&w) {
         return None;
     }
+    Some(w)
+}
+
+/// Ondeki pencereyi her komutta yeniden dogrula. Arka arkaya zaman asiminda
+/// ikinci komutu ayni 450 ms boyunca bekletme.
+pub fn ekran_adlari(d: &dyn Desktop) -> Option<(Vec<String>, bool)> {
+    static OGELER: std::sync::OnceLock<ogeler::UiaElements> = std::sync::OnceLock::new();
+    static TAKILAN: std::sync::Mutex<Option<(Kimlik, Instant)>> = std::sync::Mutex::new(None);
+    let w = hedef(d)?;
+    let kim = Kimlik(w.hwnd, w.pid, w.start_time);
     let solidworks = fold(&w.exe).ends_with("sldworks.exe");
-    let o = OGELER.get_or_init(ogeler::UiaElements::new).list(&w, EN_COK_OGE, OKUMA_SURESI);
-    let v = adlar_sec(o.as_deref().unwrap_or_default(), solidworks);
-    (!v.is_empty()).then_some((v, solidworks))
+    let son = *TAKILAN.lock().unwrap_or_else(|e| e.into_inner());
+    let ogeler = if bekle(son, kim, Instant::now()) {
+        vec![]
+    } else {
+        let o = OGELER.get_or_init(ogeler::UiaElements::new).list(&w, EN_COK_OGE, OKUMA_SURESI);
+        if matches!(&o, Err(ortak::Error::Timeout)) {
+            *TAKILAN.lock().unwrap_or_else(|e| e.into_inner()) = Some((kim, Instant::now()));
+        }
+        o.unwrap_or_default()
+    };
+    let v = adlar_sec(&ogeler, solidworks);
+    // Listeleme surerken odak veya pencere degistiyse eski dugmelere dayanma.
+    (!v.is_empty() && hedef(d)? == w).then_some((v, solidworks))
 }
 
 /// "/ekranagore ac|kapat"; bossa durumu soyler.
@@ -868,6 +925,26 @@ mod testler {
             assert_eq!(ad_temizle(ham).as_deref(), Some(sade));
         }
         assert_eq!(ad_temizle(&"a".repeat(41)), None);
+    }
+
+    #[test]
+    fn takilan_pencere_kisa_sure_bekler_baska_pencere_beklemez() {
+        let t = Instant::now();
+        let kim = Kimlik(3, 4, 5);
+        let son = Some((kim, t));
+        assert!(!bekle(None, kim, t));
+        assert!(bekle(son, kim, t + Duration::from_millis(749)));
+        assert!(!bekle(son, kim, t + Duration::from_millis(750)));
+        assert!(!bekle(son, Kimlik(9, 4, 5), t));
+        assert!(!bekle(son, Kimlik(3, 6, 5), t));
+        assert!(!bekle(son, Kimlik(3, 4, 7), t));
+    }
+
+    #[test]
+    fn paralel_puanlama_iki_yarinin_sirasini_korur() {
+        let adlar: Vec<_> = (0..201).map(|i| format!("Araç {i}")).collect();
+        let sonuc = adaylar(&adlar, |ad| Some(Aday { ad, puan: 1.0, ilk_ses: true, ek: "", unlu_son: false }));
+        assert!(sonuc.iter().map(|a| a.ad).eq(adlar.iter().map(String::as_str)));
     }
 
     fn oge(rol: &str, ad: &str) -> Element {

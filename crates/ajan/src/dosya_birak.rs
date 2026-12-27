@@ -378,7 +378,7 @@ fn ollama_metin_sor(
         "model": ayar.ollama_model,
         "stream": false,
         "think": false,
-        "keep_alive": crate::api::OLLAMA_KEEP_ALIVE,
+        "keep_alive": ayar.model_suresi(),
         "options": {
             "temperature": 0.2,
             "num_ctx": 8192

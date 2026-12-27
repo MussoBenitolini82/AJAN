@@ -931,7 +931,8 @@ impl Cubuk {
             }
         }
         // Yeni is eskisinin yerini alir; ses ve sarki tuslari almaz.
-        if isi_keser(trim) {
+        let keser = isi_keser(trim);
+        if keser {
             self.sakli.yeni_is(zamanli);
         }
         // Zamanlama cumlesi icindeki isi baska ozellik kapmasin diye en once bakilir.
@@ -949,7 +950,7 @@ impl Cubuk {
             return self.sorarak(e, "calis", move |sor, iptal, durum| c.isle(&m, sor, iptal, durum));
         }
         if let Some(k) = crate::dogal::komut(trim) {
-            if !zamanli && isi_keser(trim) {
+            if !zamanli && keser {
                 *kilit(&self.yarim) = None;
             }
             // Uretilen komut `/` ile baslar; ikinci kez buraya girmez.
@@ -1418,17 +1419,19 @@ impl Cubuk {
                 _ => None,
             }
         };
+        // Ayni metinde dogal komut ve ogrenme kurallarini bir turda tekrar tarama.
+        let keser = || if trim.len() == metin.len() { keser } else { isi_keser(metin) };
         // Soylenen istek isi zaten kesti; yazilan, suren isin penceresini elinden almasin.
         if !sesli
             && self.mesgul.load(Ordering::SeqCst)
             && crate::aninda::sinifla(metin).is_some_and(|k| k != crate::aninda::AnindaKomut::EkraniKilitle)
-            && isi_keser(metin)
+            && keser()
         {
             return MESGUL.into();
         }
         if let Some(yanit) = crate::aninda::dene_calistir(metin, engel) {
             // Araya baska is girdi: eski sorunun cevabi artik beklenmez.
-            if !zamanli && isi_keser(metin) {
+            if !zamanli && keser() {
                 *kilit(&self.yarim) = None;
             }
             return yanit;

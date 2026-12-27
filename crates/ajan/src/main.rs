@@ -4,6 +4,7 @@
 mod acilir;
 mod agiz;
 mod akis;
+mod aliskanlik;
 mod aninda;
 mod api;
 mod araclar;

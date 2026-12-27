@@ -386,7 +386,7 @@ const YANKI_SONU: Duration = Duration::from_millis(350);
 const YANKILI_EN_UZUN: Duration = Duration::from_secs(4);
 /// Kulaklikla bu kadar konusulunca (bastaki ~0,3 sn sessizlik dahil) Ajan susar: oksuruk kesmesin.
 const ARAYA_GIRME: Duration = Duration::from_millis(700);
-/// Bitmis gorunen cumlede bu kadar sessizlik yeter (`BIRAKMA_PAYI` ayrica eklenir).
+/// Bitmis gorunen cumlede bu kadar sessizlik yeter.
 const CABUK_SESSIZLIK: Duration = Duration::from_millis(450);
 
 /// Surekli dinleme oturumu. Her acilis yeni numara alir; eski is parcacigi yenisinin yerine gecemez
@@ -474,8 +474,17 @@ impl Drop for Gosterge<'_> {
 }
 
 type Bayrak<'a> = &'a dyn Fn() -> bool;
-/// Kayittan gelen parcalar, "dur" bayragi, geciciyi gosteren islev (true: verilen sesin tamami cevrildi).
-type Onizleyici<'a> = &'a (dyn Fn(Receiver<Vec<f32>>, &AtomicBool, &dyn Fn(&str, bool)) + Sync);
+/// Kayit is parcacigi duraksamanin sahibidir. Yeni soze gecince eski ceviri
+/// ne kaydi bitirebilir ne de bekleyen uygulama acma istegini baslatabilir.
+#[derive(Default)]
+struct Duraklama {
+    izin: Arc<()>,
+    bitmis: AtomicBool,
+}
+
+type Parca = (Vec<f32>, Weak<Duraklama>);
+/// Kayittan gelen parcalar, "dur" bayragi ve geciciyi gosteren islev.
+type Onizleyici<'a> = &'a (dyn Fn(Receiver<Parca>, &AtomicBool, &dyn Fn(&str, Weak<()>)) + Sync);
 
 /// Suren kaydin disaridan yonetimi.
 #[derive(Default)]
@@ -600,8 +609,7 @@ pub struct Ses {
 /// `kayit`, `parca`nin sondaki sessizligi kisaltilmis ya da uzamis hali mi? Oyleyse yeniden cevirmek ayni sonucu verir.
 fn ayni_soz(parca: &[f32], kayit: &[f32]) -> bool {
     const CERCEVE: usize = 320;
-    // Parca 400 ms susulunca verilir; kaydin sonunda birakilan sessizlik bundan az ya da biraz coktur.
-    const SESSIZ: usize = 20 * CERCEVE;
+    const SESSIZ: usize = ses::kayit::ONIZLEME_SESSIZ_ORNEK;
     if parca.len() <= SESSIZ {
         return false;
     }
@@ -900,9 +908,9 @@ impl Ses {
             let kayit = |ayar: &Ayar, bekle: Option<Duration>, d: &Denetim| {
                 let yankili = ses::konus::soylenen(Duration::ZERO).is_some_and(|s| !s.kulaklik);
                 let en_uzun = if yankili { YANKILI_EN_UZUN } else { ayar.en_uzun };
-                dinle_denetimli(&Ayar { baslama_bekle: bekle.unwrap_or(ayar.baslama_bekle), en_uzun, ..ayar.clone() }, d)
+                ses::kayit::dinle_komut(&Ayar { baslama_bekle: bekle.unwrap_or(ayar.baslama_bekle), en_uzun, ..ayar.clone() }, d)
             };
-            let onizle = |p: Receiver<Vec<f32>>, dur: &AtomicBool, goster: &dyn Fn(&str, bool)| s.onizle(p, dur, goster);
+            let onizle = |p: Receiver<Parca>, dur: &AtomicBool, goster: &dyn Fn(&str, Weak<()>)| s.onizle(p, dur, goster);
 
             let kulaklar = Kulaklar {
                 on: Kulak {
@@ -1178,22 +1186,18 @@ impl Kulak<'_> {
         let birakildi =
             || self.bayrak.iptal.load(Ordering::SeqCst) || !gecerli() || stop.state() == GuardState::Stopped;
         let onizleme_dursun = AtomicBool::new(false);
-        // Soylenenin tamami bitmis bir cumle gibi gorunuyor.
-        let bitmis = AtomicBool::new(false);
+        let duraklama = RefCell::new(None::<Arc<Duraklama>>);
         let sessiz = Cell::new(Duration::ZERO);
         // Kapsam bitince onizleme de bitmis, yazicinin kilidi bosalmistir.
         let pcm = std::thread::scope(|s| {
             let gosterge = Gosterge(u);
-            let (tx, rx) = channel::<Vec<f32>>();
+            let (tx, rx) = channel::<Parca>();
             if let Some(onizle) = self.onizle {
-                let (dur, bitmis, cabuk) = (&onizleme_dursun, &bitmis, self.cabuk);
+                let dur = &onizleme_dursun;
                 let _ = std::thread::Builder::new()
                     .name("onizleme".into())
                     .spawn_scoped(s, move || {
-                        onizle(rx, dur, &|m, tamam| {
-                            bitmis.store(cabuk && tamam && crate::agiz::bitmis_mi(m), Ordering::SeqCst);
-                            u.onizleme(m);
-                        })
+                        onizle(rx, dur, &|m, _| u.onizleme(m))
                     });
             }
             let pcm = (self.dinle)(
@@ -1202,21 +1206,27 @@ impl Kulak<'_> {
                     bitir: &|| {
                         self.bayrak.bitir.load(Ordering::SeqCst)
                             || (!self.bayrak.basili.load(Ordering::SeqCst)
-                                && bitmis.load(Ordering::SeqCst)
-                                && sessiz.get() >= CABUK_SESSIZLIK)
+                                && self.cabuk
+                                && sessiz.get() >= CABUK_SESSIZLIK
+                                && duraklama.borrow().as_ref().is_some_and(|d| d.bitmis.load(Ordering::Acquire)))
                     },
                     iptal: &birakildi,
                     basili: &|| self.bayrak.basili.load(Ordering::SeqCst),
                     izle: &|a| {
                         u.dinleme_goster(a.sure, a.seviye);
-                        sessiz.set(a.sessiz);
-                        if let Some(p) = a.parca {
-                            bitmis.store(false, Ordering::SeqCst);
-                            let _ = tx.send(p.to_vec());
+                        if a.sessiz < sessiz.replace(a.sessiz) {
+                            duraklama.take();
+                        }
+                        if let Some(p) = a.parca.filter(|_| self.onizle.is_some()) {
+                            let d = Arc::new(Duraklama::default());
+                            let bag = Arc::downgrade(&d);
+                            duraklama.replace(Some(d));
+                            let _ = tx.send((p.to_vec(), bag));
                         }
                     },
                 },
             );
+            duraklama.take();
             onizleme_dursun.store(true, Ordering::SeqCst);
             // Gosterge bundan sonra kalkar: balon kapanip yeniden acilmaz.
             if matches!(pcm, Ok(Some(_))) && !birakildi() {
@@ -1355,19 +1365,13 @@ impl Ses {
             bayrak: &self.on,
             dinle: &|bekle, d| {
                 let ayar = crate::ses_ayar::mikrofon_ayari();
-                dinle_denetimli(&Ayar { baslama_bekle: bekle.unwrap_or(ayar.baslama_bekle), ..ayar }, d)
+                ses::kayit::dinle_komut(&Ayar { baslama_bekle: bekle.unwrap_or(ayar.baslama_bekle), ..ayar }, d)
             },
             cevir: &|pcm| self.yaziya_cevir(pcm, &self.on.iptal),
             onizle: Some(&|p, dur, goster| {
-                // Is parcacigi yalniz zayif bag alir. Kayit bittiginde izin kendiliginden duser.
-                let gecerli = Cell::new(None);
-                self.onizle(p, dur, &|m, tamam| {
-                    gecerli.set(None);
-                    goster(m, tamam);
-                    if tamam && !dur.load(Ordering::SeqCst) {
-                        let izin = Arc::new(());
-                        let bag = Arc::downgrade(&izin);
-                        gecerli.set(Some(izin));
+                self.onizle(p, dur, &|m, bag| {
+                    goster(m, bag.clone());
+                    if bag.strong_count() > 0 && !dur.load(Ordering::SeqCst) {
                         self.hazirla(&basladi, m, bag);
                     }
                 })
@@ -1391,7 +1395,7 @@ impl Ses {
 
     /// Kayit surerken duraksamalardaki parcalari gecici olarak yaziya cevirir. Birden cok parcada kesin metin
     /// bundan uretilmez: kaydin tamami bitince yeniden cevrilir. Sozluk ve komutlar gecici metne uygulanmaz.
-    fn onizle(&self, parcalar: Receiver<Vec<f32>>, dur: &AtomicBool, goster: &dyn Fn(&str, bool)) {
+    fn onizle(&self, parcalar: Receiver<Parca>, dur: &AtomicBool, goster: &dyn Fn(&str, Weak<()>)) {
         let ayar = crate::ses_ayar::secili();
         let onceden = || self.onceden.lock().unwrap_or_else(|x| x.into_inner());
         *onceden() = None;
@@ -1431,16 +1435,19 @@ impl Ses {
 
 /// `cevir` None donerse (yazici hazir degil) ses sonraki parcayla birlikte yeniden denenir.
 fn onizle_dongusu(
-    parcalar: Receiver<Vec<f32>>,
+    parcalar: Receiver<Parca>,
     dur: &AtomicBool,
-    goster: &dyn Fn(&str, bool),
+    goster: &dyn Fn(&str, Weak<()>),
     cevir: &dyn Fn(&[f32]) -> Option<String>,
 ) {
     let (mut bekleyen, mut metin) = (Vec::new(), String::new());
     let mut sirada = None;
-    while let Some(p) = sirada.take().or_else(|| parcalar.recv().ok()) {
+    while let Some((p, mut bag)) = sirada.take().or_else(|| parcalar.recv().ok()) {
         bekleyen.extend(p);
-        parcalar.try_iter().for_each(|p| bekleyen.extend(p));
+        for (p, yeni) in parcalar.try_iter() {
+            bekleyen.extend(p);
+            bag = yeni;
+        }
         if dur.load(Ordering::SeqCst) {
             return;
         }
@@ -1456,7 +1463,15 @@ fn onizle_dongusu(
             }
             metin.push_str(&m);
             sirada = parcalar.try_recv().ok();
-            goster(&metin, sirada.is_none());
+            let izin = if sirada.is_none() {
+                bag.upgrade().map(|d| {
+                    d.bitmis.store(crate::agiz::bitmis_mi(&metin), Ordering::Release);
+                    Arc::downgrade(&d.izin)
+                })
+            } else {
+                None
+            };
+            goster(&metin, izin.unwrap_or_default());
         }
         if bas.elapsed() > YAVAS_ONIZLEME {
             return;
@@ -1659,10 +1674,27 @@ mod tests {
     }
 
     #[test]
+    fn gec_cevrilen_parca_yeni_komutu_kesmez_ve_hazirlik_baslatmaz() {
+        let (tx, rx) = channel();
+        let ilk = RefCell::new(Some(Arc::new(Duraklama::default())));
+        tx.send((vec![0.5; 4], Arc::downgrade(ilk.borrow().as_ref().unwrap()))).unwrap();
+        drop(tx);
+        let gorundu = Cell::new(false);
+        onizle_dongusu(rx, &AtomicBool::new(false), &|_, izin| {
+            gorundu.set(true);
+            assert!(izin.upgrade().is_none());
+        }, &|_| {
+            ilk.take(); // Ceviri surerken tekrar konustu.
+            Some("Chrome'u aç".into())
+        });
+        assert!(gorundu.get());
+    }
+
+    #[test]
     fn onizleme_parcalari_kayipsiz_biriktirir() {
         let (tx, rx) = channel();
         for i in 0..5 {
-            tx.send(vec![i as f32; 3]).unwrap();
+            tx.send((vec![i as f32; 3], Weak::new())).unwrap();
         }
         let (gorulen, gosterilen, deneme) =
             (Mutex::new(Vec::new()), Mutex::new(Vec::new()), std::cell::Cell::new(0));
@@ -1670,9 +1702,9 @@ mod tests {
         std::thread::scope(|s| {
             s.spawn(|| {
                 std::thread::sleep(Duration::from_millis(80));
-                tx.send(vec![9.0; 3]).unwrap();
+                tx.send((vec![9.0; 3], Weak::new())).unwrap();
                 std::thread::sleep(Duration::from_millis(80));
-                tx.send(vec![7.0; 3]).unwrap();
+                tx.send((vec![7.0; 3], Weak::new())).unwrap();
                 drop(tx);
             });
             onizle_dongusu(rx, &dur, &|m, _| gosterilen.lock().unwrap().push(m.to_string()), &|p| {
@@ -1948,6 +1980,8 @@ mod tests {
                     // Yeniden konusmaya basladi.
                     (d.izle)(anlik(0, None));
                     assert!(!(d.bitir)());
+                    (d.izle)(anlik(500, None));
+                    assert!(!(d.bitir)(), "eski onizleme sonraki duraksamayi bitiremez");
                     Ok(Some(vec![0.0; 4]))
                 },
                 cevir: &|_| Ok(soz.into()),

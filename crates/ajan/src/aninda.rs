@@ -23,12 +23,23 @@ pub(crate) enum AnindaKomut {
     EkranGoruntusu,
     UygulamaAc(&'static str),
     UrlAc(&'static str, &'static str),
+    /// Tarayici, site adi, sabit adres: "Chrome'u aç ve YouTube'a gir".
+    TarayicidaAc(&'static str, &'static str, &'static str),
 }
 
 /// Kullanici metnini katlayip son noktalama isaretlerini temizleyerek aninda
 /// komut olarak siniflandirir. Eslesmezse `None` doner.
 pub(crate) fn sinifla(metin: &str) -> Option<AnindaKomut> {
-    let katli = fold(metin).replace(['’', '‘'], "'");
+    crate::aliskanlik::coz(metin, sinifla_yeni)
+}
+
+fn sinifla_yeni(metin: &str) -> Option<AnindaKomut> {
+    // Uzun istek komut degildir; katlamadan elenir.
+    let metin = metin.trim();
+    if metin.chars().nth(EN_UZUN).is_some() {
+        return None;
+    }
+    let katli = katla(metin);
     let temiz = katli
         .trim_end_matches(|c: char| matches!(c, '!' | '?' | '.' | ':' | ',' | ';'))
         .trim();
@@ -40,13 +51,29 @@ pub(crate) fn sinifla(metin: &str) -> Option<AnindaKomut> {
         return Some(k);
     }
     // "sesi kısar mısın", "lütfen ekranı kilitle"
-    let mut s = sadelestir(metin)?;
+    let mut s = sade(&katli)?;
     // Ses tanima bazen sozu iki kez yazar: "sesi aç sesi aç".
     let yarisi = s.len() / 2;
     if s.len() > 8 && s.is_char_boundary(yarisi) && s[yarisi..].strip_prefix(' ') == Some(&s[..yarisi]) {
         s.truncate(yarisi);
     }
-    yalinlar(&s).iter().find_map(|y| sistem(y).or_else(|| acma_coz(y)))
+    let bak = |y: &str| sistem(y).or_else(|| acma_coz(y)).or_else(|| tarayicida_coz(y));
+    // Cogu komut zaten yalindir; aday listesi ancak gerekince kurulur.
+    bak(&s).or_else(|| yalinlar(&s).iter().skip(1).find_map(|y| bak(y)))
+}
+
+/// "chrome'u ac ve youtube'a gir", "chrome'u acip github'i ac": bilinen tarayici ve bilinen site,
+/// baska hicbir soz yoksa. Fazladan is, olumsuzluk ya da bilinmeyen ad modele kalir.
+fn tarayicida_coz(s: &str) -> Option<AnindaKomut> {
+    let (bas, son) = [" acip ", " ac ve ", " ac sonra ", " ac "].iter().find_map(|a| s.split_once(a))?;
+    let tarayici = ["Chrome", "Opera", "Edge"].into_iter().find(|t| takma_adlar(t).iter().any(|a| ad_mi(bas, a, Hal::Belirtme)))?;
+    let (hedef, hal) = fiil_ayir(son, &["gir"])
+        .map(|h| (h, Hal::Yonelme))
+        .or_else(|| fiil_ayir(son, &["ac"]).map(|h| (h, Hal::Belirtme)))?;
+    ACILANLAR.iter().find_map(|(k, adlar)| match k {
+        AnindaKomut::UrlAc(ad, url) if adlar.iter().any(|a| ad_mi(hedef, a, hal)) => Some(AnindaKomut::TarayicidaAc(tarayici, *ad, *url)),
+        _ => None,
+    })
 }
 
 /// Kibar fiilin yalin bicimleri: "sesi kisabilir misin" -> "sesi kis". Koku belirsizse birkac aday doner.
@@ -260,7 +287,7 @@ pub(crate) fn acmaktan_vazgecti(metin: &str) -> bool {
     (1..=3.min(sozler.len().saturating_sub(1))).any(|n| {
         let (istek, son) = sozler.split_at(sozler.len() - n);
         crate::soru::vazgec_mi(&son.join(" "))
-            && matches!(sinifla(&istek.join(" ")), Some(AnindaKomut::UygulamaAc(_)))
+            && matches!(sinifla(&istek.join(" ")), Some(AnindaKomut::UygulamaAc(_) | AnindaKomut::TarayicidaAc(..)))
     })
 }
 
@@ -295,7 +322,15 @@ pub(crate) fn sadelestir(metin: &str) -> Option<String> {
     if metin.chars().count() > EN_UZUN {
         return None;
     }
-    let katli = fold(metin).replace(['’', '‘', '`', '´'], "'");
+    sade(&katla(metin))
+}
+
+fn katla(metin: &str) -> String {
+    fold(metin).replace(['’', '‘', '`', '´'], "'")
+}
+
+/// `sadelestir`in katlanmis metin isteyen kismi.
+fn sade(katli: &str) -> Option<String> {
     let mut s: Vec<&str> = katli
         .split(' ')
         .map(|w| w.trim_matches(|c: char| ".,!?:;…\"“”".contains(c)))
@@ -444,6 +479,7 @@ fn engellenir(istek: &Istek) -> bool {
             | Istek::Komut(
                 AnindaKomut::UygulamaAc(_)
                     | AnindaKomut::UrlAc(..)
+                    | AnindaKomut::TarayicidaAc(..)
                     | AnindaKomut::EkraniKilitle
                     | AnindaKomut::MasaustuGoster
                     | AnindaKomut::EkranGoruntusu
@@ -541,6 +577,7 @@ fn onay_mesaji(komut: AnindaKomut) -> String {
         AnindaKomut::EkranGoruntusu => "Ekran görüntüsü aracı açıldı.".into(),
         AnindaKomut::UygulamaAc(ad) => format!("{ad} açılıyor…"),
         AnindaKomut::UrlAc(ad, _) => format!("{ad} açılıyor…"),
+        AnindaKomut::TarayicidaAc(tarayici, ad, _) => format!("{tarayici} ile {ad} açılıyor…"),
     }
 }
 
@@ -613,6 +650,14 @@ fn calistir(komut: AnindaKomut) -> bool {
         AnindaKomut::UrlAc(_, url) => {
             let _ = Command::new("open").arg(url).status();
         }
+        AnindaKomut::TarayicidaAc(ad, _, url) => {
+            let mac_ad = match ad {
+                "Chrome" => "Google Chrome",
+                "Edge" => "Microsoft Edge",
+                diger => diger,
+            };
+            return Command::new("open").args(["-a", mac_ad, url]).status().is_ok_and(|s| s.success());
+        }
         AnindaKomut::MedyaOynatDuraklat
         | AnindaKomut::MedyaDurdur
         | AnindaKomut::MedyaBaslat
@@ -633,8 +678,8 @@ fn calistir(_komut: AnindaKomut) -> bool {
 mod win {
     use super::{medya_sec, sessizligi_getir, AnindaKomut, Medya, Sessizlik};
     use std::os::windows::process::CommandExt;
-    use std::path::Path;
-    use std::process::Command;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
     use windows::core::{w, PCWSTR};
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
@@ -726,22 +771,76 @@ mod win {
         }
     }
 
-    /// `start chrome` yalniz bu kayit varsa calisir; yoksa Windows hata kutusu acar.
-    fn app_path_var(exe: &str) -> bool {
-        const RRF_RT_ANY: u32 = 0xffff;
-        let yol = genis(&format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}"));
+    /// Programin "App Paths" kaydindaki tam yolu. Calisma dizini ve PATH aranmaz.
+    pub(super) fn app_path(exe: &str) -> Option<PathBuf> {
+        const RRF_RT_REG_SZ: u32 = 2;
+        let anahtar = genis(&format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}"));
         // HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE
-        [0x8000_0001_u32, 0x8000_0002].iter().any(|k| unsafe {
-            RegGetValueW(
-                *k as i32 as isize,
-                PCWSTR(yol.as_ptr()),
-                PCWSTR::null(),
-                RRF_RT_ANY,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            ) == 0
+        [0x8000_0001_u32, 0x8000_0002].iter().find_map(|k| {
+            let mut veri = [0u16; 1024];
+            let mut boy = std::mem::size_of_val(&veri) as u32;
+            let r = unsafe {
+                RegGetValueW(
+                    *k as i32 as isize,
+                    PCWSTR(anahtar.as_ptr()),
+                    PCWSTR::null(),
+                    RRF_RT_REG_SZ,
+                    std::ptr::null_mut(),
+                    veri.as_mut_ptr().cast(),
+                    &mut boy,
+                )
+            };
+            if r != 0 {
+                return None;
+            }
+            let son = veri.iter().position(|c| *c == 0)?;
+            kayitli_yol(&String::from_utf16(&veri[..son]).ok()?, exe).filter(|p| p.is_file())
         })
+    }
+
+    /// Kayittaki deger yalniz istenen programin mutlak yoluysa kabul edilir.
+    pub(super) fn kayitli_yol(deger: &str, exe: &str) -> Option<PathBuf> {
+        let p = PathBuf::from(deger.trim().trim_matches('"'));
+        (p.is_absolute() && p.file_name()?.to_str()?.eq_ignore_ascii_case(exe)).then_some(p)
+    }
+
+    /// System32 icindeki program; ayni adli baska dosya calismaz.
+    pub(super) fn sistem_exe(ad: &str) -> Option<PathBuf> {
+        let mut veri = [0u16; 260];
+        let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut veri)) } as usize;
+        let dizin = veri.get(..n).filter(|d| !d.is_empty())?;
+        Some(PathBuf::from(String::from_utf16(dizin).ok()?).join(ad)).filter(|p| p.is_file())
+    }
+
+    /// Tam yoldan, kabuk olmadan baslatir. `false`: baslatilamadi.
+    fn exe_baslat(program: &Path, arglar: &[&str]) -> bool {
+        Command::new(program)
+            .args(arglar)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .is_ok()
+    }
+
+    fn tarayici_ac(ad: &str, url: Option<&str>) -> bool {
+        let exe = match ad {
+            "Chrome" => "chrome.exe",
+            "Opera" => "opera.exe",
+            "Edge" => "msedge.exe",
+            _ => return false,
+        };
+        app_path(exe).is_some_and(|p| exe_baslat(&p, url.as_slice()))
+    }
+
+    /// Protokol kayitliysa acar.
+    fn protokol_ac(ad: &str, hedef: &str) -> bool {
+        let var = protokol_var(ad);
+        if var {
+            kabuk_ac(hedef);
+        }
+        var
     }
 
     fn vscode_ac() -> bool {
@@ -749,7 +848,7 @@ mod win {
             .iter()
             .filter_map(|(d, y)| std::env::var_os(d).map(|d| Path::new(&d).join(y)))
             .find(|p| p.is_file())
-            .is_some_and(|p| Command::new(p).spawn().is_ok())
+            .is_some_and(|p| exe_baslat(&p, &[]))
     }
 
     fn tus_bas(vk: u8) {
@@ -798,20 +897,6 @@ mod win {
 
     fn sessiz_yap(sessiz: bool) -> bool {
         ses_cikisi(|s| sessizligi_getir(s, sessiz)).unwrap_or(false)
-    }
-
-    fn cmd_start(hedef: &str) {
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", hedef])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-    }
-
-    fn exe_baslat(program: &str, arglar: &[&str]) {
-        let _ = Command::new(program)
-            .args(arglar)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
     }
 
     /// `None`: Windows'un medya denetimine ulasilamadi.
@@ -897,63 +982,38 @@ mod win {
             AnindaKomut::EkranGoruntusu => kisayol_bas(&[VK_LWIN, VK_LSHIFT, VK_S]),
             AnindaKomut::UygulamaAc(ad) => return uygulama_ac(ad),
             AnindaKomut::UrlAc(_, url) => kabuk_ac(url),
+            AnindaKomut::TarayicidaAc(tarayici, _, url) => return tarayici_ac(tarayici, Some(url)),
         }
         true
     }
 
     fn uygulama_ac(ad: &str) -> bool {
         match ad {
-            "WhatsApp" if !protokol_var("whatsapp") => return false,
-            "Spotify" if !protokol_var("spotify") => return false,
-            "Steam" if !protokol_var("steam") => return false,
-            "WhatsApp" => cmd_start("whatsapp:"),
-            "Chrome" if !app_path_var("chrome.exe") => return false,
-            "Opera" if !app_path_var("opera.exe") => return false,
-            "Chrome" => cmd_start("chrome"),
-            "Opera" => cmd_start("opera"),
-            "Edge" => cmd_start("msedge"),
-            "Spotify" => cmd_start("spotify:"),
+            "WhatsApp" => protokol_ac("whatsapp", "whatsapp:"),
+            "Spotify" => protokol_ac("spotify", "spotify:"),
+            "Steam" => protokol_ac("steam", "steam://open/main"),
+            "Claude" => protokol_ac("claude", "claude:"),
+            "Chrome" | "Opera" => tarayici_ac(ad, None),
+            "Edge" => tarayici_ac(ad, None) || protokol_ac("microsoft-edge", "microsoft-edge:"),
             "Discord" => {
-                if let Some(yerel) = std::env::var_os("LOCALAPPDATA") {
-                    let guncelleyici = Path::new(&yerel).join("Discord").join("Update.exe");
-                    if guncelleyici.exists() {
-                        let _ = Command::new(guncelleyici)
-                            .args(["--processStart", "Discord.exe"])
-                            .creation_flags(CREATE_NO_WINDOW)
-                            .spawn();
-                        return true;
-                    }
-                }
-                if !protokol_var("discord") {
-                    return false;
-                }
-                cmd_start("discord:");
+                let guncelleyici = std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join(r"Discord\Update.exe"));
+                guncelleyici.is_some_and(|p| p.is_file() && exe_baslat(&p, &["--processStart", "Discord.exe"]))
+                    || protokol_ac("discord", "discord:")
             }
-            "Steam" => cmd_start("steam://open/main"),
             "Riot Client" => {
-                const RIOT_EXE: &str = r"C:\Riot Games\Riot Client\RiotClientServices.exe";
-                if !Path::new(RIOT_EXE).exists() {
-                    return false;
-                }
-                exe_baslat(RIOT_EXE, &[]);
+                let exe = Path::new(r"C:\Riot Games\Riot Client\RiotClientServices.exe");
+                exe.is_file() && exe_baslat(exe, &[])
             }
-            "Not Defteri" => exe_baslat("notepad.exe", &[]),
-            "Hesap Makinesi" => exe_baslat("calc.exe", &[]),
-            "VS Code" => return vscode_ac(),
-            "Claude" => {
-                if !protokol_var("claude") {
-                    return false;
-                }
-                kabuk_ac("claude:");
-            }
+            "Not Defteri" => sistem_exe("notepad.exe").is_some_and(|p| exe_baslat(&p, &[])),
+            "Hesap Makinesi" => sistem_exe("calc.exe").is_some_and(|p| exe_baslat(&p, &[])),
+            "VS Code" => vscode_ac(),
             "Antigravity" => {
                 let Some(yerel) = std::env::var_os("LOCALAPPDATA") else { return false };
                 let exe = Path::new(&yerel).join(r"Programs\antigravity\Antigravity.exe");
-                return exe.is_file() && Command::new(exe).spawn().is_ok();
+                exe.is_file() && exe_baslat(&exe, &[])
             }
-            _ => return false,
+            _ => false,
         }
-        true
     }
 }
 
@@ -1240,6 +1300,46 @@ mod tests {
         assert!(!engellenir(&coz("sesi kıs").unwrap()));
         assert_ne!(dene_calistir("sesim geliyor mu", Some("engel")).as_deref(), Some("engel"));
         assert_eq!(dene_calistir("youtube'u açma", Some("engel")), None);
+    }
+
+    #[test]
+    fn tarayicida_bilinen_site_acilir() {
+        let k = |t, a, u| Some(AnindaKomut::TarayicidaAc(t, a, u));
+        let yt = "https://www.youtube.com";
+        for s in [
+            "Chrome'u aç ve YouTube'a gir", "chrome'u aç, youtube'a gir.", "Chrome’u açıp YouTube’a gir", "lütfen google chrome'u aç ve youtube'u aç",
+            "krom aç yutuba gir", "Chrome'u aç sonra YouTube'a gir", "Chrome'u açıp YouTube'a girer misin?", "chrome'u aç ve youtube'a girsene",
+        ] {
+            assert_eq!(sinifla(s), k("Chrome", "YouTube", yt), "{s}");
+            assert_eq!(dene_calistir(s, Some("engel")).as_deref(), Some("engel"), "{s}");
+        }
+        assert_eq!(sinifla("Edge'i açıp GitHub'a gir"), k("Edge", "GitHub", "https://github.com"));
+        assert_eq!(sinifla("operayı aç ve gmail'i aç"), k("Opera", "Gmail", "https://mail.google.com"));
+        assert!(acmaktan_vazgecti("Chrome'u aç ve YouTube'a gir, vazgeç"));
+        for s in [
+            "chrome'u aç ve youtube'a girme", "chrome'u açma youtube'a gir", "chrome'u aç ve youtube'a gir lofi ara", "chrome'u aç ve youtube'a gir, vazgeç",
+            "chrome'u aç ve bankama gir", "chrome'u aç ve evil.com'a gir", "chrome'u aç ve spotify'ı aç", "spotify'ı aç ve youtube'a gir",
+            "yarın chrome'u aç ve youtube'a gir", "chrome'u kapat ve youtube'a gir", "neden chrome'u açıp youtube'a gir", "chrome'u açıp açıp youtube'a gir",
+            "chrome'u aç ve gir", "chrome'u aç ve", "chrome'u aç ve youtube'u gir",
+        ] {
+            assert_eq!(sinifla(s), None, "{s}");
+        }
+    }
+
+    /// Hicbir sey baslatmaz.
+    #[test]
+    #[cfg(windows)]
+    fn program_yollari_yalniz_mutlak_ve_dogru_adla_kabul_edilir() {
+        for d in [r"C:\Program Files\Google\Chrome\Application\chrome.exe", "\"C:\\x y\\Chrome.EXE\""] {
+            assert!(win::kayitli_yol(d, "chrome.exe").is_some(), "{d}");
+        }
+        for d in ["", "chrome.exe", r".\chrome.exe", r"C:\x\cmd.exe", r"C:\x\chrome.exe --bayrak", r"C:\x\chrome.exe\"] {
+            // Sondaki egik cizgi ayni dosya adidir; varligi `app_path` icinde ayrica bakilir.
+            assert_eq!(win::kayitli_yol(d, "chrome.exe").is_some(), d.ends_with('\\'), "{d}");
+        }
+        assert!(win::app_path("ajan-olmayan-program.exe").is_none());
+        assert!(win::sistem_exe("cmd.exe").is_some_and(|p| p.is_absolute()));
+        assert!(win::sistem_exe("ajan-olmayan-program.exe").is_none());
     }
 
     #[test]

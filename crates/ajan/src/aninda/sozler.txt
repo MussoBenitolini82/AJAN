@@ -658,7 +658,7 @@ model	pencereyi kapat
 model	10 dakika sonra hatırlatma
 model	Kaydet'e tıklama
 model	sesi aç ve chrome'u kapat
-model	chrome'u aç ve youtube'a gir
+ac Chrome YouTube	chrome'u aç ve youtube'a gir
 model	chrome'u aç ve spotify'ı kapat
 model	Chrome'u aç, Spotify'ı kapat
 model	WhatsApp'ı aç ve Discord'u aç
@@ -1073,7 +1073,7 @@ model	yirmi iki sayfa yukarı
 model	1 saat 30 dakika sonra çayı hatırlat
 model	beş dakika sonra ne olacak
 model	yirmi beş dakika sonra ne yapacağım
-model	Chrome'u açıp GitHub'a gir
+ac Chrome GitHub	Chrome'u açıp GitHub'a gir
 model	şu müziği durdursana
 model	acilen youtube'u aç
 model	ben youtube'u açmak istiyorum

@@ -19,6 +19,7 @@ pub struct Ayarlar {
     /// Claude Code surecini gorevler arasinda acik tut (hizlandirma).
     pub claude_acik_tut: bool,
     pub ollama_on_yukle: bool,
+    pub ollama_sicak: bool,
     /// Komut cubugu genel kisayolu (or. "ctrl+shift+space"). Bos ise varsayilan.
     pub kisayol: Option<String>,
     /// Yerel sinir agi Turkce ses (Piper) kullanilsin mi.
@@ -101,6 +102,7 @@ impl Default for Ayarlar {
             gemini_guclu: "gemini-2.5-pro".into(),
             claude_acik_tut: true,
             ollama_on_yukle: false,
+            ollama_sicak: false,
             kisayol: None,
             piper_kullan: true,
             piper_exe: None,
@@ -140,6 +142,14 @@ impl Default for Ayarlar {
 }
 
 impl Ayarlar {
+    pub fn model_suresi(&self) -> serde_json::Value {
+        if self.ollama_sicak && crate::akis::yerel_sunucu_adresi(&self.ollama_url).is_some() {
+            serde_json::json!(-1)
+        } else {
+            serde_json::json!(crate::api::OLLAMA_KEEP_ALIVE)
+        }
+    }
+
     pub fn yol() -> Option<PathBuf> {
         crate::veri_klasoru_yolu().map(|d| d.join("Ajan").join("ayarlar.json"))
     }
