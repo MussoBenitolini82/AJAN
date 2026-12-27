@@ -177,11 +177,14 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
     let _ = motor_yeri.set((Arc::downgrade(&engine), ui.clone()));
 
     let (he, hs, hm) = (Arc::downgrade(&engine), stop.clone(), mesgul.clone());
-    ses.hazirligi_bagla(move |m| {
+    ses.hazirligi_bagla(move |m, gecerli| {
         let Some(ad) = crate::aninda::konusurken_acilacak(m) else { return false };
         let (e, s, is) = (he.clone(), hs.clone(), hm.clone());
         // Pencere listesi ve acma, yaziya cevirmeyi bekletmesin.
-        baslat("konusurken-ac", move || konusurken_ac(&e, &s, &is, ad)).is_ok()
+        let devir = s.epoch();
+        baslat("konusurken-ac", move || {
+            konusurken_ac(&e, &s, &is, ad, || gecerli.upgrade().is_some() && s.epoch() == devir)
+        }).is_ok()
     });
 
     let agiz = ses.agiz.clone();
@@ -618,6 +621,10 @@ impl Cubuk {
         if let Some(is) = metin.strip_prefix(ZAMANLI) {
             self.duyma = None;
             return self.zamanli(e, is.trim());
+        }
+        if sesli && crate::aninda::acmaktan_vazgecti(metin) {
+            self.duyma = None;
+            return "Açma isteğini iptal ettim.".into();
         }
         self.duyma = if sesli { crate::sesli::sozcuk_guvenleri(metin) } else { None };
         // Buradan sonrasi kullanicinin kendi istegidir; son zamanli isin izi kalmasin.
@@ -1996,19 +2003,16 @@ fn mesaj_cevabi(s: MesajSorusu, cevap: &str) -> Option<Option<crate::mesaj::Is>>
 }
 
 /// Kullanici tusla konusurken adi gecen, penceresi olmayan uygulamayi acmaya baslar; istek bitince olagan yol surer.
-fn konusurken_ac(e: &Weak<Engine>, stop: &StopToken, mesgul: &AtomicBool, ad: &'static str) {
+fn konusurken_ac(e: &Weak<Engine>, stop: &StopToken, mesgul: &AtomicBool, ad: &'static str, gecerli: impl Fn() -> bool) {
     let Some(e) = e.upgrade() else { return };
-    if stop.state() != GuardState::Ready
-        || mesgul.load(Ordering::SeqCst)
-        || e.mode() != Mode::Drive
-        || e.status().only_app.is_some()
-        || !Ayarlar::yukle().konusurken_ac
-    {
+    let uygun = || gecerli() && stop.state() == GuardState::Ready
+        && !mesgul.load(Ordering::SeqCst) && e.mode() == Mode::Drive && e.status().only_app.is_none();
+    if !uygun() || !Ayarlar::yukle().konusurken_ac {
         return;
     }
     let exe = crate::pencere_duzen::exeler(ad);
     let kapali = e.windows().is_ok_and(|v| !v.iter().any(|w| exe.contains(&w.exe.as_str())));
-    if kapali && crate::aninda::acmaya_basla(ad) {
+    if kapali && uygun() && crate::aninda::acmaya_basla(ad) {
         yol_yaz("konusurken");
     }
 }

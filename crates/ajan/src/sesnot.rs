@@ -76,7 +76,7 @@ pub fn kaydet_sesli_not(
         en_uzun: Duration::from_secs(180),
         sessizlik: Duration::from_millis(2200),
         baslama_bekle: Duration::from_secs(8),
-        ..Default::default()
+        ..crate::ses_ayar::mikrofon_ayari()
     };
     let Some(pcm) = (kulak.dinle)(&ayar, iptal)? else {
         return if iptal() {

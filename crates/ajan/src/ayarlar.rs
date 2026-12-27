@@ -81,6 +81,8 @@ pub struct Ayarlar {
     pub imlec_hizi: String,
     /// Tusla konusulurken adi gecen uygulama soz bitmeden acilmaya baslasin mi.
     pub konusurken_ac: bool,
+    /// Windows mikrofonunda surucu ses efektlerini atlamayi dene.
+    pub ham_mikrofon: bool,
     /// Ses bu kadar dakika kullanilmazsa konusma modeli bellekten birakilir; 0: hic birakilmaz.
     pub ses_bosta_dk: u32,
     /// Konusma tanima ayari; "sesimi ayarla" kullanicinin kendi kayitlariyla secer.
@@ -127,7 +129,8 @@ impl Default for Ayarlar {
             cam_kenar: true,
             yuz: true,
             imlec_hizi: "normal".into(),
-            konusurken_ac: true,
+            konusurken_ac: false,
+            ham_mikrofon: false,
             ses_bosta_dk: 10,
             ses_ayari: Default::default(),
         }
@@ -300,6 +303,14 @@ mod tests {
         }
         let _ = std::fs::remove_file(&yol);
         let _ = std::fs::remove_file(yol.with_extension("json.kilit"));
+    }
+
+    #[test]
+    fn erken_acma_ancak_kullanici_secerse_acilir() {
+        let eski: Ayarlar = serde_json::from_str("{}").unwrap();
+        let secili: Ayarlar = serde_json::from_str(r#"{"konusurken_ac":true}"#).unwrap();
+        assert!(!eski.konusurken_ac);
+        assert!(secili.konusurken_ac);
     }
 
     #[test]

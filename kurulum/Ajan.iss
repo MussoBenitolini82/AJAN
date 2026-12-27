@@ -3,7 +3,7 @@
   #define Kaynak "..\dagitim\dosya"
 #endif
 #ifndef Surum
-  #define Surum "0.1.0"
+  #define Surum "0.1.1"
 #endif
 
 [Setup]

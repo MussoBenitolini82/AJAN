@@ -70,6 +70,7 @@ pub fn ollama_hazir(ollama_url: &str) -> bool {
 /// Tasinabilir Ollama (uygulama yanindaki `ollama/ollama.exe`) varsa ve sunucu kapaliysa arka planda baslatir.
 /// Model yuklenmez; ilk istekte yuklenir.
 pub fn ollama_baslat_gerekirse(ayar: &Ayarlar) {
+    let Some(adres) = crate::akis::yerel_sunucu_adresi(&ayar.ollama_url) else { return };
     if ollama_hazir(&ayar.ollama_url) {
         return;
     }
@@ -89,7 +90,13 @@ pub fn ollama_baslat_gerekirse(ayar: &Ayarlar) {
                 .map(|kok| kok.join("modeller").join("ollama"))
         });
     let mut cmd = Command::new(&yol);
+    // Whisper ve Ollama ayni adli farkli ggml DLL'leri kullaniyor.
+    if let Some(klasor) = yol.parent() {
+        let kutuphane = klasor.join("lib").join("ollama");
+        cmd.current_dir(if kutuphane.is_dir() { &kutuphane } else { klasor });
+    }
     cmd.arg("serve")
+        .env("OLLAMA_HOST", adres.to_string())
         .env("OLLAMA_FLASH_ATTENTION", "1")
         .env("OLLAMA_KV_CACHE_TYPE", "q8_0");
     if let Some(ref m) = modeller {
@@ -890,6 +897,21 @@ mod tests {
         gemini_eski_goruntuleri_at(&mut m);
         assert_eq!(m[1]["parts"].as_array().unwrap().len(), 1);
         assert_eq!(m[3], tur("B"));
+    }
+
+    #[test]
+    fn tasinabilir_sunucu_yalniz_yerel_ayari_kullanir() {
+        use crate::akis::yerel_sunucu_adresi as adres;
+        for (url, beklenen) in [
+            ("http://127.0.0.1:11584/v1", "127.0.0.1:11584"),
+            ("http://localhost:11434/", "127.0.0.1:11434"),
+            ("http://[::1]:11584/api", "[::1]:11584"),
+        ] {
+            assert_eq!(adres(url).unwrap().to_string(), beklenen);
+        }
+        for url in ["http://0.0.0.0:11434", "http://192.168.1.2:11434", "https://localhost", "http://localhost:0", ""] {
+            assert_eq!(adres(url), None);
+        }
     }
 
     /// Acilista sunucuya yalniz baglanilir; model yukleten istek gitmez.

@@ -9,7 +9,7 @@ use ses::yazi::{Cevrilen, Yazici};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 fn sade(metin: &str) -> String {
@@ -575,7 +575,7 @@ impl Drop for OlcumSuruyor<'_> {
     }
 }
 
-type Hazirlik = Box<dyn Fn(&str) -> bool + Send + Sync>;
+type Hazirlik = Box<dyn Fn(&str, Weak<()>) -> bool + Send + Sync>;
 
 pub struct Ses {
     sahip: AtomicU64,
@@ -761,16 +761,16 @@ impl Ses {
         }
     }
 
-    pub fn hazirligi_bagla(&self, f: impl Fn(&str) -> bool + Send + Sync + 'static) {
+    pub fn hazirligi_bagla(&self, f: impl Fn(&str, Weak<()>) -> bool + Send + Sync + 'static) {
         let _ = self.hazirlik.set(Box::new(f));
     }
 
-    /// Gecici metni gostermeden once hazirliga verir; bir sozde en cok bir hazirlik baslar.
-    fn hazirla(&self, basladi: &AtomicBool, m: &str) {
+    /// Her onizleme bir onceki metnin bekleyen acma istegini gecersiz kilar.
+    fn hazirla(&self, basladi: &AtomicBool, m: &str, gecerli: Weak<()>) {
         if basladi.load(Ordering::SeqCst) || self.on.iptal.load(Ordering::SeqCst) {
             return;
         }
-        if self.hazirlik.get().is_some_and(|f| f(m)) {
+        if self.hazirlik.get().is_some_and(|f| f(m, gecerli)) {
             basladi.store(true, Ordering::SeqCst);
         }
     }
@@ -895,7 +895,7 @@ impl Ses {
             let _kapanis = AgizKapanisi(&s, no);
             // Ilk soz modelin yuklenmesini beklemesin.
             s.yazici.arkada_hazirla();
-            let ayar = Ayar { baslama_bekle: Duration::from_secs(60), ..Ayar::default() };
+            let ayar = Ayar { baslama_bekle: Duration::from_secs(60), ..crate::ses_ayar::mikrofon_ayari() };
             let arka_ayar = Ayar { kisa_sessizlik: DUR_SESSIZLIGI, en_uzun: ARKA_EN_UZUN, ..ayar.clone() };
             let kayit = |ayar: &Ayar, bekle: Option<Duration>, d: &Denetim| {
                 let yankili = ses::konus::soylenen(Duration::ZERO).is_some_and(|s| !s.kulaklik);
@@ -1352,14 +1352,22 @@ impl Ses {
         let kulak = Kulak {
             bayrak: &self.on,
             dinle: &|bekle, d| {
-                let ayar = Ayar::default();
+                let ayar = crate::ses_ayar::mikrofon_ayari();
                 dinle_denetimli(&Ayar { baslama_bekle: bekle.unwrap_or(ayar.baslama_bekle), ..ayar }, d)
             },
             cevir: &|pcm| self.yaziya_cevir(pcm, &self.on.iptal),
             onizle: Some(&|p, dur, goster| {
+                // Is parcacigi yalniz zayif bag alir. Kayit bittiginde izin kendiliginden duser.
+                let gecerli = Cell::new(None);
                 self.onizle(p, dur, &|m, tamam| {
+                    gecerli.set(None);
                     goster(m, tamam);
-                    self.hazirla(&basladi, m);
+                    if tamam && !dur.load(Ordering::SeqCst) {
+                        let izin = Arc::new(());
+                        let bag = Arc::downgrade(&izin);
+                        gecerli.set(Some(izin));
+                        self.hazirla(&basladi, m, bag);
+                    }
                 })
             }),
             cabuk: false,
@@ -1633,18 +1641,18 @@ mod tests {
     fn bir_sozde_tek_hazirlik_baslar() {
         let (ses, kac) = (Ses::new(), Arc::new(AtomicU64::new(0)));
         let k = kac.clone();
-        ses.hazirligi_bagla(move |m| {
+        ses.hazirligi_bagla(move |m, _| {
             k.fetch_add(1, Ordering::SeqCst);
             m.contains("aç")
         });
         let b = AtomicBool::new(false);
         for m in ["Spotify'ı", "Spotify'ı aç", "Spotify'ı aç ve çal"] {
-            ses.hazirla(&b, m);
+            ses.hazirla(&b, m, Weak::new());
         }
         assert_eq!(kac.load(Ordering::SeqCst), 2, "basladiktan sonra sorulmaz");
         // Vazgecilen sozden is cikmaz.
         ses.on.iptal.store(true, Ordering::SeqCst);
-        ses.hazirla(&AtomicBool::new(false), "Spotify'ı aç");
+        ses.hazirla(&AtomicBool::new(false), "Spotify'ı aç", Weak::new());
         assert_eq!(kac.load(Ordering::SeqCst), 2);
     }
 

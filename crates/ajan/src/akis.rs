@@ -89,6 +89,17 @@ fn url_parcala(url: &str) -> Result<ParcalananUrl, String> {
     })
 }
 
+/// Tasinabilir sunucuyu yalniz bu makinede ve ayardaki baglanti noktasinda ac.
+pub(crate) fn yerel_sunucu_adresi(url: &str) -> Option<SocketAddr> {
+    let hedef = url_parcala(url).ok()?;
+    let ip = if hedef.host.eq_ignore_ascii_case("localhost") {
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+    } else {
+        hedef.host.parse().ok()?
+    };
+    (ip.is_loopback() && hedef.port != 0).then(|| SocketAddr::new(ip, hedef.port))
+}
+
 fn tcp_baglan(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
     let adresler: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()

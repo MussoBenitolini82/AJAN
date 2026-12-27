@@ -223,7 +223,7 @@ pub(crate) fn uygulama_basi(s: &[&str]) -> Option<(&'static str, Ek, usize)> {
 pub(crate) fn onden_acilacak(metin: &str) -> Option<&'static str> {
     const AC: &[&str] = &["ac", "acip", "acsana", "baslat", "baslatip"];
     const IS: &[&str] = &["yaz", "gonder", "yolla", "at", "ara", "arat", "bul", "bak", "gir", "oynat", "cal", "ac"];
-    if matches!(karar::karar_ver(metin), karar::Karar::Sor(_) | karar::Karar::Model { neden: "soru", .. }) {
+    if acmaktan_vazgecti(metin) || matches!(karar::karar_ver(metin), karar::Karar::Sor(_) | karar::Karar::Model { neden: "soru", .. }) {
         return None;
     }
     let katli = fold(metin).replace(['’', '‘', '`', '´'], "'");
@@ -248,6 +248,20 @@ pub(crate) fn onden_acilacak(metin: &str) -> Option<&'static str> {
         Ek::Bulunma => IS.contains(son) || s[i..].iter().take(4).any(|w| matches!(*w, "yaz" | "gonder")),
     };
     (acik && !olumsuz).then_some(ad)
+}
+
+/// Sadece uygulama acma isteginden hemen sonra gelen geri alma sozunu tanir.
+/// Mesaj, dikte veya arama icerigindeki "vazgectim" komut sayilmaz.
+pub(crate) fn acmaktan_vazgecti(metin: &str) -> bool {
+    let katli = fold(metin).replace(['’', '‘'], "'");
+    let sozler: Vec<_> = katli.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|s| !s.is_empty()).collect();
+    // "yok gerek kalmadi" dahil en uzun geri alma kalibi uc sozcuk.
+    (1..=3.min(sozler.len().saturating_sub(1))).any(|n| {
+        let (istek, son) = sozler.split_at(sozler.len() - n);
+        crate::soru::vazgec_mi(&son.join(" "))
+            && matches!(sinifla(&istek.join(" ")), Some(AnindaKomut::UygulamaAc(_)))
+    })
 }
 
 /// Kullanici daha konusurken, sozun duyulan basindan acilmaya baslanabilecek uygulama.
@@ -1122,6 +1136,18 @@ mod tests {
             "", "aç",
         ] {
             assert_eq!(onden_acilacak(m), None, "{m}");
+        }
+    }
+
+    #[test]
+    fn sesli_acma_iptali_mesaj_iceriginden_ayrilir() {
+        for m in ["Spotify’ı aç… yok, vazgeç.", "Discord'u aç vazgeçtim", "Steam aç iptal et", "Chrome'u aç, boş ver"] {
+            assert!(acmaktan_vazgecti(m), "{m}");
+            assert_eq!(onden_acilacak(m), None, "{m}");
+        }
+        for m in ["Spotify'ı aç", "WhatsApp'tan Ali'ye vazgeçtim yaz", "Not defterine yaz vazgeçtim",
+                  "Spotify'ı aç ve Vazgeçtim çal", "İptal et", "Chrome'u aç, yok Discord'u aç"] {
+            assert!(!acmaktan_vazgecti(m), "{m}");
         }
     }
 

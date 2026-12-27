@@ -7,6 +7,8 @@ use std::time::Duration;
 /// Dinleme ayarlari.
 #[derive(Clone, Debug)]
 pub struct Ayar {
+    /// Windows: surucunun gurultu engellemesini atla. Destek yoksa konusma kipine don.
+    pub ham_mikrofon: bool,
     /// Konusma basladiktan sonra en uzun kayit suresi.
     pub en_uzun: Duration,
     /// Bu kadar sessizlik olunca kayit biter. `VARSAYILAN_SESSIZLIK` ise sure konusmanin
@@ -62,6 +64,7 @@ pub struct Denetim<'a> {
 impl Default for Ayar {
     fn default() -> Self {
         Ayar {
+            ham_mikrofon: false,
             en_uzun: Duration::from_secs(90),
             sessizlik: VARSAYILAN_SESSIZLIK,
             kisa_sessizlik: Duration::from_millis(1050),
@@ -867,7 +870,7 @@ pub(crate) mod wasapi {
     use windows::core::{Interface, HRESULT};
     use windows::Win32::Foundation::{E_ACCESSDENIED, RPC_E_CHANGED_MODE};
     use windows::Win32::Media::Audio::{
-        eCapture, eConsole, AudioCategory_Speech, AudioClientProperties, IAudioCaptureClient, IAudioClient, IAudioClient2, IMMDevice, IMMDeviceEnumerator,
+        eCapture, eConsole, AudioCategory_Other, AudioCategory_Speech, AUDCLNT_STREAMOPTIONS_RAW, AudioClientProperties, IAudioCaptureClient, IAudioClient, IAudioClient2, IMMDevice, IMMDeviceEnumerator,
         MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_DEVICE_INVALIDATED,
         AUDCLNT_E_SERVICE_NOT_RUNNING, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
         AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
@@ -1027,6 +1030,51 @@ pub(crate) mod wasapi {
         if ek_bayrak == 0 {
             konusma_kipi(&istemci);
         }
+        standart_bicim(&istemci, ek_bayrak, tampon).map(|bicim| (istemci, bicim)).or_else(|e| {
+            let c = e.code();
+            if c == E_ACCESSDENIED || c == AUDCLNT_E_DEVICE_INVALIDATED || c == AUDCLNT_E_SERVICE_NOT_RUNNING {
+                return Err(hata("Mikrofon başlatılamadı", &e));
+            }
+            karisim_ac(aygit, ek_bayrak, tampon)
+        })
+    }
+
+    fn mikrofon_ac(aygit: &IMMDevice, ham: bool) -> Result<(IAudioClient, Bicim), String> {
+        if ham {
+            let istemci = istemci_etkinlestir(aygit)?;
+            let ozellik = AudioClientProperties {
+                cbSize: std::mem::size_of::<AudioClientProperties>() as u32,
+                eCategory: AudioCategory_Other,
+                Options: AUDCLNT_STREAMOPTIONS_RAW,
+                ..Default::default()
+            };
+            let sonuc = istemci.cast::<IAudioClient2>()
+                .and_then(|i| unsafe { i.SetClientProperties(&ozellik) })
+                .and_then(|_| standart_bicim(&istemci, 0, TAMPON_HNS));
+            match sonuc {
+                Ok(bicim) => return Ok((istemci, bicim)),
+                Err(e) if e.code() == E_ACCESSDENIED => return Err(hata("Mikrofon başlatılamadı", &e)),
+                Err(e) => eprintln!("Ham ses desteklenmedi, konuşma kipine dönüldü: {e}"),
+            }
+        }
+        istemci_ac(aygit, 0, TAMPON_HNS)
+    }
+
+    #[test]
+    #[ignore = "Windows varsayilan mikrofonunu hazirlar, kaydi baslatmaz"]
+    fn mikrofon_kipleri_kayit_baslamadan_hazirlanir() {
+        let _com = Com::baslat().unwrap();
+        let sayici: IMMDeviceEnumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.unwrap();
+        let aygit = unsafe { sayici.GetDefaultAudioEndpoint(eCapture, eConsole) }.unwrap();
+        for ham in [false, true] {
+            let (istemci, bicim) = mikrofon_ac(&aygit, ham).unwrap();
+            let _okuyucu: IAudioCaptureClient = unsafe { istemci.GetService() }.unwrap();
+            assert!(bicim.hz > 0 && bicim.kanal > 0);
+        }
+    }
+
+    fn standart_bicim(istemci: &IAudioClient, ek_bayrak: u32, tampon: i64) -> windows::core::Result<Bicim> {
         let istek = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
             nChannels: 1,
@@ -1036,7 +1084,7 @@ pub(crate) mod wasapi {
             wBitsPerSample: 32,
             cbSize: 0,
         };
-        let r = unsafe {
+        unsafe {
             istemci.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 ek_bayrak | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
@@ -1045,24 +1093,12 @@ pub(crate) mod wasapi {
                 &istek,
                 None,
             )
-        };
-        match r {
-            Ok(()) => {
-                let b = Bicim { tur: OrnekTuru::F32, kanal: 1, hz: HEDEF_HZ, blok: 4 };
-                return Ok((istemci, b));
-            }
-            Err(e) => {
-                let c = e.code();
-                if c == E_ACCESSDENIED
-                    || c == AUDCLNT_E_DEVICE_INVALIDATED
-                    || c == AUDCLNT_E_SERVICE_NOT_RUNNING
-                {
-                    return Err(hata("Mikrofon başlatılamadı", &e));
-                }
-            }
-        }
-        // Basarisiz Initialize sonrasi temiz bir istemciyle karisim bicimine don.
-        drop(istemci);
+        }?;
+        Ok(Bicim { tur: OrnekTuru::F32, kanal: 1, hz: HEDEF_HZ, blok: 4 })
+    }
+
+    // Basarisiz Initialize sonrasi temiz bir istemciyle karisim bicimine don.
+    fn karisim_ac(aygit: &IMMDevice, ek_bayrak: u32, tampon: i64) -> Result<(IAudioClient, Bicim), String> {
         let istemci = istemci_etkinlestir(aygit)?;
         let karisim = unsafe { istemci.GetMixFormat() }
             .map_err(|e| hata("Mikrofon biçimi alınamadı", &e))?;
@@ -1098,7 +1134,7 @@ pub(crate) mod wasapi {
         if iptal() {
             return Ok(None);
         }
-        let (istemci, bicim) = istemci_ac(&aygit, 0, TAMPON_HNS)?;
+        let (istemci, bicim) = mikrofon_ac(&aygit, ayar.ham_mikrofon)?;
         let yakala: IAudioCaptureClient = unsafe { istemci.GetService() }
             .map_err(|e| hata("Mikrofon okuyucusu alınamadı", &e))?;
         if iptal() {

@@ -472,7 +472,7 @@ fn konusma_diliyle_acilir() {
 }
 
 /// Gercek Whisper ile butun olcum; mikrofon ve hoparlor kullanilmaz.
-/// AJAN_SES_ORNEK (`00.wav`… sirayla cumlelerin okunuslari) verilirse calisir; AJAN_SES_DLL; AJAN_SES_MODELLER: klasor.
+/// AJAN_SES_ORNEK (uygulamanin 01.wav dizisi veya eski 00.wav dizisi) verilirse calisir; AJAN_SES_DLL; AJAN_SES_MODELLER: klasor.
 /// AJAN_SES_BOZ="kazanc,gurultu" sesi kisar ve gurultu ekler.
 #[test]
 fn gercek_whisper_ile_olcum() {
@@ -482,11 +482,13 @@ fn gercek_whisper_ile_olcum() {
     let boz = std::env::var("AJAN_SES_BOZ").unwrap_or_else(|_| "1,0".into());
     let (kazanc, gurultu) = boz.split_once(',').map(|(a, b)| (a.parse::<f32>().unwrap(), b.parse::<f32>().unwrap())).unwrap();
     let mut t = 7u32;
+    let sifirdan = ses.join("00.wav").is_file();
     let ornekler: Vec<Ornek> = CUMLELER
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let mut pcm = wav_oku(&std::fs::read(ses.join(format!("{i:02}.wav"))).unwrap()).unwrap();
+            let yol = if sifirdan { ses.join(format!("{i:02}.wav")) } else { ornek_yolu(&ses, i, "wav") };
+            let mut pcm = wav_oku(&std::fs::read(yol).unwrap()).unwrap();
             for x in &mut pcm {
                 t = t.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 *x = *x * kazanc + ((t >> 8) as f32 / (1 << 23) as f32 - 1.0) * gurultu;
@@ -523,7 +525,7 @@ fn gercek_whisper_ile_olcum() {
     }, &|_, _| {})
     .unwrap();
     for (a, ms, h) in satir {
-        println!("{:>4} ms/cümle  {h:>3} sözcük hatası  {a:?}", ms / 25);
+        println!("{:>4} ms/cümle  {h:>3} sözcük hatası  {a:?}", ms / ornekler.len() as u128);
     }
     guvenler.remove(0);
     guvenler.sort_by(|a, b| a.0.total_cmp(&b.0));

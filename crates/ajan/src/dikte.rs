@@ -300,7 +300,7 @@ pub struct Kulak<'a> {
 }
 
 fn dinleyici(k: &Kulak, kes: &AtomicBool, tx: &Sender<Kayit>) {
-    let ayar = Ayar { en_uzun: EN_UZUN, sessizlik: SESSIZLIK, baslama_bekle: SESSIZLIK, ..Ayar::default() };
+    let ayar = Ayar { en_uzun: EN_UZUN, sessizlik: SESSIZLIK, baslama_bekle: SESSIZLIK, ..crate::ses_ayar::mikrofon_ayari() };
     let acilis = Instant::now();
     let son = loop {
         let (grup, bas) = (RefCell::new(Grup::default()), Instant::now());

@@ -763,6 +763,10 @@
           <input id="sEarlyOpen" type="checkbox" />
         </div>
         <div class="srow">
+          <label for="sRawMic">Ham mikrofon sesi (Windows, heceler kesiliyorsa dene)</label>
+          <input id="sRawMic" type="checkbox" />
+        </div>
+        <div class="srow">
           <label for="sScreenHear">Ekrana göre dinleme (düğme adlarını düzelt)</label>
           <input id="sScreenHear" type="checkbox" />
         </div>
@@ -1362,6 +1366,7 @@ $("btnSettingsSave").addEventListener("click", () => {
       yuz: $("sFace").checked,
       imlec_hizi: $("sPointer").value,
       konusurken_ac: $("sEarlyOpen").checked,
+      ham_mikrofon: $("sRawMic").checked,
       uyandirma: wake ? wake : null,
       ollama_model: ollama,
       onaysiz_calis: $("sAutoApprove").checked,
@@ -1729,7 +1734,8 @@ window.ajanSettings = function(a) {
   $("sGlassEdge").checked = a.cam_kenar !== false;
   $("sFace").checked = a.yuz !== false;
   $("sPointer").value = ["yavas", "hizli"].includes(a.imlec_hizi) ? a.imlec_hizi : "normal";
-  $("sEarlyOpen").checked = a.konusurken_ac !== false;
+  $("sEarlyOpen").checked = a.konusurken_ac === true;
+  $("sRawMic").checked = a.ham_mikrofon === true;
   $("sWake").value = a.uyandirma || "";
   $("sOllama").value = a.ollama_model || "qwen3:4b";
   $("sAutoApprove").checked = !!a.onaysiz_calis;

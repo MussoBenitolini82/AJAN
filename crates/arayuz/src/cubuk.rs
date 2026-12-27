@@ -549,7 +549,7 @@ impl Bar {
         obj.entry("cam_kenar").or_insert_with(|| serde_json::json!(true));
         obj.entry("yuz").or_insert_with(|| serde_json::json!(true));
         obj.entry("imlec_hizi").or_insert_with(|| serde_json::json!("normal"));
-        obj.entry("konusurken_ac").or_insert_with(|| serde_json::json!(true));
+        obj.entry("konusurken_ac").or_insert_with(|| serde_json::json!(false));
         let val = serde_json::Value::Object(crate::dosya::sayfaya(obj));
         let _ = web.view.evaluate_script(&format!("window.ajanSettings && window.ajanSettings({val});"));
     }

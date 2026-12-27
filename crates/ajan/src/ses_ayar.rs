@@ -437,8 +437,12 @@ fn kaydet(dizin: &Path, s: &Sahne) -> Result<Bitis, String> {
     }
 }
 
+pub fn mikrofon_ayari() -> Ayar {
+    Ayar { ham_mikrofon: Ayarlar::yukle().ham_mikrofon, ..Ayar::default() }
+}
+
 fn dinleme_ayari() -> Ayar {
-    Ayar { baslama_bekle: Duration::from_secs(20), en_uzun: Duration::from_secs(25), ..Ayar::default() }
+    Ayar { baslama_bekle: Duration::from_secs(20), en_uzun: Duration::from_secs(25), ..mikrofon_ayari() }
 }
 
 // ---------------------------------------------------------------------------

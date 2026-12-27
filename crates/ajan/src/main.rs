@@ -207,7 +207,7 @@ fn ses_dene() -> std::result::Result<(), String> {
     let (ayar, mut yer) = (ses_ayar::secili(), None);
     let y = ayar.hazirla(&mut yer)?;
     println!("model yuklendi: {} ms. Simdi konus...", t.elapsed().as_millis());
-    let Some(pcm) = ses::kayit::dinle(&ses::kayit::Ayar::default(), &|| false)? else {
+    let Some(pcm) = ses::kayit::dinle(&ses_ayar::mikrofon_ayari(), &|| false)? else {
         println!("ses duyulmadi");
         return Ok(());
     };
