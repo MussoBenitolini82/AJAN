@@ -425,6 +425,10 @@ fn ollama_vision_sor(
 }
 
 fn ollama_post_chat(ollama_url: &str, govde: &Value, max_sure_sn: u64) -> Result<String, String> {
+    let _kullanim = crate::dinamik::kullanim();
+    if crate::dinamik::ara_ver() {
+        return Err("GPU diğer işler için ayrıldı.".into());
+    }
     let url = ollama_chat_url(ollama_url);
     let val = crate::yerel_http::post_json(&url, govde, Duration::from_secs(max_sure_sn))?;
     if let Some(err) = val.get("error").and_then(Value::as_str) {

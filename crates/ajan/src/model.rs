@@ -658,6 +658,7 @@ pub fn yurut_havuzla(havuz: &Havuz, engine: &Arc<Engine>, stop: &StopToken, g: &
             && onceki.is_none()
             && (ayar.hibrit_yerel || ayar.saglayici.trim().eq_ignore_ascii_case("hibrit"))
             && saglayici != Saglayici::Ollama
+            && !crate::dinamik::ara_ver()
             && crate::api::ollama_hazir(&ayar.ollama_url);
         if hibrit_aktif {
             saglayici = Saglayici::Ollama;
@@ -765,6 +766,7 @@ pub fn duz_sor(engine: &Engine, stop: &StopToken, istem: &str) -> Result<String,
     match Saglayici::varsayilan_ayar(&ayar) {
         Saglayici::Claude => claude_duz_sor(ayar_modeli(&ayar), istem, &|| stop.state() == GuardState::Stopped),
         Saglayici::Ollama => {
+            let _kullanim = crate::dinamik::kullanim();
             crate::akis::ollama_akis_sor(&ayar.ollama_url, &ayar.ollama_model, ayar.model_suresi(), DUZ_SISTEM, istem, stop, &|_| {})
         }
         Saglayici::OpenAi => crate::api::openai_duz(stop, &ayar, DUZ_SISTEM, istem),

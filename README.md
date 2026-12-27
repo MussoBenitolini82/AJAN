@@ -166,6 +166,18 @@ Ayarlar `%LOCALAPPDATA%\Ajan\ayarlar.json` dosyasında tutulur (`ajan ayarlar` i
 - Ses modelinin boşta bırakılma süresi: ayarlarda `ses_bosta_dk` (dakika, varsayılan 10; 0 hiç bırakmaz)
 - Özel Ollama model dizini (isteğe bağlı): `OLLAMA_MODELS`
 
+### Dinamik GPU belleği
+
+Windows'ta yerel Ollama kullanıyorsan ayarlardan açılışta yüklemeyi, bellekte tutmayı ve GPU yükünde modele ara vermeyi aç. Ajan'ı yeniden başlat. Özellik ilk NVIDIA kartını sürücünün NVML kitaplığıyla izler. Kart desteklenmiyorsa normal ön yükleme çalışır.
+
+Ajan saniyede bir GPU yükünü, bellek etkinliğini, boş alanı ve video kodlama ile çözmeyi kontrol eder. Uygulama adı önemli değildir. GPU yükü %85'e ulaştığında veya boş alan 96 MiB altına düştüğünde ilk ölçümde yer açar. %45 ve üzeri GPU yükü, %40 ve üzeri bellek etkinliği, video çalışması veya 192 MiB altında boş alan iki ölçüm sürerse de yer açar. Devam eden yerel yanıtın bitmesini bekler. Otomatik boşaltma yalnızca seçili sohbet modelini etkiler.
+
+GPU yükü %38'in, bellek etkinliği %30'un altına inip video işi durduğunda model için gereken alana ek olarak 256 MiB boşluk arar. Bu koşullar 12 ölçüm boyunca sağlanınca arka planda yüklemeyi başlatır. Model hazır olana kadar yükleme süresi de geçer.
+
+Doğrudan komutlar çalışmayı sürdürür. Hibrit kipte yerel modele ara verilirken sohbet seçili ana sağlayıcıya gidebilir. Yalnızca yerel işlem istiyorsan sağlayıcı olarak Ollama'yı seç. Açıkça istenen yerel görev modeli yeniden yükleyebilir.
+
+Komut çubuğunda `/vram` durumu gösterir. `/vram bosalt` tüm Ollama modellerini boşaltır ve dinamik yönetimde otomatik yüklemeyi duraklatır. `/vram otomatik` ile izlemeyi sürdür.
+
 ## Mimari
 
 ```text

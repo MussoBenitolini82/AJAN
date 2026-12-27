@@ -296,6 +296,10 @@ fn dusunce_temizle(s: &str) -> String {
 }
 
 fn ollama_ozetle(ollama_url: &str, model: &str, transkript: &str) -> Result<String, String> {
+    let _kullanim = crate::dinamik::kullanim();
+    if crate::dinamik::ara_ver() {
+        return Err("GPU diğer işler için ayrıldı.".into());
+    }
     let url = ollama_chat_url(ollama_url);
     let govde = json!({
         "model": model,

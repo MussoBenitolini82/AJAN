@@ -119,8 +119,15 @@ pub fn komut_isle(ollama_url: &str, arg: &str) -> String {
         .trim();
 
     match alt {
-        "" | "durum" | "bilgi" | "goster" | "ozet" => durum_ozet(&durum(ollama_url)),
-        "bosalt" | "temizle" | "unload" | "serbest" | "kapat" => vram_bosalt(ollama_url),
+        "" | "durum" | "bilgi" | "goster" | "ozet" => format!("{}\n{}", durum_ozet(&durum(ollama_url)), crate::dinamik::durum()),
+        "bosalt" | "temizle" | "unload" | "serbest" | "kapat" => {
+            crate::dinamik::elle(true);
+            vram_bosalt(ollama_url)
+        }
+        "otomatik" | "devam" => {
+            crate::dinamik::elle(false);
+            crate::dinamik::durum().into()
+        }
         _ => "Kullanım: `/vram` (canlı GPU/VRAM durumu) veya `/vram bosalt` (yüklü Ollama modellerini bellekten boşalt).".into(),
     }
 }

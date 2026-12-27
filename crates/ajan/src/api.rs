@@ -162,6 +162,7 @@ pub(crate) fn yurut_api(
     soyle: &dyn Fn(&str),
     iz: &crate::model::Iz,
 ) -> Son {
+    let _kullanim = (tur == ApiTur::Ollama).then(crate::dinamik::kullanim);
     match tur {
         // Akis istemcisi TLS bilmez; https adresi asagidaki yoldan gider.
         ApiTur::Ollama if !arac_kullan && !https_mi(&ayar.ollama_url) => {

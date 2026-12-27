@@ -27,6 +27,7 @@ mod gorsel;
 mod gozcu;
 mod goruntu;
 mod gpu;
+mod dinamik;
 mod hafiza;
 mod hatirla;
 mod hatirlat;

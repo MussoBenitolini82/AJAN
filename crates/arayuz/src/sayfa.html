@@ -735,6 +735,10 @@
           <input id="sLocalKeep" type="checkbox" />
         </div>
         <div class="srow">
+          <label for="sDynamic">GPU yükünde modele ara ver (ön yükleme ve bellekte tutma açıkken, yeniden başlatınca)</label>
+          <input id="sDynamic" type="checkbox" />
+        </div>
+        <div class="srow">
           <label for="sChatAuto">Açılışta sürekli dinleme</label>
           <input id="sChatAuto" type="checkbox" />
         </div>
@@ -1369,6 +1373,7 @@ $("btnSettingsSave").addEventListener("click", () => {
       claude_acik_tut: $("sWarm").checked,
       ollama_on_yukle: $("sLocalWarm").checked,
       ollama_sicak: $("sLocalKeep").checked,
+      ollama_dinamik: $("sDynamic").checked,
       sohbet_modu: $("sChatAuto").checked,
       ekrana_gore: $("sScreenHear").checked,
       gorunum: $("sLook").value,
@@ -1737,6 +1742,7 @@ window.ajanSettings = function(a) {
   setModel("sProvider", a.saglayici || "claude");
   setModel("sFast", a.claude_hizli || "claude-sonnet-5-6");
   setModel("sStrong", a.claude_guclu || "claude-opus-5-6");
+  $("sDynamic").checked = a.ollama_dinamik === true;
   $("sLocalKeep").checked = a.ollama_sicak === true;
   $("sLocalWarm").checked = a.ollama_on_yukle === true;
   $("sWarm").checked = a.claude_acik_tut !== false;

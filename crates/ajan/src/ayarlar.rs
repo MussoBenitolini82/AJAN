@@ -20,6 +20,7 @@ pub struct Ayarlar {
     pub claude_acik_tut: bool,
     pub ollama_on_yukle: bool,
     pub ollama_sicak: bool,
+    pub ollama_dinamik: bool,
     /// Komut cubugu genel kisayolu (or. "ctrl+shift+space"). Bos ise varsayilan.
     pub kisayol: Option<String>,
     /// Yerel sinir agi Turkce ses (Piper) kullanilsin mi.
@@ -103,6 +104,7 @@ impl Default for Ayarlar {
             claude_acik_tut: true,
             ollama_on_yukle: false,
             ollama_sicak: false,
+            ollama_dinamik: false,
             kisayol: None,
             piper_kullan: true,
             piper_exe: None,

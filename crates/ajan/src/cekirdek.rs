@@ -44,7 +44,7 @@ pub struct Cekirdek {
 }
 impl Cekirdek {
     /// Hem hizli (Sonnet) hem guclu (Opus) Claude oturumlarini ve Whisper modelini onceden isitir.
-    /// Ollama'nin yalniz sunucusu baslatilir; metin modeli VRAM'e ilk istekte yuklenir.
+    /// Yerel model ayarlara ve GPU yukune gore arka planda hazirlanir.
     pub fn isit(&self) {
         let (e1, h1) = (self.engine.clone(), self.havuz.clone());
         let _ = baslat("isit-kolay", move || h1.isit(&e1, Seviye::Kolay));
@@ -59,9 +59,7 @@ impl Cekirdek {
             let ayar = Ayarlar::yukle();
             if ayar.hibrit_yerel || ayar.saglayici.eq_ignore_ascii_case("ollama") || ayar.saglayici.eq_ignore_ascii_case("hibrit") {
                 crate::api::ollama_baslat_gerekirse(&ayar);
-                if ayar.ollama_on_yukle {
-                    crate::api::ollama_on_yukle(&ayar);
-                }
+                crate::dinamik::izle(ayar);
             }
         });
         let _ = baslat("temizlik", crate::temizlik::baslangic_temizligi);
@@ -1332,7 +1330,7 @@ impl Cubuk {
         }
         if low == "/vram" || low.starts_with("/vram ") {
             let arg = trim.split_once(' ').map_or("", |(_, s)| s).to_string();
-            self.ui.say(if arg.trim().is_empty() { "GPU VRAM okunuyor…" } else { "VRAM boşaltılıyor…" });
+            self.ui.say("GPU belleği kontrol ediliyor…");
             let ui = self.ui.clone();
             let _ = baslat("vram", move || {
                 let ayar = Ayarlar::yukle();
