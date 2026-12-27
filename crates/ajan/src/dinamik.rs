@@ -53,9 +53,15 @@ struct Denge {
     bekle: bool,
 }
 
+// Windows WDDM, talep geldiginde masaustu onbellegini geri alabilir.
+// En fazla 1,25 GiB esneklik. Kucuk modellerde en az %75 + 256 MiB kalsin.
+fn bosluk(mb: u64) -> u64 {
+    (mb * 3 / 4 + 256).max(mb.saturating_sub(1280))
+}
+
 impl Denge {
     fn guncelle(&mut self, o: Ornek, gereken: u64) -> bool {
-        let yogun = o.gpu >= 45 || o.bellek >= 40 || o.video > 0 || o.bos < 192;
+        let yogun = o.gpu >= 55 || o.bellek >= 40 || o.video > 0 || o.bos < 192;
         self.agir = if yogun {
             self.agir.saturating_add(1)
         } else {
@@ -64,12 +70,14 @@ impl Denge {
         if self.agir >= 2 || o.gpu >= 85 || o.bos < 96 {
             self.bekle = true;
         }
-        let rahat = o.gpu < 38 && o.bellek < 30 && o.video == 0 && o.bos >= gereken + 256;
-        self.sakin = if self.bekle && rahat {
-            self.sakin + 1
+        // Tek bir masaustu cizimi sayaci sifirlamasin. Surekli yukte ise yeniden bekle.
+        if !self.bekle || self.agir >= 2 || o.video > 0 || o.gpu >= 85 || o.bos < bosluk(gereken) {
+            self.sakin = 0;
+        } else if o.gpu < 46 && o.bellek < 30 {
+            self.sakin += 1;
         } else {
-            0
-        };
+            self.sakin = self.sakin.saturating_sub(1);
+        }
         if self.sakin >= 12 {
             self.bekle = false;
             self.sakin = 0;
@@ -181,7 +189,7 @@ fn dongu(ilk: Ayarlar, sensor: impl Fn() -> Option<Ornek>, sure: Duration) {
                     if yuklu == 0 && gereken == 0 {
                         gereken = boyut(&a, "tags", "size").unwrap_or(0);
                     }
-                    if yuklu == 0 && o.bos < gereken + 256 {
+                    if yuklu == 0 && o.bos < bosluk(gereken) {
                         denge.bekle = true;
                         YER_AC.store(true, SeqCst);
                     } else if !ELLE.load(SeqCst) {
@@ -332,13 +340,35 @@ mod tests {
             assert!(!d.guncelle(o, 5053));
             assert!(d.guncelle(o, 5053));
             for _ in 0..20 {
-                assert!(d.guncelle(Ornek { bos: 5200, ..BOS }, 5053));
+                assert!(d.guncelle(Ornek { bos: 3900, ..BOS }, 5053));
             }
             for _ in 0..11 {
                 assert!(d.guncelle(BOS, 5053));
             }
             assert!(!d.guncelle(BOS, 5053));
         }
+    }
+
+    #[test]
+    fn windows_masaustu_onbelleginde_model_geri_gelebilir() {
+        let mut d = Denge {
+            bekle: true,
+            ..Denge::default()
+        };
+        let hafif = Ornek {
+            bos: 4129,
+            gpu: 40,
+            ..BOS
+        };
+        for _ in 0..8 {
+            assert!(d.guncelle(hafif, 5053));
+        }
+        assert!(d.guncelle(Ornek { gpu: 52, ..hafif }, 5053));
+        for _ in 0..4 {
+            assert!(d.guncelle(hafif, 5053));
+        }
+        assert!(!d.guncelle(hafif, 5053));
+        assert!(bosluk(12000) >= 10720);
     }
 
     #[test]
