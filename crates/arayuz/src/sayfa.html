@@ -727,6 +727,10 @@
           <input id="sWarm" type="checkbox" checked />
         </div>
         <div class="srow">
+          <label for="sLocalWarm">Yerel modeli açılışta belleğe yükle (GPU belleği kullanır)</label>
+          <input id="sLocalWarm" type="checkbox" />
+        </div>
+        <div class="srow">
           <label for="sChatAuto">Açılışta sürekli dinleme</label>
           <input id="sChatAuto" type="checkbox" />
         </div>
@@ -756,6 +760,7 @@
             <option value="yavas">Yavaş · izlemesi kolay</option>
             <option value="normal">Normal</option>
             <option value="hizli">Hızlı</option>
+            <option value="anlik">Anlık</option>
           </select>
         </div>
         <div class="srow">
@@ -1358,6 +1363,7 @@ $("btnSettingsSave").addEventListener("click", () => {
       claude_hizli: $("sFast").value,
       claude_guclu: $("sStrong").value,
       claude_acik_tut: $("sWarm").checked,
+      ollama_on_yukle: $("sLocalWarm").checked,
       sohbet_modu: $("sChatAuto").checked,
       ekrana_gore: $("sScreenHear").checked,
       gorunum: $("sLook").value,
@@ -1726,6 +1732,7 @@ window.ajanSettings = function(a) {
   setModel("sProvider", a.saglayici || "claude");
   setModel("sFast", a.claude_hizli || "claude-sonnet-5-6");
   setModel("sStrong", a.claude_guclu || "claude-opus-5-6");
+  $("sLocalWarm").checked = a.ollama_on_yukle === true;
   $("sWarm").checked = a.claude_acik_tut !== false;
   $("sChatAuto").checked = !!a.sohbet_modu;
   $("sScreenHear").checked = !!a.ekrana_gore;
@@ -1733,7 +1740,7 @@ window.ajanSettings = function(a) {
   $("sIslandPill").checked = !!a.ada_hap;
   $("sGlassEdge").checked = a.cam_kenar !== false;
   $("sFace").checked = a.yuz !== false;
-  $("sPointer").value = ["yavas", "hizli"].includes(a.imlec_hizi) ? a.imlec_hizi : "normal";
+  $("sPointer").value = ["yavas", "hizli", "anlik"].includes(a.imlec_hizi) ? a.imlec_hizi : "normal";
   $("sEarlyOpen").checked = a.konusurken_ac === true;
   $("sRawMic").checked = a.ham_mikrofon === true;
   $("sWake").value = a.uyandirma || "";

@@ -1203,7 +1203,9 @@ pub(crate) mod wasapi {
                 }
                 Err(e) => return Err(e),
             }
-            if birakildi.is_some_and(|b| b.elapsed() >= BIRAKMA_PAYI) {
+            // Duraksama zaten kayittaysa ayni sessizligi tekrar bekleme.
+            if birakildi.is_some_and(|b| b.elapsed() >= BIRAKMA_PAYI
+                || (topla.basladi() && topla.vad.sessiz_sayac >= DURAKSAMA_CERCEVE)) {
                 return Ok(topla.bitir());
             }
             // Duvar saati emniyeti: aygit veri vermeyi keserse sonsuza kadar bekleme.

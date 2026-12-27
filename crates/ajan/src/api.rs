@@ -20,6 +20,32 @@ const EN_COK_ADIM: usize = 12;
 /// Sohbet ve dosya modelleri son istekten sonra VRAM'de bu kadar kalir (qwen3:8b yaklasik 5,5 GB tutar).
 pub const OLLAMA_KEEP_ALIVE: &str = "5m";
 
+/// Yalniz baslangic is parcaciginda, yerel ve kurulu model icin. Kullanici verisi gondermez.
+pub fn ollama_on_yukle(ayar: &Ayarlar) {
+    let Some(adres) = crate::akis::yerel_sunucu_adresi(&ayar.ollama_url) else { return };
+    let model = ayar.ollama_model.trim();
+    if model.is_empty() || model.ends_with(":cloud") {
+        return;
+    }
+    let bas = Instant::now();
+    while std::net::TcpStream::connect_timeout(&adres, Duration::from_millis(200)).is_err() {
+        if bas.elapsed() >= Duration::from_secs(5) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let url = crate::gpu::ollama_base(&ayar.ollama_url);
+    let Ok(bilgi) = crate::yerel_http::post_json(&format!("{url}/api/show"), &json!({"model": model}), Duration::from_secs(10)) else { return };
+    if bilgi.get("details").is_none() || bilgi.get("remote_host").is_some() || bilgi.get("remote_model").is_some() {
+        return;
+    }
+    let govde = json!({
+        "model": model, "messages": [], "stream": false, "keep_alive": OLLAMA_KEEP_ALIVE,
+        "options": {"num_ctx": crate::akis::baglam_boyu(0)}
+    });
+    let _ = crate::yerel_http::post_json(&format!("{url}/api/chat"), &govde, Duration::from_secs(120));
+}
+
 static OLLAMA_ONBELLEK: Mutex<Option<(String, Instant, bool)>> = Mutex::new(None);
 
 fn https_mi(url: &str) -> bool {
@@ -914,7 +940,35 @@ mod tests {
         }
     }
 
-    /// Acilista sunucuya yalniz baglanilir; model yukleten istek gitmez.
+    #[test]
+    fn on_yukleme_yalniz_yerel_modele_bos_istek_gonderir() {
+        use std::io::Write;
+        for uzak in [false, true] {
+            let d = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let ayar = Ayarlar { ollama_url: format!("http://{}/v1", d.local_addr().unwrap()), ..Ayarlar::default() };
+            let is = std::thread::spawn(move || ollama_on_yukle(&ayar));
+            drop(d.accept().unwrap()); // TCP hazirlik kontrolu
+            let yanitla = |yol: &str, yanit: &str| {
+                let (mut s, _) = d.accept().unwrap();
+                let (satir, veri) = crate::akis::tests::http_istek_oku(&mut s);
+                assert_eq!(satir, format!("POST /api/{yol} HTTP/1.1"));
+                write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{yanit}", yanit.len()).unwrap();
+                serde_json::from_slice::<Value>(&veri).unwrap()
+            };
+            let bilgi = yanitla("show", if uzak { r#"{"details":{},"remote_host":"uzak"}"# } else { r#"{"details":{}}"# });
+            if !uzak {
+                let sohbet = yanitla("chat", "{}");
+                assert_eq!(sohbet["model"], bilgi["model"]);
+                assert_eq!(sohbet["messages"], json!([]));
+                assert_eq!(sohbet["options"]["num_ctx"], 4096);
+            }
+            is.join().unwrap();
+            d.set_nonblocking(true).unwrap();
+            assert!(d.accept().is_err());
+        }
+    }
+
+    /// Sunucu baslatma tek basina model yuklemez.
     #[test]
     fn sunucu_baslatma_model_yuklemez() {
         use std::io::Read;

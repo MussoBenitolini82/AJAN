@@ -59,6 +59,9 @@ impl Cekirdek {
             let ayar = Ayarlar::yukle();
             if ayar.hibrit_yerel || ayar.saglayici.eq_ignore_ascii_case("ollama") || ayar.saglayici.eq_ignore_ascii_case("hibrit") {
                 crate::api::ollama_baslat_gerekirse(&ayar);
+                if ayar.ollama_on_yukle {
+                    crate::api::ollama_on_yukle(&ayar);
+                }
             }
         });
         let _ = baslat("temizlik", crate::temizlik::baslangic_temizligi);
@@ -861,7 +864,7 @@ impl Cubuk {
         if kilit(&self.yarim).as_ref().is_some_and(|s| s.cevabi_mi(metin)) {
             return None;
         }
-        if !olabilir(metin) || !Ayarlar::yukle().ekrana_gore || crate::ogret::is_cumlesi(metin, &self.ogret.adlar()).is_some() {
+        if !olabilir(metin) || !Ayarlar::yukle().ekrana_gore || crate::ogret::is_cumlesi(metin, || self.ogret.adlar()).is_some() {
             return None;
         }
         // Kurulu uygulamanin tam adi soylendiyse bozuk duyulmamistir.
@@ -953,7 +956,7 @@ impl Cubuk {
             return self.isle(e, &k, zamanli, sesli);
         }
         crate::solidworks::is_basladi();
-        if let Some(k) = crate::ogret::is_cumlesi(trim, &self.ogret.adlar()) {
+        if let Some(k) = crate::ogret::is_cumlesi(trim, || self.ogret.adlar()) {
             return self.isle(e, &k, zamanli, sesli);
         }
         let arg = trim.split_once(char::is_whitespace).map_or("", |(_, s)| s.trim()).to_string();
@@ -2472,6 +2475,27 @@ fn adla_bul(ogeler: &[Element], ad: &str) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Windows komut cubugu yonlendirme olcumu, uygulama acmaz"]
+    fn komut_gecikmesi() {
+        let c = kur(Secenek { mode: Mode::DryRun, only_app: None }).unwrap();
+        let mut cubuk = Cubuk::new(c.ui.clone(), c.stop.clone(), c.mesgul.clone(), c.havuz.clone(), c.isler.clone());
+        for sesli in [false, true] {
+            for metin in ["Chrome'u aç", "Spotify'ı aç", "Not defterini aç", "YouTube'u aç"] {
+                let mut sureler = Vec::new();
+                for _ in 0..31 {
+                    let t = Instant::now();
+                    let sonuc = cubuk.yap_secenekle(&c.engine, metin, sesli);
+                    sureler.push(t.elapsed().as_micros());
+                    assert!(sonuc.starts_with("Deneme modu"), "{metin}: {sonuc}");
+                }
+                sureler.sort_unstable();
+                println!("sesli={sesli} {metin}: medyan={} us p95={} us", sureler[15], sureler[29]);
+            }
+        }
+    }
 
     #[test]
     fn sohbet_kapat_acmaz_ac_kapatmaz() {

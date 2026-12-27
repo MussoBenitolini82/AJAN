@@ -244,6 +244,7 @@ pub fn imlec_yuzdesi(hiz: &str) -> u32 {
     match hiz {
         "yavas" => 230,
         "hizli" => 35,
+        "anlik" => 12,
         _ => 100,
     }
 }

@@ -416,7 +416,7 @@ pub fn cumle(metin: &str) -> Option<String> {
 }
 
 /// "fatura işini yap" yalniz ogretilmis bir ad icin (`adlar`: `Ogret::adlar`).
-pub fn is_cumlesi(metin: &str, adlar: &[String]) -> Option<String> {
+pub fn is_cumlesi(metin: &str, adlar: impl FnOnce() -> Vec<String>) -> Option<String> {
     let v = sozcukler(metin)?;
     let s: Vec<&str> = v.iter().map(|x| x.1.as_str()).collect();
     let bas = match s[..] {
@@ -434,5 +434,5 @@ pub fn is_cumlesi(metin: &str, adlar: &[String]) -> Option<String> {
         return None;
     }
     let ad = s[bas..s.len() - son].join(" ");
-    adlar.iter().find(|a| fold(a) == ad).map(|a| format!("/ogret {komut} {a}"))
+    adlar().into_iter().find(|a| fold(a) == ad).map(|a| format!("/ogret {komut} {a}"))
 }

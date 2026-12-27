@@ -18,6 +18,7 @@ pub struct Ayarlar {
     pub gemini_guclu: String,
     /// Claude Code surecini gorevler arasinda acik tut (hizlandirma).
     pub claude_acik_tut: bool,
+    pub ollama_on_yukle: bool,
     /// Komut cubugu genel kisayolu (or. "ctrl+shift+space"). Bos ise varsayilan.
     pub kisayol: Option<String>,
     /// Yerel sinir agi Turkce ses (Piper) kullanilsin mi.
@@ -77,7 +78,7 @@ pub struct Ayarlar {
     pub cam_kenar: bool,
     /// Adada yuz (gozler ve agiz) gorunsun mu.
     pub yuz: bool,
-    /// Ajan'in kendi imlecinin hizi: "yavas", "normal", "hizli".
+    /// Ajan'in kendi imlecinin hizi: "yavas", "normal", "hizli", "anlik".
     pub imlec_hizi: String,
     /// Tusla konusulurken adi gecen uygulama soz bitmeden acilmaya baslasin mi.
     pub konusurken_ac: bool,
@@ -99,6 +100,7 @@ impl Default for Ayarlar {
             gemini_hizli: "gemini-2.5-flash".into(),
             gemini_guclu: "gemini-2.5-pro".into(),
             claude_acik_tut: true,
+            ollama_on_yukle: false,
             kisayol: None,
             piper_kullan: true,
             piper_exe: None,

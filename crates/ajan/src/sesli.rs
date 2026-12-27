@@ -1201,7 +1201,9 @@ impl Kulak<'_> {
                 &Denetim {
                     bitir: &|| {
                         self.bayrak.bitir.load(Ordering::SeqCst)
-                            || (bitmis.load(Ordering::SeqCst) && sessiz.get() >= CABUK_SESSIZLIK)
+                            || (!self.bayrak.basili.load(Ordering::SeqCst)
+                                && bitmis.load(Ordering::SeqCst)
+                                && sessiz.get() >= CABUK_SESSIZLIK)
                     },
                     iptal: &birakildi,
                     basili: &|| self.bayrak.basili.load(Ordering::SeqCst),
@@ -1370,7 +1372,7 @@ impl Ses {
                     }
                 })
             }),
-            cabuk: false,
+            cabuk: true,
             hata_molasi: Duration::ZERO,
         };
         self.elle_duyulan(kulak.dinle_tam(ui, stop, &|| true, &devam_bekler, &dur_komutu_mu)?)
@@ -1939,6 +1941,9 @@ mod tests {
                     (d.izle)(anlik(420, None));
                     assert!(!(d.bitir)(), "sessizlik daha dolmadi");
                     (d.izle)(anlik(500, None));
+                    ses.on.basili.store(true, Ordering::SeqCst);
+                    assert!(!(d.bitir)(), "basili tutarken kesilmemeli");
+                    ses.on.basili.store(false, Ordering::SeqCst);
                     bitti.set((d.bitir)());
                     // Yeniden konusmaya basladi.
                     (d.izle)(anlik(0, None));

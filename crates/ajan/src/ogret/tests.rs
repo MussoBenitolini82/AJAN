@@ -943,7 +943,7 @@ fn is_cumlesi_yalniz_var_olan_ad() {
         ("işini yap", None),
         ("yeni fatura işini yap", None),
     ] {
-        assert_eq!(is_cumlesi(c, &adlar).as_deref(), k, "{c}");
+        assert_eq!(is_cumlesi(c, || adlar.to_vec()).as_deref(), k, "{c}");
     }
 }
 

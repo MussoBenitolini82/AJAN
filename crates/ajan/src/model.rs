@@ -667,7 +667,12 @@ pub fn yurut_havuzla(havuz: &Havuz, engine: &Arc<Engine>, stop: &StopToken, g: &
                 return Son::Tamam(yanit);
             }
         }
-        let istem = istem(engine, g, seviye, onceki.map(|n| (n, iz.metin())));
+        let arac_kullan = g.ekran != Ekran::Yok;
+        let istem = if !arac_kullan && matches!(saglayici, Saglayici::Ollama | Saglayici::OpenAi) {
+            sohbet_istemi(g)
+        } else {
+            istem(engine, g, seviye, onceki.map(|n| (n, iz.metin())))
+        };
         let model_adi = saglayici.model_ayar(seviye, &ayar);
         let kim = match (saglayici, seviye, hibrit_aktif) {
             (Saglayici::Ollama, _, true) => format!("Yerel GPU ({}) çalışıyor…", ayar.ollama_model),
@@ -675,9 +680,6 @@ pub fn yurut_havuzla(havuz: &Havuz, engine: &Arc<Engine>, stop: &StopToken, g: &
             (s, Seviye::Zor, _) => format!("{} (güçlü) çalışıyor…", s.ad()),
         };
         soyle(&kim);
-        let arac_kullan = g.ekran != Ekran::Yok;
-        let sohbetli = if arac_kullan { String::new() } else { sohbet_istemi(g) };
-        let api_istem = if arac_kullan { istem.as_str() } else { sohbetli.as_str() };
         // Biten isin modeli arkada hala konusuyorsa gec kalan cagrisi bu ise karismasin.
         havuz.0.eskiyi_bitir(stop);
         // Sicak Claude oturumu onceki turunu bitirince kendisi acar.
@@ -688,7 +690,7 @@ pub fn yurut_havuzla(havuz: &Havuz, engine: &Arc<Engine>, stop: &StopToken, g: &
         }
         let sonuc = match saglayici {
             Saglayici::Ollama => {
-                let r = crate::api::yurut_api(crate::api::ApiTur::Ollama, engine, stop, &ayar, api_istem, arac_kullan, soyle, &iz);
+                let r = crate::api::yurut_api(crate::api::ApiTur::Ollama, engine, stop, &ayar, &istem, arac_kullan, soyle, &iz);
                 if hibrit_aktif {
                     match &r {
                         Son::Tamam(m) if m.trim_start().starts_with("DEVRET") => Err("yerel model devretti"),
@@ -699,7 +701,7 @@ pub fn yurut_havuzla(havuz: &Havuz, engine: &Arc<Engine>, stop: &StopToken, g: &
                     Ok(r)
                 }
             }
-            Saglayici::OpenAi => Ok(crate::api::yurut_api(crate::api::ApiTur::OpenAi, engine, stop, &ayar, api_istem, arac_kullan, soyle, &iz)),
+            Saglayici::OpenAi => Ok(crate::api::yurut_api(crate::api::ApiTur::OpenAi, engine, stop, &ayar, &istem, arac_kullan, soyle, &iz)),
             Saglayici::GeminiApi => Ok(crate::api::yurut_api(crate::api::ApiTur::GeminiApi, engine, stop, &ayar, &istem, arac_kullan, soyle, &iz)),
             Saglayici::Claude if ayar.claude_acik_tut => {
                 let t = Tur { seviye, model_adi, istem: &istem, akan: g.akan, agiz: g.agiz.as_deref(), oge: &oge, bitis: &bitis, iz: &iz };
