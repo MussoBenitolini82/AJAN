@@ -183,7 +183,7 @@ struct Run<'a> {
 }
 
 /// Gostergenin yolu eylemi en cok bu kadar geciktirir.
-const GLIDE_MAX: Duration = Duration::from_millis(500);
+const GLIDE_MAX: Duration = Duration::from_millis(1000);
 
 /// Adim bitince (hata ve panikte de) gosterimi kaldirir.
 struct Shown<'a>(&'a PointerFn);

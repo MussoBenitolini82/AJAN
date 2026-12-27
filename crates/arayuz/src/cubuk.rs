@@ -136,7 +136,7 @@ pub(crate) struct Look<'a> {
     pub dpi: u32,
 }
 pub(crate) fn draw(g: &Gfx, p: &Pen, t: &Theme, l: &BarLayout, k: &Look) {
-    // Temiz, modern Skydive tarzi yuzey: ustte ince komut satiri, altta okunakli yazili cevap bolumu.
+    // Temiz yuzey: ustte ince komut satiri, altta okunakli yazili cevap bolumu.
     p.fill(Rect { x: 0, y: 0, w: l.w, h: l.h }, 0.0, t.bg, 1.0);
     let sep_y = px(52, k.dpi);
     p.fill(Rect { x: 0, y: sep_y, w: l.w, h: l.h - sep_y }, 0.0, t.fill, 1.0);
@@ -213,7 +213,7 @@ pub(crate) fn draw(g: &Gfx, p: &Pen, t: &Theme, l: &BarLayout, k: &Look) {
 fn sayfa() -> String {
     use std::hash::{BuildHasher, RandomState};
     let nonce = format!("{:016x}{:016x}", RandomState::new().hash_one(1), RandomState::new().hash_one(2));
-    include_str!("skydive.html").replace("AJAN_NONCE", &nonce)
+    include_str!("sayfa.html").replace("AJAN_NONCE", &nonce)
 }
 
 pub(crate) fn birakma_olayi(basili: std::time::Duration) -> UiEvent {
@@ -548,6 +548,8 @@ impl Bar {
         obj.entry("ada_hap").or_insert_with(|| serde_json::json!(false));
         obj.entry("cam_kenar").or_insert_with(|| serde_json::json!(true));
         obj.entry("yuz").or_insert_with(|| serde_json::json!(true));
+        obj.entry("imlec_hizi").or_insert_with(|| serde_json::json!("normal"));
+        obj.entry("konusurken_ac").or_insert_with(|| serde_json::json!(true));
         let val = serde_json::Value::Object(crate::dosya::sayfaya(obj));
         let _ = web.view.evaluate_script(&format!("window.ajanSettings && window.ajanSettings({val});"));
     }
@@ -569,6 +571,9 @@ impl Bar {
                 }
                 if let Some(y) = patch.get("yuz").and_then(|y| y.as_bool()) {
                     app.yuz_ayarla(y);
+                }
+                if let Some(h) = patch.get("imlec_hizi").and_then(|h| h.as_str()) {
+                    app.imlec_hizi(h);
                 }
             }
             Err(e) => self.push_web_say(&format!("Ayarlar kaydedilmedi: {e}."), true),
@@ -805,7 +810,7 @@ impl Bar {
             let (mut x, mut y) = if saved.is_some() || self.web.borrow().is_none() {
                 place_bar(saved, win_w, win_h, &all, &s)
             } else {
-                // Skydive varsayilan yeri: gorev cubugunun hemen ustu, alt orta (tarayici sekmelerini kapatmaz).
+                // Varsayilan yer: gorev cubugunun hemen ustu, alt orta (tarayici sekmelerini kapatmaz).
                 let r = s.work;
                 clamp_into(r.x + (r.w - win_w) / 2, r.y + r.h - win_h - px(20, s.dpi), win_w, win_h, r)
             };
@@ -1365,7 +1370,7 @@ mod tests {
     /// Sayfadaki islevin kendisi calisir; node yoksa yalniz kaynaga bakilir.
     #[test]
     fn model_metni_oznitelik_acamaz() {
-        let s = include_str!("skydive.html").replace("\r\n", "\n");
+        let s = include_str!("sayfa.html").replace("\r\n", "\n");
         let islev = s.split("function renderMd").nth(1).and_then(|k| k.split("\n}\n").next()).unwrap();
         assert!(islev.contains("&quot;") && islev.contains("&#39;"));
         let dene = r#"
@@ -1397,7 +1402,7 @@ if (/data-path="[^"]*</.test(bolunen)) { console.log(bolunen); process.exit(1); 
     /// Sayfanin betigi sahte bir belgeyle bastan sona calisir; node yoksa atlanir.
     #[test]
     fn dinleme_gostergesi_canli_ve_temizlenir() {
-        let s = include_str!("skydive.html").replace("\r\n", "\n");
+        let s = include_str!("sayfa.html").replace("\r\n", "\n");
         let betik = s.split("<script nonce=\"AJAN_NONCE\">").nth(1).and_then(|k| k.split("</script>").next()).unwrap();
         let on = r#"
 const olaylar = {}, giden = [];

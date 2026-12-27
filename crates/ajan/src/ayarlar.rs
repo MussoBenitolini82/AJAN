@@ -77,6 +77,10 @@ pub struct Ayarlar {
     pub cam_kenar: bool,
     /// Adada yuz (gozler ve agiz) gorunsun mu.
     pub yuz: bool,
+    /// Ajan'in kendi imlecinin hizi: "yavas", "normal", "hizli".
+    pub imlec_hizi: String,
+    /// Tusla konusulurken adi gecen uygulama soz bitmeden acilmaya baslasin mi.
+    pub konusurken_ac: bool,
     /// Ses bu kadar dakika kullanilmazsa konusma modeli bellekten birakilir; 0: hic birakilmaz.
     pub ses_bosta_dk: u32,
     /// Konusma tanima ayari; "sesimi ayarla" kullanicinin kendi kayitlariyla secer.
@@ -122,6 +126,8 @@ impl Default for Ayarlar {
             ada_hap: false,
             cam_kenar: true,
             yuz: true,
+            imlec_hizi: "normal".into(),
+            konusurken_ac: true,
             ses_bosta_dk: 10,
             ses_ayari: Default::default(),
         }

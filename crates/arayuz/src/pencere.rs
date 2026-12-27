@@ -744,6 +744,9 @@ impl App {
     pub(crate) fn imlec_yeri(&self) -> Option<(i32, i32)> {
         self.overlay.try_borrow().ok()?.imlec()
     }
+    pub(crate) fn imlec_hizi(&self, hiz: &str) {
+        self.report(|r| r.imlec_yuzde = crate::imlec_yuzdesi(hiz));
+    }
     /// Ayar degisti.
     pub(crate) fn cam_kenar(&self, acik: bool) {
         self.kenar.borrow_mut().ayarla(acik);

@@ -250,6 +250,32 @@ pub(crate) fn onden_acilacak(metin: &str) -> Option<&'static str> {
     (acik && !olumsuz).then_some(ad)
 }
 
+/// Kullanici daha konusurken, sozun duyulan basindan acilmaya baslanabilecek uygulama.
+/// Yalniz tek pencereli uygulamalar: istek bitince yeniden acilsalar da ikinci pencere cikmaz. Tarayicilar ve
+/// Office bu yuzden yoktur (Office ayrica Ctrl basiliyken guvenli kip sorar). Ekrandaki bir seye deginen istekte
+/// ondeki pencere degismesin.
+pub(crate) fn konusurken_acilacak(metin: &str) -> Option<&'static str> {
+    const TEK: &[&str] = &["WhatsApp", "Spotify", "Discord", "Steam"];
+    const EKRANDAKI: &[&str] = &["bu", "su", "bun", "sun", "bura", "sura", "burd", "surd", "ekran", "secili", "sectig", "sectik", "ondeki", "acik", "pano", "kopyala"];
+    const VAZGECTI: &[&str] = &["vazgec", "bosver", "iptal", "yok", "hayir", "dur"];
+    // Uygulama simdi degil, hatirlaticida ya da saatinde gerekir.
+    const SONRA: &[&str] = &["hatirla", "alarm", "zamanla", "yarin"];
+    let katli = fold(metin);
+    let sozler = || katli.split(|c: char| !c.is_alphanumeric());
+    if sozler().any(|w| VAZGECTI.contains(&w) || SONRA.iter().any(|e| w.starts_with(e)) || EKRANDAKI.iter().any(|e| if e.len() < 4 { ekrandaki_isaret(w, e) } else { w.starts_with(e) })) {
+        return None;
+    }
+    onden_acilacak(metin).filter(|a| TEK.contains(a))
+}
+/// "bu", "bunu", "sundan"; "bugun", "bul" ya da "sunum" degil.
+fn ekrandaki_isaret(soz: &str, kok: &str) -> bool {
+    soz.strip_prefix(kok).is_some_and(|k| matches!(k, "" | "u" | "a" | "un") || ["da", "la", "unla"].iter().any(|e| k.starts_with(e)))
+}
+/// Acmayi baslatir, beklemez. false: uygulama kurulu degil.
+pub(crate) fn acmaya_basla(ad: &'static str) -> bool {
+    calistir(AnindaKomut::UygulamaAc(ad))
+}
+
 /// Katlar, sozcuklerin kenarindaki noktalamayi ve nezaket sozlerini atar.
 pub(crate) fn sadelestir(metin: &str) -> Option<String> {
     if metin.chars().count() > EN_UZUN {
@@ -1096,6 +1122,36 @@ mod tests {
             "", "aç",
         ] {
             assert_eq!(onden_acilacak(m), None, "{m}");
+        }
+    }
+
+    #[test]
+    fn konusurken_yalniz_tek_pencereli_uygulama_acilir() {
+        for (m, ad) in [
+            ("Spotify'ı aç", "Spotify"),
+            ("Spotify'ı aç ve lofi çal", "Spotify"),
+            ("WhatsApp'tan Ahmet'e yaz", "WhatsApp"),
+            ("WhatsApp'ta Ahmet'e bugün geç kalacağım yaz", "WhatsApp"),
+            ("Discord'u aç.", "Discord"),
+            ("WhatsApp'tan Ahmet'e sunum hazır yaz", "WhatsApp"),
+        ] {
+            assert_eq!(konusurken_acilacak(m), Some(ad), "{m}");
+            assert!(crate::pencere_duzen::exeler(ad).iter().next().is_some(), "{ad}: acik penceresi taninmali");
+        }
+        for m in [
+            // Ikinci pencere acar ya da Ctrl basiliyken soru sorar.
+            "Chrome'u aç", "Not Defteri'ne liste yaz", "excel'i açıp yeni tablo oluştur",
+            // Ondeki pencereyle ilgili.
+            "WhatsApp'tan Ahmet'e bunu gönder", "WhatsApp'tan şunları Ahmet'e yaz", "WhatsApp'ta Ahmet'e ekrandakini yaz",
+            "WhatsApp'tan Ahmet'e seçili metni gönder", "WhatsApp'tan bu resmi Ahmet'e at",
+            "WhatsApp'tan Ahmet'e bunlardan ilkini gönder", "WhatsApp'tan Ahmet'e seçtiklerimi gönder", "WhatsApp'tan Ahmet'e bununla ilgili yaz",
+            "WhatsApp'tan Ahmet'e şundaki yazıyı gönder", "WhatsApp'tan Ahmet'e burdaki yazıyı gönder",
+            // Sonraya kalan is.
+            "WhatsApp'tan Ahmet'e yaz diye hatırlat",
+            // Vazgecilmis, olumsuz, soru, kapatma, yarim.
+            "Spotify'ı aç yok vazgeç", "Spotify'ı açma", "Spotify nedir", "Spotify'ı kapat", "Spotify", "yarın WhatsApp'ı açıp yaz", "",
+        ] {
+            assert_eq!(konusurken_acilacak(m), None, "{m}");
         }
     }
 

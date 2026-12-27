@@ -177,7 +177,7 @@ crates/
 ├── komut/      # 50 ms sıfır-LLM anında komut ayrıştırıcısı
 ├── giris/      # Ekran yakalama (DXGI/GDI), girdi enjeksiyonu ve nöbetçi kancalar
 ├── ogeler/     # Pencere yönetimi, UI Automation / Accessibility ve uygulama açma
-├── arayuz/     # Masaüstü arayüzü (WebView2 Acrylic + skydive.html)
+├── arayuz/     # Masaüstü arayüzü (WebView2 Acrylic + sayfa.html)
 ├── ses/        # Mikrofon kaydı, VAD, yeniden örnekleme ve Whisper bağlayıcısı
 └── ajan/       # Ana uygulama, LLM/Ollama istemcisi, hafıza ve slash komutları
 ```

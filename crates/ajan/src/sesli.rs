@@ -575,6 +575,8 @@ impl Drop for OlcumSuruyor<'_> {
     }
 }
 
+type Hazirlik = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct Ses {
     sahip: AtomicU64,
     sohbet: Oturum,
@@ -589,6 +591,8 @@ pub struct Ses {
     olcum: AtomicBool,
     /// Suren kaydin ilk duraksamada cevrilen basi: ses, ayar ve sonuc.
     onceden: Mutex<Option<(Vec<f32>, crate::ses_ayar::SesAyari, Cevrilen)>>,
+    /// Tusla konusulurken duyulan ilk sozler; true: hazirlik basladi, bu soz icin yeniden sorulmaz.
+    hazirlik: std::sync::OnceLock<Hazirlik>,
     /// Surekli konusmanin sesli cevabi.
     pub agiz: Arc<crate::agiz::Agiz>,
 }
@@ -752,7 +756,22 @@ impl Ses {
             vazgecti: AtomicBool::new(false),
             olcum: AtomicBool::new(false),
             onceden: Mutex::default(),
+            hazirlik: Default::default(),
             agiz: Arc::default(),
+        }
+    }
+
+    pub fn hazirligi_bagla(&self, f: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        let _ = self.hazirlik.set(Box::new(f));
+    }
+
+    /// Gecici metni gostermeden once hazirliga verir; bir sozde en cok bir hazirlik baslar.
+    fn hazirla(&self, basladi: &AtomicBool, m: &str) {
+        if basladi.load(Ordering::SeqCst) || self.on.iptal.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.hazirlik.get().is_some_and(|f| f(m)) {
+            basladi.store(true, Ordering::SeqCst);
         }
     }
 
@@ -1329,6 +1348,7 @@ impl Ses {
 
     /// Bos metin: kullanici konusmadan dugmeyle kapatti.
     fn duy(&self, ui: &Ui, stop: &StopToken) -> Result<String, String> {
+        let basladi = AtomicBool::new(false);
         let kulak = Kulak {
             bayrak: &self.on,
             dinle: &|bekle, d| {
@@ -1336,7 +1356,12 @@ impl Ses {
                 dinle_denetimli(&Ayar { baslama_bekle: bekle.unwrap_or(ayar.baslama_bekle), ..ayar }, d)
             },
             cevir: &|pcm| self.yaziya_cevir(pcm, &self.on.iptal),
-            onizle: Some(&|p, dur, goster| self.onizle(p, dur, goster)),
+            onizle: Some(&|p, dur, goster| {
+                self.onizle(p, dur, &|m, tamam| {
+                    goster(m, tamam);
+                    self.hazirla(&basladi, m);
+                })
+            }),
             cabuk: false,
             hata_molasi: Duration::ZERO,
         };
@@ -1602,6 +1627,25 @@ mod tests {
         assert_eq!(stop.state(), GuardState::Ready);
         let k = u.0.lock().unwrap();
         assert!(!k.iter().any(|m| m.starts_with("gecici")), "{k:?}");
+    }
+
+    #[test]
+    fn bir_sozde_tek_hazirlik_baslar() {
+        let (ses, kac) = (Ses::new(), Arc::new(AtomicU64::new(0)));
+        let k = kac.clone();
+        ses.hazirligi_bagla(move |m| {
+            k.fetch_add(1, Ordering::SeqCst);
+            m.contains("aç")
+        });
+        let b = AtomicBool::new(false);
+        for m in ["Spotify'ı", "Spotify'ı aç", "Spotify'ı aç ve çal"] {
+            ses.hazirla(&b, m);
+        }
+        assert_eq!(kac.load(Ordering::SeqCst), 2, "basladiktan sonra sorulmaz");
+        // Vazgecilen sozden is cikmaz.
+        ses.on.iptal.store(true, Ordering::SeqCst);
+        ses.hazirla(&AtomicBool::new(false), "Spotify'ı aç");
+        assert_eq!(kac.load(Ordering::SeqCst), 2);
     }
 
     #[test]

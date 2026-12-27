@@ -84,7 +84,7 @@ pub(crate) fn ayar_oku(yol: &Path) -> Result<Map<String, Value>, String> {
 /// Ayarlar sayfasinin gosterdigi alanlar. Anahtarlar model metni de gosteren sayfaya verilmez.
 const SAYFADAKI: &[&str] = &[
     "saglayici", "claude_hizli", "claude_guclu", "claude_acik_tut", "sohbet_modu", "ekrana_gore", "gorunum", "ada_hap",
-    "cam_kenar", "yuz", "uyandirma", "ollama_model", "onaysiz_calis",
+    "cam_kenar", "yuz", "imlec_hizi", "konusurken_ac", "uyandirma", "ollama_model", "onaysiz_calis",
 ];
 pub(crate) fn sayfaya(mut ayar: Map<String, Value>) -> Map<String, Value> {
     ayar.retain(|k, _| SAYFADAKI.contains(&k.as_str()));
@@ -258,7 +258,7 @@ mod tests {
         let s = sayfaya(o(json!({"saglayici": "api", "api_anahtar": "x", "gemini_api_anahtar": "y", "onaysiz_calis": true})));
         assert_eq!(Value::Object(s), json!({"saglayici": "api", "onaysiz_calis": true}));
         // Sayfanin okudugu her alan listede.
-        let sayfa = include_str!("skydive.html").replace("\r\n", "\n");
+        let sayfa = include_str!("sayfa.html").replace("\r\n", "\n");
         let islev = sayfa.split("window.ajanSettings = ").nth(1).and_then(|k| k.split("\n};\n").next()).unwrap();
         for ad in islev.split("a.").skip(1).filter_map(|k| k.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()) {
             assert!(SAYFADAKI.contains(&ad), "{ad}");

@@ -356,7 +356,7 @@ enum Bitis {
     Durduruldu,
 }
 
-/// Dugmeli balon bu baslikla taninir (`skydive.html`).
+/// Dugmeli balon bu baslikla taninir (`sayfa.html`).
 fn cumle_metni(i: usize, on: &str) -> String {
     format!("Ses ayarı {}/{} · {on}Şunu oku: “{}”", i + 1, CUMLELER.len(), CUMLELER[i].metin)
 }

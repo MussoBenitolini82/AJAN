@@ -118,7 +118,7 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
         {
             // Kisa omurlu komutlar ve MCP sunucusu eski cubukla calisir; sag Ctrl tek surecindir.
             let ada = crate::kilit::masaustu_mu();
-            UiConfig { mode: s.mode, ada: ada && ayar.gorunum != "cubuk", ada_cam: ayar.gorunum == "cam", ada_hap: ayar.ada_hap, cam_kenar: ayar.cam_kenar, yuz: ayar.yuz, konusma: ses::konus::konusma_duzeyi, sag_ctrl: ada, ..UiConfig::default() }
+            UiConfig { mode: s.mode, ada: ada && ayar.gorunum != "cubuk", ada_cam: ayar.gorunum == "cam", ada_hap: ayar.ada_hap, cam_kenar: ayar.cam_kenar, yuz: ayar.yuz, imlec_yuzde: arayuz::imlec_yuzdesi(&ayar.imlec_hizi), konusma: ses::konus::konusma_duzeyi, sag_ctrl: ada, ..UiConfig::default() }
         },
     )?;
 
@@ -175,6 +175,14 @@ pub fn kur(s: Secenek) -> Result<Cekirdek> {
         })),
     );
     let _ = motor_yeri.set((Arc::downgrade(&engine), ui.clone()));
+
+    let (he, hs, hm) = (Arc::downgrade(&engine), stop.clone(), mesgul.clone());
+    ses.hazirligi_bagla(move |m| {
+        let Some(ad) = crate::aninda::konusurken_acilacak(m) else { return false };
+        let (e, s, is) = (he.clone(), hs.clone(), hm.clone());
+        // Pencere listesi ve acma, yaziya cevirmeyi bekletmesin.
+        baslat("konusurken-ac", move || konusurken_ac(&e, &s, &is, ad)).is_ok()
+    });
 
     let agiz = ses.agiz.clone();
     ui.duyuru_bagla(move |m, soylendi| agiz.duyuru(m, soylendi));
@@ -1611,7 +1619,7 @@ impl Cubuk {
         }
     }
 
-    /// Skydive benzeri aninda yonlendirme: calisan gorev varsa kesip yeni istege gecer.
+    /// Aninda yonlendirme: calisan gorev varsa kesip yeni istege gecer.
     /// Some: yeni is baslayamaz, neden.
     fn yol_ac(&mut self) -> Option<String> {
         if self.mesgul.load(Ordering::SeqCst) {
@@ -1985,6 +1993,24 @@ fn mesaj_cevabi(s: MesajSorusu, cevap: &str) -> Option<Option<crate::mesaj::Is>>
         _ => uyan.next()?,
     };
     Some(Some(crate::mesaj::Is { hedef: crate::mesaj::Hedef::WhatsApp(ad.clone()), ..s.is }))
+}
+
+/// Kullanici tusla konusurken adi gecen, penceresi olmayan uygulamayi acmaya baslar; istek bitince olagan yol surer.
+fn konusurken_ac(e: &Weak<Engine>, stop: &StopToken, mesgul: &AtomicBool, ad: &'static str) {
+    let Some(e) = e.upgrade() else { return };
+    if stop.state() != GuardState::Ready
+        || mesgul.load(Ordering::SeqCst)
+        || e.mode() != Mode::Drive
+        || e.status().only_app.is_some()
+        || !Ayarlar::yukle().konusurken_ac
+    {
+        return;
+    }
+    let exe = crate::pencere_duzen::exeler(ad);
+    let kapali = e.windows().is_ok_and(|v| !v.iter().any(|w| exe.contains(&w.exe.as_str())));
+    if kapali && crate::aninda::acmaya_basla(ad) {
+        yol_yaz("konusurken");
+    }
 }
 
 /// Cumlede acilacak bilinen uygulama netse modeli beklemeden one getirir; istem icin bilgi doner.

@@ -190,6 +190,8 @@ pub struct UiConfig {
     pub hotkey: Option<String>,
     /// Gostergenin hedefe varma suresi; 0: bekletmez.
     pub pointer_ms: u32,
+    /// Imlec hizi (`imlec_yuzdesi`); ayarlar sayfasindan calisirken de degisir.
+    pub imlec_yuzde: u32,
     /// Cubugun yerinin saklandigi dosya; None: hatirlamaz.
     pub place_file: Option<PathBuf>,
     pub tray: bool,
@@ -220,6 +222,7 @@ impl Default for UiConfig {
         Self {
             hotkey: Some("ctrl+alt+space".into()),
             pointer_ms: 420,
+            imlec_yuzde: 100,
             place_file: place,
             tray: true,
             autostart_args: String::new(),
@@ -233,6 +236,15 @@ impl Default for UiConfig {
             sag_ctrl: false,
             offscreen: false,
         }
+    }
+}
+
+/// Kullanicinin sectigi hiz: yolun, olagan surenin yuzde kaci kadar surecegi.
+pub fn imlec_yuzdesi(hiz: &str) -> u32 {
+    match hiz {
+        "yavas" => 230,
+        "hizli" => 35,
+        _ => 100,
     }
 }
 
@@ -250,6 +262,7 @@ pub(crate) struct Report {
     pub hotkey_error: Option<String>,
     pub excluded: bool,
     pub last_show: Option<Duration>,
+    pub imlec_yuzde: u32,
 }
 
 #[cfg(windows)]
@@ -313,7 +326,7 @@ impl Ui {
             .name("arayuz-olay".into())
             .spawn(move || inbox.iter().for_each(|e| olay_ver(&on_event, e)))
             .map_err(fail)?;
-        let report = Arc::new(Mutex::new(Report::default()));
+        let report = Arc::new(Mutex::new(Report { imlec_yuzde: cfg.imlec_yuzde, ..Report::default() }));
         let (ready, started) = mpsc::sync_channel(1);
         let (stop, pointer_ms, shared) = (parts.stop.clone(), cfg.pointer_ms, report.clone());
         let thread = std::thread::Builder::new()
@@ -443,7 +456,7 @@ impl Ui {
         };
         let travel = to.map_or(0, |to| {
             let from = self.0.pointer_at.lock().unwrap_or_else(|e| e.into_inner()).replace(to);
-            yerlesim::glide_ms(from.unwrap_or_else(cizim::cursor), to).min(self.0.pointer_ms)
+            yerlesim::glide_ms(from.unwrap_or_else(cizim::cursor), to).min(self.0.pointer_ms) * self.report(|r| r.imlec_yuzde) / 100
         });
         let sent = self.0.send(Cmd::Target(m, label.to_owned(), travel));
         Duration::from_millis(if sent { travel.into() } else { 0 })

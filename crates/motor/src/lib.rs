@@ -190,7 +190,7 @@ impl Engine {
         self
     }
 
-    /// Ekrana Skydive benzeri gorsel rehber sekilleri cizer.
+    /// Ekrana gorsel rehber sekilleri cizer.
     pub fn draw_overlay(&self, shapes: Vec<OverlayShape>) {
         if let Some(f) = &self.overlay {
             f(Some(shapes));

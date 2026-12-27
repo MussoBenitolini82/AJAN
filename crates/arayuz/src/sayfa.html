@@ -751,6 +751,18 @@
           <input id="sGlassEdge" type="checkbox" />
         </div>
         <div class="srow">
+          <label for="sPointer">İmleç hızı</label>
+          <select id="sPointer">
+            <option value="yavas">Yavaş · izlemesi kolay</option>
+            <option value="normal">Normal</option>
+            <option value="hizli">Hızlı</option>
+          </select>
+        </div>
+        <div class="srow">
+          <label for="sEarlyOpen">Ben konuşurken uygulamayı açmaya başla</label>
+          <input id="sEarlyOpen" type="checkbox" />
+        </div>
+        <div class="srow">
           <label for="sScreenHear">Ekrana göre dinleme (düğme adlarını düzelt)</label>
           <input id="sScreenHear" type="checkbox" />
         </div>
@@ -816,7 +828,7 @@
       </div>
     </div>
 
-    <!-- Anchored Bottom Skydive Bar (opens when clicked) -->
+    <!-- Anchored Bottom Bar (opens when clicked) -->
     <div class="bar hidden" id="dragBar">
       <div class="emblem" id="emblem" title="Sohbeti aç / daralt">
         <svg class="yuz" id="yuzBar" viewBox="0 0 64 46" aria-hidden="true"></svg>
@@ -1348,6 +1360,8 @@ $("btnSettingsSave").addEventListener("click", () => {
       ada_hap: $("sIslandPill").checked,
       cam_kenar: $("sGlassEdge").checked,
       yuz: $("sFace").checked,
+      imlec_hizi: $("sPointer").value,
+      konusurken_ac: $("sEarlyOpen").checked,
       uyandirma: wake ? wake : null,
       ollama_model: ollama,
       onaysiz_calis: $("sAutoApprove").checked,
@@ -1714,6 +1728,8 @@ window.ajanSettings = function(a) {
   $("sIslandPill").checked = !!a.ada_hap;
   $("sGlassEdge").checked = a.cam_kenar !== false;
   $("sFace").checked = a.yuz !== false;
+  $("sPointer").value = ["yavas", "hizli"].includes(a.imlec_hizi) ? a.imlec_hizi : "normal";
+  $("sEarlyOpen").checked = a.konusurken_ac !== false;
   $("sWake").value = a.uyandirma || "";
   $("sOllama").value = a.ollama_model || "qwen3:4b";
   $("sAutoApprove").checked = !!a.onaysiz_calis;
